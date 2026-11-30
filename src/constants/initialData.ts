@@ -527,10 +527,41 @@ function getUniqueSheet_(ss, baseName) {
   return ss.insertSheet(targetName);
 }
 
+function getOrUpsertSheet_(ss, baseName, reportKey) {
+  if (reportKey) {
+    try {
+      var props = PropertiesService.getDocumentProperties();
+      var mappedName = props.getProperty('RK_' + reportKey);
+      if (mappedName) {
+        var existingMapped = ss.getSheetByName(mappedName);
+        if (existingMapped) {
+          existingMapped.clear();
+          return existingMapped;
+        }
+      }
+    } catch (e) {}
+    var existingByBase = ss.getSheetByName(baseName);
+    if (existingByBase) {
+      existingByBase.clear();
+      try {
+        PropertiesService.getDocumentProperties().setProperty('RK_' + reportKey, existingByBase.getName());
+      } catch (e) {}
+      return existingByBase;
+    }
+  }
+  var created = getUniqueSheet_(ss, baseName);
+  if (reportKey) {
+    try {
+      PropertiesService.getDocumentProperties().setProperty('RK_' + reportKey, created.getName());
+    } catch (e) {}
+  }
+  return created;
+}
+
 // ----------------- 3. เขียนชีตรายงานตาราง A4 -----------------
 function writeReport_(ss, data) {
   var baseSheetName = computeSheetName_(data);
-  var sheet = getUniqueSheet_(ss, baseSheetName);
+  var sheet = getOrUpsertSheet_(ss, baseSheetName, data.reportKey);
 
   if (sheet.getMaxColumns() < NCOL) {
     sheet.insertColumnsAfter(sheet.getMaxColumns(), NCOL - sheet.getMaxColumns());
@@ -654,7 +685,7 @@ function writeReport_(ss, data) {
 function writeEmergencyReport_(ss, data) {
   var isCart = String(data.type || '').toLowerCase().indexOf('cart') > -1 || String(data.type || '').indexOf('รถ') > -1;
   var baseName = computeSheetName_(data);
-  var sheet = getUniqueSheet_(ss, baseName);
+  var sheet = getOrUpsertSheet_(ss, baseName, data.reportKey);
   var nCols = 8;
   if (sheet.getMaxColumns() < nCols) {
     sheet.insertColumnsAfter(sheet.getMaxColumns(), nCols - sheet.getMaxColumns());
@@ -742,7 +773,7 @@ function writeEmergencyReport_(ss, data) {
 
 function writeDrugReport_(ss, data) {
   var baseName = computeSheetName_(data);
-  var sheet = getUniqueSheet_(ss, baseName);
+  var sheet = getOrUpsertSheet_(ss, baseName, data.reportKey);
   var drugCols = 10;
 
   if (sheet.getMaxColumns() < drugCols) {

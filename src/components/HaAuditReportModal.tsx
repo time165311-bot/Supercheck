@@ -26,7 +26,7 @@ import { logAuditEvent } from '../services/auditLogger';
 import { fetchHaAuditLogs, subscribeHaAuditLogs } from '../services/firebase';
 import { exportHaAuditExcel } from '../utils/exportExcel';
 import { exportHaAuditPdf } from '../utils/exportPdf';
-import { authorizedFetch } from '../services/aiService';
+import { authorizedFetch } from '../services/api';
 import { getBangkokTodayIso } from '../utils/dateUtils';
 import { getActiveWardIdFromStorage, resolveWardId } from '../utils/wardUtils';
 

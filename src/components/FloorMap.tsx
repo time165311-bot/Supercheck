@@ -771,7 +771,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                       ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-700/80 hover:bg-rose-100 dark:hover:bg-rose-900/50'
                       : isComp
                       ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-700/80 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
-                      : 'bg-slate-50 dark:bg-slate-900/70 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700/70'
+                      : 'bg-white dark:bg-slate-900/70 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/70'
                   }`}
                 >
                   <span className="font-bold">{r.n}</span>
@@ -942,7 +942,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
             overscrollBehavior: 'contain',
             cursor: isDragging ? 'grabbing' : 'grab',
           }}
-          className="bg-slate-50 dark:bg-slate-900/90 rounded-3xl p-3 sm:p-4 border border-slate-200 dark:border-slate-700 overflow-hidden max-h-[65vh] min-h-[360px] sm:min-h-[440px] relative select-none flex items-center justify-center shadow-inner"
+          className="bg-white dark:bg-[#18191a] rounded-3xl p-3 sm:p-4 border border-slate-200/90 dark:border-slate-700 overflow-hidden max-h-[65vh] min-h-[360px] sm:min-h-[440px] relative select-none flex items-center justify-center shadow-xs"
         >
           <div
             className="transition-transform duration-75 origin-center"
@@ -955,7 +955,12 @@ export const FloorMap: React.FC<FloorMapProps> = ({
           >
             <svg viewBox="80 480 1130 1330" className="w-full h-auto block select-none">
               {/* Corridors */}
-              <g className={isDark ? 'fill-slate-800/80 stroke-slate-700 stroke-1' : 'fill-[#e2e8f0] stroke-[#cbd5e1] stroke-1'}>
+              <g
+                fill={isDark ? '#1e293b' : '#f1f5f9'}
+                fillOpacity={isDark ? 0.8 : 1}
+                stroke={isDark ? '#334155' : '#e2e8f0'}
+                strokeWidth={1}
+              >
                 {CORRIDORS.map((c, i) => (
                   <rect key={i} x={c[0]} y={c[1]} width={c[2]} height={c[3]} rx={6} />
                 ))}
@@ -967,7 +972,8 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                   key={i}
                   x={c[1]}
                   y={c[2]}
-                  className={`${isDark ? 'fill-slate-400' : 'fill-slate-600'} text-[11px] font-mono tracking-wider uppercase font-bold`}
+                  fill={isDark ? '#94a3b8' : '#64748b'}
+                  className="text-[11px] font-mono tracking-wider uppercase font-bold"
                   textAnchor="middle"
                 >
                   {c[0]}
@@ -994,7 +1000,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                 const isFullyChecked = st?.isCompleted;
                 const hasDefect = st?.hasDefect;
 
-                let strokeColor = isDark ? '#475569' : '#94a3b8';
+                let strokeColor = isDark ? '#475569' : '#cbd5e1';
                 let strokeWidth = 1.25;
                 let fillColor = isDark ? '#1e293b' : '#ffffff';
                 const fillOpacity = 1;
@@ -1016,6 +1022,12 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                   strokeWidth = 2.25;
                   fillColor = isDark ? '#172554' : '#dbeafe';
                 }
+
+                const statusFillColor = hasDefect
+                  ? (isDark ? '#fda4af' : '#dc2626')
+                  : isFullyChecked
+                  ? (isDark ? '#6ee7b7' : '#059669')
+                  : (isDark ? '#cbd5e1' : '#64748b');
 
                 return (
                   <g
@@ -1041,7 +1053,8 @@ export const FloorMap: React.FC<FloorMapProps> = ({
 
                     <text
                       fontSize={fs}
-                      className={`${isDark ? 'fill-slate-100' : 'fill-slate-900'} font-bold pointer-events-none`}
+                      fill={isDark ? '#f1f5f9' : '#0f172a'}
+                      className="font-bold pointer-events-none"
                       textAnchor="middle"
                     >
                       {lines.map((t, idx) => (
@@ -1056,13 +1069,8 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                         <tspan
                           x={cx}
                           y={ty + lines.length * fs * 1.25 + 4}
-                          className={
-                            hasDefect
-                              ? (isDark ? 'fill-rose-300 font-bold' : 'fill-rose-600 font-bold')
-                              : isFullyChecked
-                              ? (isDark ? 'fill-emerald-300 font-bold' : 'fill-emerald-700 font-bold')
-                              : (isDark ? 'fill-slate-300 font-semibold' : 'fill-slate-500 font-semibold')
-                          }
+                          fill={statusFillColor}
+                          className={hasDefect || isFullyChecked ? 'font-bold' : 'font-semibold'}
                         >
                           {hasDefect
                             ? `⚠️ ชำรุด (${st?.defective})`

@@ -15,7 +15,12 @@ import {
 } from 'lucide-react';
 import { InspectionHistoryRecord, User, DrugItem } from '../types';
 import { INITIAL_DRUGS_DATA } from '../constants/initialDrugs';
-import { sendInspectionToGas } from '../services/api';
+import {
+  buildReportSyncKey,
+  getSubmittedReportRecord,
+  sendInspectionToGas,
+  SubmittedReportRecord,
+} from '../services/api';
 import { getBangkokYearCE } from '../utils/dateUtils';
 import { exportOfficialReportPdf } from '../utils/exportPdf';
 import {
@@ -370,6 +375,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   const [confirmDeleteAllCategory, setConfirmDeleteAllCategory] = useState<'eq' | 'bag' | 'cart' | 'drug' | 'ambulance' | null>(null);
   const [isDeletingAllHistory, setIsDeletingAllHistory] = useState(false);
   const [isExportingGas, setIsExportingGas] = useState<boolean>(false);
+  const [duplicateConfirmRecord, setDuplicateConfirmRecord] = useState<SubmittedReportRecord | null>(null);
   const [drugSubCategory, setDrugSubCategory] = useState<'all' | 'monthly' | 'quarterly' | 'adhoc'>(initialDrugSubCategory);
   const [drugHeaderNote, setDrugHeaderNote] = useState<string>('');
   const [isFitToScreen, setIsFitToScreen] = useState<boolean>(true);
@@ -901,7 +907,36 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     }
   };
 
-  const handleSendReportToGas = async () => {
+  const currentReportKey = useMemo(() => {
+    if (selectedCategory === 'drug') {
+      return buildReportSyncKey({
+        type: 'drug',
+        category: drugSubCategory,
+        date: displayDate,
+      });
+    }
+    if (selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance') {
+      return buildReportSyncKey({
+        type: selectedCategory,
+        date: displayDate,
+        week: activeWeek,
+      });
+    }
+    const roomNameMatch = (mainDocHeading + ' ' + (activeItems[0]?.location || '')).match(/OR\s*\d|PACU|Sterile|MINOR\s*\d/i);
+    const locCode = roomNameMatch ? roomNameMatch[0].replace(/\s+/g, '').toUpperCase() : 'ทุกห้อง';
+    return buildReportSyncKey({
+      type: 'equipment',
+      location: locCode,
+      date: displayDate,
+    });
+  }, [selectedCategory, drugSubCategory, displayDate, activeWeek, mainDocHeading, activeItems]);
+
+  const existingSubmission = useMemo(
+    () => getSubmittedReportRecord(currentReportKey),
+    [currentReportKey, isExportingGas]
+  );
+
+  const handleSendReportToGas = async (forceResend: boolean = false) => {
     if (!apiUrl || !apiUrl.trim()) {
       setFeedback({
         type: 'error',
@@ -909,6 +944,16 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       });
       return;
     }
+
+    if (!forceResend) {
+      const priorRecord = getSubmittedReportRecord(currentReportKey);
+      if (priorRecord) {
+        setDuplicateConfirmRecord(priorRecord);
+        return;
+      }
+    }
+
+    setDuplicateConfirmRecord(null);
     setIsExportingGas(true);
     setFeedback({
       type: 'info',
@@ -926,6 +971,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         const catCode = drugSubCategory === 'quarterly' ? '3เดือน' : drugSubCategory === 'adhoc' ? 'ครั้งคราว' : 'เดือน';
         const uniqueSheet = `คลังยา_${catCode}_${dateFormatted}`;
         await sendInspectionToGas(apiUrl, {
+          reportKey: currentReportKey,
           type: 'drug',
           category: drugSubCategory,
           sheet: 'คลังยาและสารน้ำ',
@@ -967,11 +1013,14 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         });
 
         await sendInspectionToGas(apiUrl, {
+          reportKey: currentReportKey,
           type: selectedCategory,
           sheet: selectedCategory === 'bag' ? 'กระเป๋า Emergency' : selectedCategory === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถ Emergency',
           sheetName: uniqueSheet,
           title: mainDocHeading,
           date: displayDate,
+          week: activeWeek,
+          weekDates: selectedRecord ? selectedRecord.weekDates : weekDates,
           who: displayInspector || currentUser?.name || 'ผู้ดูแลระบบ',
           user: currentUser?.username || 'user',
           rows: sortedItems.map((item, idx) => ({
@@ -993,6 +1042,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         const sortedEq = sortItemsNaturally(activeItems);
 
         await sendInspectionToGas(apiUrl, {
+          reportKey: currentReportKey,
           type: 'equipment',
           sheet: 'ครุภัณฑ์',
           sheetName: uniqueSheet,
@@ -1023,7 +1073,9 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
 
       setFeedback({
         type: 'success',
-        message: `✓ ส่ง Report หมวด "${mainDocHeading}" เข้า Google Sheets เรียบร้อยแล้ว`,
+        message: forceResend
+          ? `✓ อัปเดตข้อมูล Report หมวด "${mainDocHeading}" ใน Google Sheets เรียบร้อยแล้ว`
+          : `✓ ส่ง Report หมวด "${mainDocHeading}" เข้า Google Sheets เรียบร้อยแล้ว`,
       });
     } catch (err: any) {
       setFeedback({
@@ -1580,12 +1632,13 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
 
             <button
               type="button"
-              onClick={handleSendReportToGas}
+              onClick={() => handleSendReportToGas(false)}
               disabled={isExportingGas}
               className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-bold rounded-xl shadow-md shadow-emerald-600/20 transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              title={existingSubmission ? `ส่งไปแล้วเมื่อ ${existingSubmission.sentAt} (คลิกเพื่อส่งซ้ำ/อัปเดต)` : 'ส่งข้อมูลเข้า Google Sheets'}
             >
               {isExportingGas ? <RefreshCw className="w-4 h-4 animate-spin shrink-0" /> : <FileSpreadsheet className="w-4 h-4 shrink-0" />}
-              <span>ส่ง Sheets</span>
+              <span>{existingSubmission ? 'อัปเดต Sheets' : 'ส่ง Sheets'}</span>
             </button>
 
             <button
@@ -1660,6 +1713,44 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                   className="flex-1 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm cursor-pointer disabled:opacity-50"
                 >
                   {isDeletingAllHistory ? 'กำลังลบ...' : 'ยืนยันลบทั้งหมด'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Duplicate Google Sheets Submission Confirmation Modal */}
+        {duplicateConfirmRecord && (
+          <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/65 animate-in fade-in">
+            <div className="bg-white dark:bg-[#1E2028] rounded-3xl p-6 max-w-sm w-full shadow-2xl animate-in zoom-in-95">
+              <div className="w-12 h-12 rounded-full bg-amber-100 flex items-center justify-center text-amber-600 mb-4">
+                <FileSpreadsheet className="w-6 h-6" />
+              </div>
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">
+                พบการส่งรายงานรอบนี้แล้ว
+              </h3>
+              <p className="text-sm text-slate-600 dark:text-slate-300 mb-2">
+                รายงานรอบนี้ถูกส่งเข้า Google Sheets ไปแล้วเมื่อ{' '}
+                <span className="font-bold text-slate-800 dark:text-white">{duplicateConfirmRecord.sentAt}</span>{' '}
+                (โดย {duplicateConfirmRecord.who})
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mb-6">
+                หากกดยืนยัน ระบบจะอัปเดตข้อมูลทับในชีตเดิม (<span className="font-semibold">{duplicateConfirmRecord.sheetName}</span>) เพื่อไม่ให้ข้อมูลซ้ำซ้อน
+              </p>
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => setDuplicateConfirmRecord(null)}
+                  className="flex-1 px-4 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold text-sm cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSendReportToGas(true)}
+                  className="flex-1 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm cursor-pointer"
+                >
+                  อัปเดตข้อมูลเดิม
                 </button>
               </div>
             </div>

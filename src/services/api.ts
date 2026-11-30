@@ -1,4 +1,138 @@
-import { authorizedFetch } from './aiService';
+import { auth } from './firebase';
+
+interface SessionCache {
+  token: string;
+  expiresAt: number;
+}
+
+let cachedSession: SessionCache | null = null;
+let inflightSessionPromise: Promise<string> | null = null;
+
+export function clearCachedApiSessionToken(): void {
+  cachedSession = null;
+}
+
+async function fetchServerSessionToken(forceRefresh: boolean = false): Promise<string> {
+  const now = Date.now();
+  if (!forceRefresh && cachedSession && cachedSession.expiresAt - 30_000 > now) {
+    return cachedSession.token;
+  }
+
+  if (!forceRefresh && inflightSessionPromise) {
+    return inflightSessionPromise;
+  }
+
+  inflightSessionPromise = (async () => {
+    try {
+      if (auth.currentUser) {
+        try {
+          const idToken = await auth.currentUser.getIdToken(forceRefresh);
+          if (idToken) {
+            return idToken;
+          }
+        } catch {
+          // Fallback to server session token
+        }
+      }
+
+      const res = await fetch('/api/auth/session', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+        },
+      });
+
+      if (!res.ok) {
+        return '';
+      }
+
+      const data = await res.json();
+      if (data?.token) {
+        cachedSession = {
+          token: String(data.token),
+          expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : Date.now() + 3600_000,
+        };
+        return cachedSession.token;
+      }
+      return '';
+    } catch {
+      return '';
+    } finally {
+      inflightSessionPromise = null;
+    }
+  })();
+
+  return inflightSessionPromise;
+}
+
+export async function getApiAuthHeaders(
+  forceRefresh: boolean = false
+): Promise<Record<string, string>> {
+  const token = await fetchServerSessionToken(forceRefresh);
+  if (!token) return {};
+  return {
+    Authorization: `Bearer ${token}`,
+  };
+}
+
+export async function authorizedFetch(
+  input: RequestInfo | URL,
+  init: RequestInit = {}
+): Promise<Response> {
+  const buildInit = async (forceRefresh: boolean): Promise<RequestInit> => {
+    const authHeaders = await getApiAuthHeaders(forceRefresh);
+    const mergedHeaders = new Headers(init.headers || {});
+    Object.entries(authHeaders).forEach(([k, v]) => {
+      if (!mergedHeaders.has(k)) {
+        mergedHeaders.set(k, v);
+      }
+    });
+    return {
+      ...init,
+      credentials: init.credentials || 'same-origin',
+      headers: mergedHeaders,
+    };
+  };
+
+  let res = await fetch(input, await buildInit(false));
+  if (res.status === 401) {
+    clearCachedApiSessionToken();
+    res = await fetch(input, await buildInit(true));
+  }
+  return res;
+}
+
+export interface AuraChatAttachment {
+  index?: number;
+  base64: string;
+  mimeType: string;
+  fileName?: string;
+}
+
+export interface AuraChatRequestPayload {
+  message?: string;
+  messages?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  history?: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>;
+  channelName?: string;
+  liveContext?: Record<string, any>;
+  context?: Record<string, any>;
+  systemContext?: string;
+  attachment?: AuraChatAttachment;
+  attachments?: AuraChatAttachment[];
+}
+
+export async function sendAuraChatRequest(
+  payload: AuraChatRequestPayload,
+  signal?: AbortSignal
+): Promise<Response> {
+  return authorizedFetch('/api/ai/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
 
 export interface ApiTestResult {
   ok: boolean;
@@ -36,6 +170,7 @@ export async function testGasConnection(apiUrl: string): Promise<ApiTestResult> 
 export interface SubmitReportPayload {
   a?: string;
   action?: string;
+  reportKey?: string;
   type: 'eq' | 'equipment' | 'bag' | 'cart' | 'drug' | string;
   category?: string;
   sheet: string;
@@ -80,13 +215,99 @@ export interface SubmitReportPayload {
   masterSnapshot?: any;
 }
 
+const SUBMITTED_REPORTS_STORAGE_KEY = 'anesthesia_submitted_gas_reports';
+
+export interface SubmittedReportRecord {
+  key: string;
+  sheetName: string;
+  sentAt: string;
+  who: string;
+}
+
+export function buildReportSyncKey(params: {
+  type: string;
+  category?: string;
+  location?: string;
+  date?: string;
+  monthYear?: string;
+  week?: number | string;
+}): string {
+  const rawType = String(params.type || 'eq').trim().toLowerCase();
+  const typeKey = rawType === 'equipment' ? 'eq' : rawType;
+  const datePart = String(params.date || new Date().toISOString().split('T')[0]).trim().slice(0, 10);
+  const monthPart = datePart.slice(0, 7) || String(params.monthYear || '').trim();
+  const cleanLoc = String(params.location || 'all')
+    .trim()
+    .replace(/\s+/g, '')
+    .toUpperCase();
+
+  if (typeKey === 'bag' || typeKey === 'cart' || typeKey === 'ambulance') {
+    const wk = params.week !== undefined && params.week !== '' ? `_w${params.week}` : '';
+    return `${typeKey}_${monthPart}${wk}`;
+  }
+  if (typeKey === 'drug') {
+    const subCat = String(params.category || 'monthly').trim().toLowerCase();
+    return `drug_${subCat}_${datePart}`;
+  }
+  if (typeKey === 'restock') {
+    return `restock_${datePart}`;
+  }
+  return `${typeKey}_${cleanLoc}_${datePart}`;
+}
+
+export function getSubmittedReportRecord(reportKey: string): SubmittedReportRecord | null {
+  if (!reportKey || typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(SUBMITTED_REPORTS_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw);
+    const rec = map && typeof map === 'object' ? map[reportKey] : null;
+    return rec && typeof rec === 'object' ? (rec as SubmittedReportRecord) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function markReportKeySubmitted(
+  reportKey: string,
+  meta: { sheetName: string; who: string }
+): void {
+  if (!reportKey || typeof window === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(SUBMITTED_REPORTS_STORAGE_KEY);
+    const map: Record<string, SubmittedReportRecord> = raw ? JSON.parse(raw) || {} : {};
+    map[reportKey] = {
+      key: reportKey,
+      sheetName: meta.sheetName,
+      who: meta.who,
+      sentAt: new Date().toLocaleString('th-TH'),
+    };
+    // Keep last 100 entries bounded
+    const entries = Object.entries(map).slice(-100);
+    localStorage.setItem(SUBMITTED_REPORTS_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export async function sendInspectionToGas(
   apiUrl: string,
   payload: SubmitReportPayload
-): Promise<{ success: boolean; message: string }> {
+): Promise<{ success: boolean; message: string; reportKey?: string }> {
   if (!apiUrl) {
     return { success: false, message: 'ไม่ได้ตั้งค่า Google Apps Script Web App URL (บันทึกในเครื่องเรียบร้อยแล้ว)' };
   }
+
+  const resolvedKey =
+    payload.reportKey ||
+    buildReportSyncKey({
+      type: payload.type,
+      category: payload.category,
+      location: payload.location,
+      date: payload.date,
+      monthYear: payload.monthYear,
+      week: payload.week,
+    });
 
   try {
     await fetch(apiUrl, {
@@ -97,10 +318,19 @@ export async function sendInspectionToGas(
       },
       body: JSON.stringify({
         a: 'log',
+        reportKey: resolvedKey,
         ...payload,
       }),
     });
-    return { success: true, message: 'ส่งข้อมูลรายงานเข้า Google Sheet เรียบร้อยแล้ว' };
+    markReportKeySubmitted(resolvedKey, {
+      sheetName: payload.sheetName || payload.sheet || payload.title || '-',
+      who: payload.who || payload.user || 'เจ้าหน้าที่',
+    });
+    return {
+      success: true,
+      message: 'ส่งข้อมูลรายงานเข้า Google Sheet เรียบร้อยแล้ว',
+      reportKey: resolvedKey,
+    };
   } catch (err: any) {
     return { success: false, message: 'เกิดข้อผิดพลาดในการส่งข้อมูลเข้า Google Sheet: ' + (err?.message || err) };
   }

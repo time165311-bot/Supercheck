@@ -27,6 +27,13 @@ import { calculateOverallInventoryStats, isValidInventoryItem } from './utils/in
 import { diffDaysFromBangkokToday, getBangkokTodayIso } from './utils/dateUtils';
 import { getChannelStorageKeys } from './utils/helpers';
 import { isDefaultWard, resolveWardId } from './utils/wardUtils';
+import {
+  ALERTS_UPDATED_EVENT,
+  DISMISSED_ALERTS_STORAGE_KEY,
+  READ_ALERTS_STORAGE_KEY,
+  getUnreadExpiryAlerts,
+  markAlertsAsRead,
+} from './utils/alertUtils';
 import { useChannelSync, persistClearedFlags } from './hooks/useChannelSync';
 import { useAuth } from './hooks/useAuth';
 import { useAuraActions, normalizeCheckResultStatus } from './hooks/useAuraActions';
@@ -50,9 +57,9 @@ import {
   removeDeletedItemIds,
   getDeletedItemIds,
   makeItemTombstoneTokens,
+  getAllExpiryAlerts,
 } from './services/storage';
-import { sendInspectionToGas, testGasConnection } from './services/api';
-import { authorizedFetch } from './services/aiService';
+import { sendInspectionToGas, testGasConnection, authorizedFetch, buildReportSyncKey } from './services/api';
 import { GAS_SCRIPT_V5, ROOMS } from './constants/initialData';
 import {
   CheckItemState,
@@ -113,6 +120,7 @@ import {
   deleteAuditLogInFirebase,
   measureFirestoreUsageClient,
   testCloudConnectivity,
+  uploadOptimizedImageToFirebaseStorage,
   type CloudConnectivityResult,
 } from './services/firebase';
 
@@ -1070,8 +1078,28 @@ export default function App() {
         await clearChannelDrugsInFirebase(channelId);
         await persistClearedFlags({ drugsCleared: true }, channelId);
       } else {
+        // Upload any inline data:image/ drug photos to Firebase Storage before batch-saving to Firestore
+        const storageNormalizedDrugs = await Promise.all(
+          nextDrugs.map(async (d) => {
+            if (typeof d.img === 'string' && d.img.trim().startsWith('data:image/')) {
+              const url = await uploadOptimizedImageToFirebaseStorage(d.img, {
+                wardId: channelId,
+                folder: 'drugs',
+                itemId: d.id || d.name,
+              });
+              if (url && url !== d.img) return { ...d, img: url };
+            }
+            return d;
+          })
+        );
+        const hasUrlUpdates = storageNormalizedDrugs.some((d, idx) => d.img !== nextDrugs[idx]?.img);
+        if (hasUrlUpdates) {
+          setDrugs(storageNormalizedDrugs);
+          setStored(chKeys.DRUGS, storageNormalizedDrugs);
+          if (isMaster) setStored(STORAGE_KEYS.DRUGS, storageNormalizedDrugs);
+        }
         await persistClearedFlags({ drugsCleared: false }, channelId);
-        await saveChannelBatchDrugsToFirebase(channelId, nextDrugs);
+        await saveChannelBatchDrugsToFirebase(channelId, storageNormalizedDrugs);
       }
       if (removedDrugs.length > 0 || addedDrugs.length > 0) {
         await saveChannelDataToFirebase(channelId, {
@@ -1373,6 +1401,15 @@ export default function App() {
     const typeLabel =
       type === 'bag' ? 'กระเป๋าฉุกเฉิน' : type === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
     const itemKey = `${type}_${newItem.groupName}_${Date.now()}`;
+    let resolvedImg = newItem.img || '';
+    if (resolvedImg.trim().startsWith('data:image/')) {
+      resolvedImg = await uploadOptimizedImageToFirebaseStorage(resolvedImg, {
+        wardId: channelId,
+        folder: 'equipment',
+        itemId: itemKey,
+      });
+    }
+
     const itemObject: EquipmentItem = {
       id: itemKey,
       name: newItem.name,
@@ -1383,7 +1420,7 @@ export default function App() {
       location: newItem.groupName,
       category: newItem.groupName,
       exp: newItem.exp || '',
-      img: newItem.img || '',
+      img: resolvedImg,
       type,
       ...(newItem.checkType ? { checkType: newItem.checkType } : {}),
       ...(newItem.subItems && newItem.subItems.length > 0 ? { subItems: newItem.subItems } : {}),
@@ -1743,10 +1780,39 @@ export default function App() {
       return updatedLists;
     });
 
-    // 2. Persist to Firebase Shared Ward Workspace in background without blocking state
-    saveChannelEquipmentItemToFirebase(channelId, finalItem).catch((err) =>
-      console.warn('Firebase saveChannelEquipmentItem error:', err)
-    );
+    // 2. Upload any inline data:image/ photo to Firebase Storage first, then persist lightweight URL to Firestore & lists
+    void (async () => {
+      try {
+        let itemToPersist = finalItem;
+        if (typeof finalItem.img === 'string' && finalItem.img.trim().startsWith('data:image/')) {
+          const storageUrl = await uploadOptimizedImageToFirebaseStorage(finalItem.img, {
+            wardId: channelId,
+            folder: 'equipment',
+            itemId: finalItem.id || itemId,
+          });
+          if (storageUrl && storageUrl !== finalItem.img) {
+            itemToPersist = { ...finalItem, img: storageUrl };
+            setLists((prev) => {
+              const cur = prev[type];
+              if (!cur?.groups) return prev;
+              const nextGroups: Record<string, EquipmentItem[]> = {};
+              Object.entries(cur.groups).forEach(([g, items]) => {
+                nextGroups[g] = (items || []).map((it) =>
+                  it.id === itemToPersist.id ? { ...it, img: storageUrl } : it
+                );
+              });
+              const updatedLists = { ...prev, [type]: { ...cur, groups: nextGroups } };
+              setStored(getChannelListsKey(channelId), updatedLists);
+              if (isMaster) setStored(STORAGE_KEYS.CUSTOM_LISTS, updatedLists);
+              return updatedLists;
+            });
+          }
+        }
+        await saveChannelEquipmentItemToFirebase(channelId, itemToPersist);
+      } catch (err) {
+        console.warn('Firebase saveChannelEquipmentItem error:', err);
+      }
+    })();
   };
 
   const handleEditItem = (type: 'bag' | 'cart' | 'ambulance' | string, updatedItem: EquipmentItem) => {
@@ -1848,9 +1914,35 @@ export default function App() {
     });
 
     persistClearedFlags({ equipmentCleared: false }, channelId).catch(() => {});
-    saveChannelEquipmentItemToFirebase(channelId, finalItem).catch((err) =>
-      console.warn('Firebase saveRoomEquipment error:', err)
-    );
+    void (async () => {
+      try {
+        let itemToPersist = finalItem;
+        if (typeof finalItem.img === 'string' && finalItem.img.trim().startsWith('data:image/')) {
+          const storageUrl = await uploadOptimizedImageToFirebaseStorage(finalItem.img, {
+            wardId: channelId,
+            folder: 'equipment',
+            itemId: finalItem.id || itemId,
+          });
+          if (storageUrl && storageUrl !== finalItem.img) {
+            itemToPersist = { ...finalItem, img: storageUrl };
+            setEquipment((prev) => {
+              const list = Array.isArray(prev[targetRoomId]) ? prev[targetRoomId] : [];
+              const nextList = list.map((it) =>
+                it.id === itemToPersist.id ? { ...it, img: storageUrl } : it
+              );
+              const nextEq = { ...prev, [targetRoomId]: nextList };
+              const chKeys = getChannelStorageKeys(channelId);
+              setStored(chKeys.EQ, nextEq);
+              if (isMaster) setStored(STORAGE_KEYS.EQ, nextEq);
+              return nextEq;
+            });
+          }
+        }
+        await saveChannelEquipmentItemToFirebase(channelId, itemToPersist);
+      } catch (err) {
+        console.warn('Firebase saveRoomEquipment error:', err);
+      }
+    })();
   };
 
   const handleEditRoomEquipment = (sourceRoomId: string, updatedItem: EquipmentItem) => {
@@ -2318,36 +2410,42 @@ export default function App() {
     [activeChannelId, currentUser, lists, updateChannelData]
   );
 
-  // Calculate Expiry Alerts (Strict Asia/Bangkok UTC+7 + Buddhist Era normalization)
+  // Calculate Expiry Alerts (Strict Asia/Bangkok UTC+7 + Buddhist Era normalization + Sub-item subExps)
   const expiryAlerts = useMemo<ExpiryAlertItem[]>(() => {
-    const alerts: ExpiryAlertItem[] = [];
-
-    const checkListExp = (catKey: 'bag' | 'cart' | 'ambulance', config: ListConfig) => {
-      if (!config || !config.groups) return;
-      Object.entries(config.groups).forEach(([groupName, groupItems]) => {
-        groupItems.forEach((item) => {
-          if (!item.exp) return;
-          const expDate = parseExpDateObj(item.exp);
-          if (!expDate) return;
-          const diffDays = diffDaysFromBangkokToday(item.exp);
-          if (diffDays !== null && diffDays <= 90) {
-            alerts.push({
-              item,
-              category: catKey,
-              categoryTitle: config.title,
-              groupName,
-              daysRemaining: diffDays,
-              status: diffDays < 0 ? 'expired' : diffDays <= 30 ? 'warning' : 'good',
-            });
-          }
-        });
-      });
-    };
-
-    checkListExp('bag', lists.bag);
-    checkListExp('cart', lists.cart);
-    return alerts;
+    return getAllExpiryAlerts(lists, 90);
   }, [lists]);
+
+  const [alertSyncTick, setAlertSyncTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setAlertSyncTick((t) => t + 1);
+    const onStorage = (e: StorageEvent) => {
+      if (
+        !e.key ||
+        e.key === DISMISSED_ALERTS_STORAGE_KEY ||
+        e.key === READ_ALERTS_STORAGE_KEY
+      ) {
+        bump();
+      }
+    };
+    window.addEventListener(ALERTS_UPDATED_EVENT, bump);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(ALERTS_UPDATED_EVENT, bump);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const unreadNotificationCount = useMemo(() => {
+    void alertSyncTick;
+    return getUnreadExpiryAlerts(expiryAlerts).length;
+  }, [expiryAlerts, alertSyncTick]);
+
+  useEffect(() => {
+    if (isNotificationOpen) {
+      markAlertsAsRead(expiryAlerts);
+      setAlertSyncTick((t) => t + 1);
+    }
+  }, [isNotificationOpen, expiryAlerts]);
 
   // Overall Statistics Calculation (Unified single source of truth matching ModernDashboard & inner views)
   const overallStats = useMemo(() => {
@@ -2877,13 +2975,19 @@ export default function App() {
         // 1. Send data to Google Apps Script Web App URL if configured
         if (apiUrl && apiUrl.trim()) {
           try {
+            const isoDate = now.toISOString().split('T')[0];
             await sendInspectionToGas(apiUrl, {
+              reportKey: buildReportSyncKey({
+                type: 'equipment',
+                location: 'ทุกห้อง',
+                date: isoDate,
+              }),
               type: 'equipment',
               sheet: 'ครุภัณฑ์',
               sheetName: uniqueSheet,
               title: 'ทะเบียนรายการครุภัณฑ์และอุปกรณ์',
               location: 'ทุกห้อง',
-              date: now.toISOString().split('T')[0],
+              date: isoDate,
               who: currentUser?.name || 'ผู้ดูแลระบบ (Admin)',
               user: currentUser?.username || 'admin',
               tax: '7',
@@ -3477,14 +3581,18 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setIsNotificationOpen(true)}
+                onClick={() => {
+                  markAlertsAsRead(expiryAlerts);
+                  setAlertSyncTick((t) => t + 1);
+                  setIsNotificationOpen(true);
+                }}
                 className="relative w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center justify-center transition-colors cursor-pointer shrink-0"
                 title="การแจ้งเตือน"
               >
                 <Bell className="w-4 h-4" />
-                {expiryAlerts.length > 0 && (
+                {unreadNotificationCount > 0 && (
                   <span className="absolute -top-1 -right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-rose-500 text-[10px] font-bold text-white">
-                    {expiryAlerts.length > 99 ? '99+' : expiryAlerts.length}
+                    {unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}
                   </span>
                 )}
               </button>
@@ -3510,6 +3618,7 @@ export default function App() {
             lists={lists}
             globalChecks={globalChecks}
             expiryAlerts={expiryAlerts}
+            unreadBadgeCount={unreadNotificationCount}
             theme={theme}
             onToggleTheme={toggleTheme}
             activeCategory={activeCategory}
@@ -3538,7 +3647,11 @@ export default function App() {
               pushHistoryLayer({ view: 'room_check', roomDrawer: true });
               setCurrentView('room_check');
             }}
-            onOpenNotifications={() => setIsNotificationOpen(true)}
+            onOpenNotifications={() => {
+              markAlertsAsRead(expiryAlerts);
+              setAlertSyncTick((t) => t + 1);
+              setIsNotificationOpen(true);
+            }}
             onOpenProfile={() => setIsProfileOpen(true)}
             onOpenDrawer={() => setIsDrawerOpen(true)}
             onOpenMenu={() => setIsDrawerOpen(true)}
@@ -4752,8 +4865,13 @@ export default function App() {
       {isNotificationOpen && (
         <NotificationModal
           isOpen={isNotificationOpen}
+          currentUser={currentUser}
           onClose={() => setIsNotificationOpen(false)}
           alerts={expiryAlerts}
+          onMarkAllAsRead={() => {
+            markAlertsAsRead(expiryAlerts);
+            setAlertSyncTick((t) => t + 1);
+          }}
           onOpenReport={() => {
             setIsNotificationOpen(false);
             setReportCategory('eq');
@@ -4772,6 +4890,28 @@ export default function App() {
           onOpenAdminCenter={() => {
             setIsProfileOpen(false);
             setIsAdminCenterOpen(true);
+          }}
+          onLogout={async () => {
+            await signOut();
+            localStorage.removeItem(STORAGE_KEYS.SESSION);
+            localStorage.removeItem('user_display_name');
+            localStorage.removeItem('user_display_position');
+            const guestUser: User = {
+              id: 'usr_staff_default',
+              username: 'staff',
+              name: 'สาธิต',
+              role: 'user',
+              position: 'พยาบาลวิสัญญี',
+              active: true,
+              must: false,
+              created: new Date().toISOString(),
+              last: new Date().toISOString(),
+            };
+            setCurrentUser(guestUser);
+            setIsAdminCenterOpen(false);
+            setIsDrawerOpen(false);
+            window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: guestUser }));
+            triggerGameToast('ออกจากระบบ / เปลี่ยนผู้ใช้งานแล้ว');
           }}
           onUpdateAvatar={(newAvatar) => {
             const updated = { ...currentUser, avatar: newAvatar };
@@ -4818,6 +4958,7 @@ export default function App() {
       <AdminCenterModal
         isOpen={isAdminCenterOpen}
         onClose={() => setIsAdminCenterOpen(false)}
+        theme={theme}
         wardId={resolveWardId(activeChannelId)}
         activeChannel={activeChannel}
         currentUser={currentUser}

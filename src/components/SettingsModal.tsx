@@ -26,11 +26,40 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import { ThemeMode, User } from '../types';
 import { GAS_SCRIPT_V5 } from '../constants/initialData';
 import { testGasConnection } from '../services/api';
-import { createShareableSyncUrl, generateQrCode } from '../services/syncService';
 import { downloadBackupFile, importFullBackup } from '../services/storage';
+
+function createShareableSyncUrl(apiUrl: string, sheetUrl: string): string {
+  const payload = {
+    apiUrl: apiUrl.trim(),
+    sheetUrl: sheetUrl.trim(),
+    t: Date.now(),
+  };
+  const encoded = btoa(encodeURIComponent(JSON.stringify(payload)));
+  const url = new URL(window.location.href);
+  url.searchParams.set('sync', encoded);
+  return url.toString();
+}
+
+async function generateQrCode(text: string): Promise<string> {
+  try {
+    return await QRCode.toDataURL(text, {
+      width: 280,
+      margin: 1.5,
+      color: {
+        dark: '#0f172a',
+        light: '#ffffff',
+      },
+      errorCorrectionLevel: 'M',
+    });
+  } catch (err) {
+    console.error('Error generating QR code:', err);
+    return '';
+  }
+}
 
 interface SettingsModalProps {
   isOpen: boolean;

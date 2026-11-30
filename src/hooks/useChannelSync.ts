@@ -163,12 +163,18 @@ export function useChannelSync(params: UseChannelSyncParams) {
       // 1. Instant local cache hydration for zero-flicker paint
       const localFlags = getLocalClearedFlags(wardId);
       const localTombstoneSet = new Set(getDeletedItemIds(wardId));
+      const rawStoredEq =
+        getStored<Record<string, EquipmentItem[]> | null>(chKeys.EQ, null) ||
+        (isMaster ? getStored<Record<string, EquipmentItem[]> | null>(STORAGE_KEYS.EQ, null) : null);
+      const hasStoredEqItems =
+        rawStoredEq &&
+        typeof rawStoredEq === 'object' &&
+        Object.values(rawStoredEq).some((arr) => Array.isArray(arr) && arr.length > 0);
       const cachedEq = localFlags.equipmentCleared
         ? {}
         : normalizeEquipmentMap(
             filterEquipmentMapByTombstones(
-              getStored<Record<string, EquipmentItem[]> | null>(chKeys.EQ, null) ||
-                (isMaster ? getStored<Record<string, EquipmentItem[]> | null>(STORAGE_KEYS.EQ, null) || {} : {}),
+              hasStoredEqItems && rawStoredEq ? rawStoredEq : isMaster ? getInitialEquipment() : {},
               localTombstoneSet
             ),
             ROOMS
@@ -250,17 +256,12 @@ export function useChannelSync(params: UseChannelSyncParams) {
             return;
           }
 
-          // Only seed ANES-MASTER once if it has never been seeded or cleared on Cloud
-          const alreadySeededOrCleared = Boolean(
-            mergedFlags.equipmentSeeded ||
-              mergedFlags.equipmentCleared ||
-              latestFlags.equipmentSeeded ||
-              latestFlags.equipmentCleared ||
-              seededEqOnceRef.current.has(wardId)
+          // Restore/seed ANES-MASTER equipment whenever Firestore room equipment is empty and not explicitly cleared
+          const explicitlyCleared = Boolean(
+            mergedFlags.equipmentCleared || latestFlags.equipmentCleared
           );
 
-          if (isMaster && !alreadySeededOrCleared) {
-            seededEqOnceRef.current.add(wardId);
+          if (isMaster && !explicitlyCleared) {
             const seededEq = normalizeEquipmentMap(
               filterEquipmentMapByTombstones(getInitialEquipment(), tombstoneSet),
               ROOMS
@@ -269,22 +270,27 @@ export function useChannelSync(params: UseChannelSyncParams) {
             setStored(chKeys.EQ, seededEq);
             setStored(STORAGE_KEYS.EQ, seededEq);
 
-            const toSync: EquipmentItem[] = [];
-            Object.entries(seededEq).forEach(([rId, arr]) => {
-              (arr || []).forEach((it, idx) => {
-                toSync.push({
-                  ...it,
-                  id: it.id || `eq_${rId}_${idx}`,
-                  roomId: it.roomId || rId,
-                  wardId,
-                  type: it.type || 'room',
+            if (!seededEqOnceRef.current.has(wardId)) {
+              seededEqOnceRef.current.add(wardId);
+              const toSync: EquipmentItem[] = [];
+              Object.entries(seededEq).forEach(([rId, arr]) => {
+                (arr || []).forEach((it, idx) => {
+                  toSync.push({
+                    ...it,
+                    id: it.id || `eq_${rId}_${idx}`,
+                    roomId: it.roomId || rId,
+                    wardId,
+                    type: it.type || 'room',
+                  });
                 });
               });
-            });
-            if (toSync.length > 0) {
-              void saveChannelBatchEquipmentToFirebase(wardId, toSync).catch(() => {});
+              if (toSync.length > 0) {
+                void saveChannelBatchEquipmentToFirebase(wardId, toSync).catch(() => {});
+              }
+              if (!mergedFlags.equipmentSeeded && !latestFlags.equipmentSeeded) {
+                void persistClearedFlags({ equipmentSeeded: true }, wardId);
+              }
             }
-            void persistClearedFlags({ equipmentSeeded: true }, wardId);
           } else {
             setEquipment({});
             setStored(chKeys.EQ, {});

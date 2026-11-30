@@ -66,6 +66,7 @@ export interface WardBackupPayload {
 interface AdminCenterModalProps {
   isOpen: boolean;
   onClose: () => void;
+  theme?: 'light' | 'dark';
   wardId: string;
   activeChannel: WardChannel;
   currentUser: User;
@@ -205,18 +206,18 @@ function getActionLabel(action: string): string {
   }
 }
 
-function getActionTextTone(action: string): string {
+function getActionTextTone(action: string, isDark: boolean): string {
   const norm = String(action || '').toUpperCase();
   if (norm === 'DELETE' || norm === 'DELETE_EQUIPMENT' || norm === 'DELETE_SPECIFIC_ITEMS' || norm.startsWith('CLEAR_')) {
-    return 'text-rose-400';
+    return isDark ? 'text-rose-400' : 'text-rose-600';
   }
   if (norm === 'RESTORE' || norm === 'AURA_UNDO_RESTORE' || norm === 'ADD' || norm === 'ADD_EQUIPMENT') {
-    return 'text-emerald-400';
+    return isDark ? 'text-emerald-400' : 'text-emerald-600';
   }
   if (norm === 'PERMISSION_CHANGE' || norm === 'AURA_ACTION') {
-    return 'text-amber-300';
+    return isDark ? 'text-amber-300' : 'text-amber-600';
   }
-  return 'text-blue-400';
+  return isDark ? 'text-blue-400' : 'text-blue-600';
 }
 
 function formatThaiTimestamp(iso?: string): string {
@@ -253,6 +254,7 @@ function normalizeTrashTargetLabel(targetType?: string): string {
 export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   isOpen,
   onClose,
+  theme = 'dark',
   wardId,
   activeChannel,
   currentUser,
@@ -293,6 +295,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   onResetPassword,
   onDeleteUser,
 }) => {
+  const isDark = theme === 'dark';
   const [activeTab, setActiveTab] = useState<AdminTab>('permissions');
 
   // Gate States
@@ -336,6 +339,8 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   const [currentMasterInput, setCurrentMasterInput] = useState('');
   const [newMasterInput, setNewMasterInput] = useState('');
   const [confirmMasterInput, setConfirmMasterInput] = useState('');
+  const [passcodeBusy, setPasscodeBusy] = useState(false);
+  const [passcodeFeedback, setPasscodeFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [systemBanner, setSystemBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [pendingImportPayload, setPendingImportPayload] = useState<WardBackupPayload | null>(null);
@@ -356,6 +361,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
     setPermBanner(null);
     setAuditBanner(null);
     setSystemBanner(null);
+    setPasscodeFeedback(null);
     void fetchAdminPasscodeStatus();
   }, [isOpen, fetchAdminPasscodeStatus]);
 
@@ -640,25 +646,44 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   const handleChangeMasterPasscodeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSystemBanner(null);
+    setPasscodeFeedback(null);
     const pNew = newMasterInput.replace(/\D/g, '');
     const pConf = confirmMasterInput.replace(/\D/g, '');
     if (!/^\d{6}$/.test(pNew)) {
-      setSystemBanner({ type: 'err', text: 'รหัส Master ใหม่ต้องเป็นตัวเลข 6 หลักเท่านั้น' });
+      const msg = 'รหัส Master ใหม่ต้องเป็นตัวเลข 6 หลักเท่านั้น';
+      setPasscodeFeedback({ type: 'err', text: msg });
+      setSystemBanner({ type: 'err', text: msg });
       return;
     }
     if (pNew !== pConf) {
-      setSystemBanner({ type: 'err', text: 'รหัสยืนยัน 6 หลักไม่ตรงกัน' });
+      const msg = 'รหัสยืนยัน 6 หลักไม่ตรงกัน';
+      setPasscodeFeedback({ type: 'err', text: msg });
+      setSystemBanner({ type: 'err', text: msg });
       return;
     }
-    const res = await onChangePasscode(pNew, currentMasterInput.replace(/\D/g, '') || undefined);
+
+    setPasscodeBusy(true);
+    const res =
+      adminPasscodeConfigured === false
+        ? await onSetupPasscode(pNew)
+        : await onChangePasscode(pNew, currentMasterInput.replace(/\D/g, '') || undefined);
+    setPasscodeBusy(false);
+
     if (!res.ok) {
-      setSystemBanner({ type: 'err', text: res.message || 'เปลี่ยนรหัส Master ไม่สำเร็จ' });
+      const msg = res.message || 'เปลี่ยนรหัส Master ไม่สำเร็จ';
+      setPasscodeFeedback({ type: 'err', text: msg });
+      setSystemBanner({ type: 'err', text: msg });
       return;
     }
     setCurrentMasterInput('');
     setNewMasterInput('');
     setConfirmMasterInput('');
-    setSystemBanner({ type: 'ok', text: 'เปลี่ยนรหัส Master 6 หลักเรียบร้อยแล้ว' });
+    const okMsg =
+      adminPasscodeConfigured === false
+        ? 'ตั้งรหัส Master 6 หลักเรียบร้อยแล้ว'
+        : 'เปลี่ยนรหัส Master 6 หลักเรียบร้อยแล้ว';
+    setPasscodeFeedback({ type: 'ok', text: okMsg });
+    setSystemBanner({ type: 'ok', text: okMsg });
   };
 
   const handleExportJsonBackup = () => {
@@ -830,29 +855,55 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
       }, 0)
     : 0;
 
+  const shellCls = isDark
+    ? 'bg-[#131314] text-[#E3E3E3] border-white/10'
+    : 'bg-slate-50 text-slate-900 border-slate-200';
+  const headerCls = isDark ? 'bg-[#1E1F20] border-white/10' : 'bg-white border-slate-200';
+  const navCls = isDark ? 'bg-[#131314] border-white/10' : 'bg-white/90 border-slate-200';
+  const cardCls = isDark
+    ? 'bg-[#1E1F20] border-white/10'
+    : 'bg-white border-slate-200 shadow-xs';
+  const subCardCls = isDark
+    ? 'bg-[#131314] border-white/10'
+    : 'bg-slate-50 border-slate-200';
+  const inputCls = isDark
+    ? 'bg-[#131314] border-white/15 text-[#E3E3E3] placeholder:text-zinc-500'
+    : 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400';
+  const titleCls = isDark ? 'text-[#E3E3E3]' : 'text-slate-900';
+  const mutedCls = isDark ? 'text-zinc-400' : 'text-slate-500';
+  const subtleCls = isDark ? 'text-zinc-500' : 'text-slate-400';
+  const dividerCls = isDark ? 'divide-white/10' : 'divide-slate-200';
+  const borderCls = isDark ? 'border-white/10' : 'border-slate-200';
+  const ghostBtnCls = isDark
+    ? 'bg-white/5 hover:bg-white/10 text-zinc-300 border-white/10'
+    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200';
+  const secBtnCls = isDark
+    ? 'bg-[#131314] hover:bg-white/5 text-[#E3E3E3] border-white/15'
+    : 'bg-white hover:bg-slate-50 text-slate-800 border-slate-300';
+
   return (
     <div
-      className="fixed inset-0 z-[90] flex items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-xs"
+      className="fixed inset-0 z-[90] flex items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="w-full h-full sm:h-auto sm:max-h-[92vh] sm:max-w-5xl bg-[#131314] text-[#E3E3E3] sm:rounded-2xl border border-white/10 shadow-2xl flex flex-col overflow-hidden"
+        className={`w-full h-full sm:h-auto sm:max-h-[92vh] sm:max-w-5xl sm:rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${shellCls}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Bar */}
-        <header className="flex items-center justify-between gap-4 px-5 py-4 bg-[#1E1F20] border-b border-white/10 shrink-0">
+        <header className={`flex items-center justify-between gap-4 px-5 py-4 border-b shrink-0 ${headerCls}`}>
           <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-semibold text-[#E3E3E3] tracking-tight truncate">
+            <h2 className={`text-base sm:text-lg font-semibold tracking-tight truncate ${titleCls}`}>
               ศูนย์ควบคุมหลังบ้าน (Admin Control Center)
             </h2>
-            <div className="flex items-center gap-2 text-xs text-zinc-400 mt-0.5 truncate">
+            <div className={`flex items-center gap-2 text-xs mt-0.5 truncate ${mutedCls}`}>
               <span className="font-mono tabular-nums">{wardId}</span>
               <span aria-hidden="true">·</span>
-              <span className="truncate">{activeChannel?.name || 'ห้องวอร์ดกลาง'}</span>
+              <span className="truncate">{activeChannel?.name || 'ห้องวิสัญญี'}</span>
               {hasAdminAccess && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="text-emerald-400">
+                  <span className={isDark ? 'text-emerald-400' : 'text-emerald-600 font-medium'}>
                     {isAdmin ? 'Google Owner' : 'Master Passcode'}
                   </span>
                 </>
@@ -868,7 +919,11 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                   onLockSuperAdmin();
                   onClose();
                 }}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/5 hover:bg-rose-500/15 text-zinc-200 hover:text-rose-300 border border-white/10 text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0"
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  isDark
+                    ? 'bg-white/5 hover:bg-rose-500/15 text-zinc-200 hover:text-rose-300 border-white/10'
+                    : 'bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-600 border-slate-200'
+                }`}
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>ล็อกออก (กลับสู่โหมดปกติ)</span>
@@ -877,7 +932,11 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-zinc-400 hover:text-[#E3E3E3] transition cursor-pointer shrink-0"
+              className={`p-2 rounded-lg transition cursor-pointer shrink-0 ${
+                isDark
+                  ? 'bg-white/5 hover:bg-white/10 text-zinc-400 hover:text-[#E3E3E3]'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-900'
+              }`}
               aria-label="ปิดหน้าต่าง"
             >
               <X className="w-4 h-4" />
@@ -888,18 +947,24 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
         {!hasAdminAccess ? (
           /* LOCK GATE SCREEN */
           <div className="flex-1 overflow-y-auto p-6 sm:p-10 flex items-center justify-center">
-            <div className="w-full max-w-md bg-[#1E1F20] border border-white/10 rounded-2xl p-6 sm:p-7 space-y-5">
+            <div className={`w-full max-w-md border rounded-2xl p-6 sm:p-7 space-y-5 ${cardCls}`}>
               <div className="flex items-start gap-3">
-                <div className="p-2.5 rounded-xl bg-white/5 border border-white/10 text-blue-400 shrink-0">
+                <div
+                  className={`p-2.5 rounded-xl border shrink-0 ${
+                    isDark
+                      ? 'bg-white/5 border-white/10 text-blue-400'
+                      : 'bg-blue-50 border-blue-200 text-blue-600'
+                  }`}
+                >
                   <Shield className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-semibold text-[#E3E3E3]">
+                  <h3 className={`text-base font-semibold ${titleCls}`}>
                     {adminPasscodeConfigured === false
                       ? 'ตั้งรหัสผ่าน Master 6 หลักครั้งแรก'
                       : 'ปลดล็อกสิทธิ์ผู้ดูแลระบบ (Super Admin)'}
                   </h3>
-                  <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                  <p className={`text-xs mt-1 leading-relaxed ${mutedCls}`}>
                     {adminPasscodeConfigured === false
                       ? 'ยังไม่มีรหัสผ่าน Master บนเซิร์ฟเวอร์ กรุณากำหนดตัวเลข 6 หลักสำหรับปลดล็อกบนอุปกรณ์ที่ไม่ได้ล็อกอิน Google'
                       : 'กรอกรหัสผ่าน Master 6 หลัก หรือเข้าสู่ระบบด้วยบัญชี Google Owner เพื่อเข้าถึงการตั้งค่าสิทธิ์และกู้คืนข้อมูล'}
@@ -908,7 +973,13 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
               </div>
 
               {gateError && (
-                <div className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs">
+                <div
+                  className={`px-3.5 py-2.5 rounded-xl border text-xs ${
+                    isDark
+                      ? 'bg-rose-500/10 border-rose-500/25 text-rose-300'
+                      : 'bg-rose-50 border-rose-200 text-rose-700'
+                  }`}
+                >
                   {gateError}
                 </div>
               )}
@@ -916,7 +987,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
               {adminPasscodeConfigured === false ? (
                 <form onSubmit={handleGateSetup} className="space-y-3.5">
                   <div>
-                    <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                    <label className={`block text-xs font-medium mb-1.5 ${mutedCls}`}>
                       กำหนดรหัส Master 6 หลัก
                     </label>
                     <input
@@ -926,12 +997,12 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       value={setupPasscode}
                       onChange={(e) => setSetupPasscode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       placeholder="••••••"
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#131314] border border-white/15 text-[#E3E3E3] font-mono text-base tracking-[0.35em] text-center outline-none focus:border-blue-500"
+                      className={`w-full px-3.5 py-2.5 rounded-xl border font-mono text-base tracking-[0.35em] text-center outline-none focus:border-blue-500 ${inputCls}`}
                       autoFocus
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                    <label className={`block text-xs font-medium mb-1.5 ${mutedCls}`}>
                       ยืนยันรหัส Master 6 หลักอีกครั้ง
                     </label>
                     <input
@@ -941,7 +1012,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       value={setupConfirm}
                       onChange={(e) => setSetupConfirm(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       placeholder="••••••"
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#131314] border border-white/15 text-[#E3E3E3] font-mono text-base tracking-[0.35em] text-center outline-none focus:border-blue-500"
+                      className={`w-full px-3.5 py-2.5 rounded-xl border font-mono text-base tracking-[0.35em] text-center outline-none focus:border-blue-500 ${inputCls}`}
                     />
                   </div>
                   <button
@@ -955,7 +1026,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
               ) : (
                 <form onSubmit={handleGateVerify} className="space-y-3.5">
                   <div>
-                    <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                    <label className={`block text-xs font-medium mb-1.5 ${mutedCls}`}>
                       รหัสผ่าน Master 6 หลัก
                     </label>
                     <input
@@ -965,7 +1036,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       value={passcodeInput}
                       onChange={(e) => setPasscodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       placeholder="••••••"
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#131314] border border-white/15 text-[#E3E3E3] font-mono text-base tracking-[0.35em] text-center outline-none focus:border-blue-500"
+                      className={`w-full px-3.5 py-2.5 rounded-xl border font-mono text-base tracking-[0.35em] text-center outline-none focus:border-blue-500 ${inputCls}`}
                       autoFocus
                     />
                   </div>
@@ -983,18 +1054,22 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                 </form>
               )}
 
-              <div className="pt-4 border-t border-white/10 space-y-2.5">
+              <div className={`pt-4 border-t space-y-2.5 ${borderCls}`}>
                 <button
                   type="button"
                   disabled={authLoading}
                   onClick={() => void onGoogleSignIn()}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#131314] hover:bg-white/5 text-[#E3E3E3] border border-white/10 text-xs font-medium transition cursor-pointer disabled:opacity-50"
+                  className={`w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border text-xs font-medium transition cursor-pointer disabled:opacity-50 ${secBtnCls}`}
                 >
-                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  <ShieldCheck className={`w-4 h-4 ${isDark ? 'text-emerald-400' : 'text-emerald-600'}`} />
                   <span>{authLoading ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบด้วย Google Owner'}</span>
                 </button>
-                {authError && <p className="text-xs text-rose-400 text-center">{authError}</p>}
-                <p className="text-[11px] text-zinc-500 text-center leading-relaxed">
+                {authError && (
+                  <p className={`text-xs text-center ${isDark ? 'text-rose-400' : 'text-rose-600'}`}>
+                    {authError}
+                  </p>
+                )}
+                <p className={`text-[11px] text-center leading-relaxed ${subtleCls}`}>
                   สถานะปลดล็อกเก็บไว้ในหน่วยความจำชั่วคราวเท่านั้น และจะล็อกกลับอัตโนมัติเมื่อรีเฟรชหน้าเว็บ
                 </p>
               </div>
@@ -1004,14 +1079,18 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
           /* UNLOCKED ADMIN WORKSPACE */
           <>
             {/* Navigation Tabs */}
-            <nav className="flex items-center gap-1.5 px-5 py-2.5 bg-[#131314] border-b border-white/10 overflow-x-auto no-scrollbar shrink-0">
+            <nav className={`flex items-center gap-1.5 px-5 py-2.5 border-b overflow-x-auto no-scrollbar shrink-0 ${navCls}`}>
               <button
                 type="button"
                 onClick={() => setActiveTab('permissions')}
                 className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === 'permissions'
-                    ? 'bg-[#1E1F20] text-[#E3E3E3] border border-white/15'
-                    : 'text-zinc-400 hover:text-[#E3E3E3] hover:bg-white/5 border border-transparent'
+                    ? isDark
+                      ? 'bg-[#1E1F20] text-[#E3E3E3] border border-white/15'
+                      : 'bg-blue-50 text-blue-700 border border-blue-200'
+                    : isDark
+                    ? 'text-zinc-400 hover:text-[#E3E3E3] hover:bg-white/5 border border-transparent'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-transparent'
                 }`}
               >
                 <Sliders className="w-3.5 h-3.5" />
@@ -1022,8 +1101,12 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                 onClick={() => setActiveTab('audit')}
                 className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === 'audit'
-                    ? 'bg-[#1E1F20] text-[#E3E3E3] border border-white/15'
-                    : 'text-zinc-400 hover:text-[#E3E3E3] hover:bg-white/5 border border-transparent'
+                    ? isDark
+                      ? 'bg-[#1E1F20] text-[#E3E3E3] border border-white/15'
+                      : 'bg-blue-50 text-blue-700 border border-blue-200'
+                    : isDark
+                    ? 'text-zinc-400 hover:text-[#E3E3E3] hover:bg-white/5 border border-transparent'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-transparent'
                 }`}
               >
                 <History className="w-3.5 h-3.5" />
@@ -1036,8 +1119,12 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                 onClick={() => setActiveTab('system')}
                 className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === 'system'
-                    ? 'bg-[#1E1F20] text-[#E3E3E3] border border-white/15'
-                    : 'text-zinc-400 hover:text-[#E3E3E3] hover:bg-white/5 border border-transparent'
+                    ? isDark
+                      ? 'bg-[#1E1F20] text-[#E3E3E3] border border-white/15'
+                      : 'bg-blue-50 text-blue-700 border border-blue-200'
+                    : isDark
+                    ? 'text-zinc-400 hover:text-[#E3E3E3] hover:bg-white/5 border border-transparent'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-transparent'
                 }`}
               >
                 <Activity className="w-3.5 h-3.5" />
@@ -1053,8 +1140,12 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                     <div
                       className={`px-4 py-2.5 rounded-xl text-xs border ${
                         permBanner.type === 'ok'
-                          ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
-                          : 'bg-rose-500/10 border-rose-500/25 text-rose-300'
+                          ? isDark
+                            ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                          : isDark
+                          ? 'bg-rose-500/10 border-rose-500/25 text-rose-300'
+                          : 'bg-rose-50 border-rose-200 text-rose-700'
                       }`}
                     >
                       {permBanner.text}
@@ -1062,25 +1153,25 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                   )}
 
                   {/* Ward Permission Locks */}
-                  <section className="bg-[#1E1F20] border border-white/10 rounded-xl p-5 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/10">
+                  <section className={`border rounded-xl p-5 space-y-4 ${cardCls}`}>
+                    <div className={`flex flex-wrap items-center justify-between gap-2 pb-3 border-b ${borderCls}`}>
                       <div>
-                        <h3 className="text-sm font-semibold text-[#E3E3E3]">
+                        <h3 className={`text-sm font-semibold ${titleCls}`}>
                           ควบคุมสิทธิ์การทำงานของเจ้าหน้าที่ในวอร์ด {wardId}
                         </h3>
-                        <p className="text-xs text-zinc-400 mt-0.5">
+                        <p className={`text-xs mt-0.5 ${mutedCls}`}>
                           โหมด Super Admin จะยังคงสิทธิ์เต็มเสมอ การล็อกมีผลเฉพาะเครื่องเจ้าหน้าที่ทั่วไปแบบ Real-time
                         </p>
                       </div>
                       {wardPermissionLocks.updatedAt && (
-                        <span className="text-[11px] text-zinc-500 tabular-nums">
+                        <span className={`text-[11px] tabular-nums ${subtleCls}`}>
                           อัปเดตล่าสุด {formatThaiTimestamp(wardPermissionLocks.updatedAt)}
                           {wardPermissionLocks.updatedBy ? ` · ${wardPermissionLocks.updatedBy}` : ''}
                         </span>
                       )}
                     </div>
 
-                    <div className="divide-y divide-white/10">
+                    <div className={`divide-y ${dividerCls}`}>
                       {[
                         {
                           key: 'lockStaffDeleteItems' as const,
@@ -1106,8 +1197,8 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           className="py-3.5 first:pt-1 last:pb-1 flex items-center justify-between gap-4"
                         >
                           <div className="min-w-0">
-                            <p className="text-sm font-medium text-[#E3E3E3]">{row.title}</p>
-                            <p className="text-xs text-zinc-400 mt-0.5">{row.desc}</p>
+                            <p className={`text-sm font-medium ${titleCls}`}>{row.title}</p>
+                            <p className={`text-xs mt-0.5 ${mutedCls}`}>{row.desc}</p>
                           </div>
                           <button
                             type="button"
@@ -1115,8 +1206,10 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                             onClick={() => void handleToggleLock(row.key, !row.value)}
                             className={`px-3.5 py-2 rounded-lg text-xs font-medium border transition cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 disabled:opacity-50 ${
                               row.value
-                                ? 'bg-amber-500/15 border-amber-500/35 text-amber-300 hover:bg-amber-500/25'
-                                : 'bg-[#131314] border-white/15 text-zinc-300 hover:bg-white/5'
+                                ? isDark
+                                  ? 'bg-amber-500/15 border-amber-500/35 text-amber-300 hover:bg-amber-500/25'
+                                  : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                                : secBtnCls
                             }`}
                           >
                             {row.value ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
@@ -1128,13 +1221,13 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                   </section>
 
                   {/* 4-digit Edit Guard PIN */}
-                  <section className="bg-[#1E1F20] border border-white/10 rounded-xl p-5 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/10">
+                  <section className={`border rounded-xl p-5 space-y-4 ${cardCls}`}>
+                    <div className={`flex flex-wrap items-center justify-between gap-2 pb-3 border-b ${borderCls}`}>
                       <div>
-                        <h3 className="text-sm font-semibold text-[#E3E3E3]">
+                        <h3 className={`text-sm font-semibold ${titleCls}`}>
                           รหัส PIN 4 หลักสำหรับป้องกันการแก้ไขรายการ (Edit PIN)
                         </h3>
-                        <p className="text-xs text-zinc-400 mt-0.5">
+                        <p className={`text-xs mt-0.5 ${mutedCls}`}>
                           สถานะปัจจุบัน: {pinConfig.pinEnabled ? 'เปิดใช้งานการล็อก PIN 4 หลัก' : 'ปิดใช้งานอยู่'}
                         </p>
                       </div>
@@ -1143,7 +1236,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                     <form onSubmit={handleSaveWardPin} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
                       {pinConfig.pinEnabled && (
                         <div>
-                          <label className="block text-xs text-zinc-400 mb-1">PIN เดิม 4 หลัก</label>
+                          <label className={`block text-xs mb-1 ${mutedCls}`}>PIN เดิม 4 หลัก</label>
                           <input
                             type="password"
                             inputMode="numeric"
@@ -1151,12 +1244,12 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                             value={pinCurrent}
                             onChange={(e) => setPinCurrent(e.target.value.replace(/\D/g, '').slice(0, 4))}
                             placeholder="••••"
-                            className="w-full px-3 py-2 rounded-lg bg-[#131314] border border-white/15 text-[#E3E3E3] font-mono text-sm outline-none focus:border-blue-500"
+                            className={`w-full px-3 py-2 rounded-lg border font-mono text-sm outline-none focus:border-blue-500 ${inputCls}`}
                           />
                         </div>
                       )}
                       <div>
-                        <label className="block text-xs text-zinc-400 mb-1">
+                        <label className={`block text-xs mb-1 ${mutedCls}`}>
                           {pinConfig.pinEnabled ? 'PIN ใหม่ 4 หลัก' : 'กำหนด PIN 4 หลัก'}
                         </label>
                         <input
@@ -1166,7 +1259,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           value={pinNew}
                           onChange={(e) => setPinNew(e.target.value.replace(/\D/g, '').slice(0, 4))}
                           placeholder="••••"
-                          className="w-full px-3 py-2 rounded-lg bg-[#131314] border border-white/15 text-[#E3E3E3] font-mono text-sm outline-none focus:border-blue-500"
+                          className={`w-full px-3 py-2 rounded-lg border font-mono text-sm outline-none focus:border-blue-500 ${inputCls}`}
                         />
                       </div>
                       <div className="flex items-center gap-2">
@@ -1182,7 +1275,11 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                             type="button"
                             disabled={pinBusy}
                             onClick={() => void handleDisableWardPin()}
-                            className="px-3.5 py-2 rounded-lg bg-[#131314] hover:bg-rose-500/15 text-rose-300 border border-white/15 text-xs font-medium transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                            className={`px-3.5 py-2 rounded-lg border text-xs font-medium transition cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                              isDark
+                                ? 'bg-[#131314] hover:bg-rose-500/15 text-rose-300 border-white/15'
+                                : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                            }`}
                           >
                             ปิด PIN
                           </button>
@@ -1193,7 +1290,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
 
                   {/* User Management */}
                   <UserManagement
-                    darkSurface
+                    darkSurface={isDark}
                     currentUser={currentUser}
                     users={allUsers}
                     onUsersChange={onUsersChange}
@@ -1213,10 +1310,16 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                     <div
                       className={`px-4 py-3 rounded-xl text-xs border flex flex-wrap items-center justify-between gap-3 ${
                         auditBanner.type === 'ok'
-                          ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                          ? isDark
+                            ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-700'
                           : auditBanner.type === 'warn'
-                          ? 'bg-amber-500/10 border-amber-500/25 text-amber-200'
-                          : 'bg-rose-500/10 border-rose-500/25 text-rose-300'
+                          ? isDark
+                            ? 'bg-amber-500/10 border-amber-500/25 text-amber-200'
+                            : 'bg-amber-50 border-amber-200 text-amber-800'
+                          : isDark
+                          ? 'bg-rose-500/10 border-rose-500/25 text-rose-300'
+                          : 'bg-rose-50 border-rose-200 text-rose-700'
                       }`}
                     >
                       <span>{auditBanner.text}</span>
@@ -1225,7 +1328,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           type="button"
                           disabled={authLoading}
                           onClick={() => void onGoogleSignIn()}
-                          className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[#E3E3E3] text-xs font-medium transition cursor-pointer shrink-0"
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 ${ghostBtnCls} border`}
                         >
                           เข้าสู่ระบบ Google Owner
                         </button>
@@ -1234,20 +1337,20 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                   )}
 
                   {/* Restorable Trash Queue */}
-                  <section className="bg-[#1E1F20] border border-white/10 rounded-xl p-5 space-y-3">
+                  <section className={`border rounded-xl p-5 space-y-3 ${cardCls}`}>
                     <div className="flex items-center justify-between gap-3">
                       <div>
-                        <h3 className="text-sm font-semibold text-[#E3E3E3]">
+                        <h3 className={`text-sm font-semibold ${titleCls}`}>
                           ถังขยะที่สามารถกู้คืนได้ทันที ({unRestoredTrash.length})
                         </h3>
-                        <p className="text-xs text-zinc-400 mt-0.5">
+                        <p className={`text-xs mt-0.5 ${mutedCls}`}>
                           ทุกรายการที่ถูกลบจากคลังยา ครุภัณฑ์ กระเป๋า รถฉุกเฉิน และ Aura จะถูกสำรองไว้ที่นี่
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() => setShowTrashSection((p) => !p)}
-                        className="px-3 py-1.5 rounded-lg bg-[#131314] hover:bg-white/5 border border-white/10 text-xs text-zinc-300 cursor-pointer shrink-0"
+                        className={`px-3 py-1.5 rounded-lg border text-xs cursor-pointer shrink-0 ${secBtnCls}`}
                       >
                         {showTrashSection ? 'ซ่อนรายการ' : 'แสดงรายการ'}
                       </button>
@@ -1255,21 +1358,21 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
 
                     {showTrashSection && (
                       unRestoredTrash.length === 0 ? (
-                        <p className="text-xs text-zinc-500 py-2">
+                        <p className={`text-xs py-2 ${subtleCls}`}>
                           ยังไม่มีรายการที่รอการกู้คืนในขณะนี้
                         </p>
                       ) : (
-                        <div className="divide-y divide-white/10 max-h-64 overflow-y-auto">
+                        <div className={`divide-y max-h-64 overflow-y-auto ${dividerCls}`}>
                           {unRestoredTrash.map((trash) => (
                             <div
                               key={trash.id}
                               className="py-3 flex flex-wrap items-center justify-between gap-3"
                             >
                               <div className="min-w-0">
-                                <p className="text-sm font-medium text-[#E3E3E3] truncate">
+                                <p className={`text-sm font-medium truncate ${titleCls}`}>
                                   {trash.itemName}
                                 </p>
-                                <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 mt-0.5">
+                                <div className={`flex flex-wrap items-center gap-2 text-xs mt-0.5 ${mutedCls}`}>
                                   <span>{normalizeTrashTargetLabel(trash.targetType)}</span>
                                   {trash.groupOrRoomId && (
                                     <>
@@ -1290,7 +1393,11 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                                   type="button"
                                   disabled={restoringId === trash.id}
                                   onClick={() => void handleRestoreFromTrashOrLog(trash)}
-                                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-medium transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                                    isDark
+                                      ? 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border-emerald-500/30'
+                                      : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                                  }`}
                                 >
                                   <RotateCcw className="w-3.5 h-3.5" />
                                   <span>{restoringId === trash.id ? 'กำลังกู้คืน...' : 'กู้คืนรายการ'}</span>
@@ -1298,7 +1405,11 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => void handleDismissTrashRecord(trash.id)}
-                                  className="p-1.5 rounded-lg bg-[#131314] hover:bg-rose-500/15 text-zinc-400 hover:text-rose-300 border border-white/10 transition cursor-pointer"
+                                  className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                                    isDark
+                                      ? 'bg-[#131314] hover:bg-rose-500/15 text-zinc-400 hover:text-rose-300 border-white/10'
+                                      : 'bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 border-slate-200'
+                                  }`}
                                   title="ลบออกจากถังขยะถาวร"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -1312,19 +1423,19 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                   </section>
 
                   {/* Search & Action Filters */}
-                  <section className="bg-[#1E1F20] border border-white/10 rounded-xl p-5 space-y-4">
+                  <section className={`border rounded-xl p-5 space-y-4 ${cardCls}`}>
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <h3 className="text-sm font-semibold text-[#E3E3E3]">
+                      <h3 className={`text-sm font-semibold ${titleCls}`}>
                         ประวัติความเคลื่อนไหวแบบ Real-time ({filteredLogs.length})
                       </h3>
                       <div className="relative w-full sm:w-72">
-                        <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <Search className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 ${subtleCls}`} />
                         <input
                           type="text"
                           value={auditSearch}
                           onChange={(e) => setAuditSearch(e.target.value)}
                           placeholder="ค้นหาชื่อผู้ทำรายการ หรือชื่ออุปกรณ์..."
-                          className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#131314] border border-white/15 text-xs text-[#E3E3E3] placeholder:text-zinc-500 outline-none focus:border-blue-500"
+                          className={`w-full pl-9 pr-3 py-2 rounded-lg border text-xs outline-none focus:border-blue-500 ${inputCls}`}
                         />
                       </div>
                     </div>
@@ -1338,7 +1449,9 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer whitespace-nowrap ${
                             auditFilter === tab.key
                               ? 'bg-blue-600 text-white'
-                              : 'bg-[#131314] text-zinc-400 hover:text-[#E3E3E3] border border-white/10'
+                              : isDark
+                              ? 'bg-[#131314] text-zinc-400 hover:text-[#E3E3E3] border border-white/10'
+                              : 'bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200'
                           }`}
                         >
                           {tab.label}
@@ -1347,11 +1460,11 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                     </div>
 
                     {filteredLogs.length === 0 ? (
-                      <div className="py-10 text-center text-xs text-zinc-500">
+                      <div className={`py-10 text-center text-xs ${subtleCls}`}>
                         ไม่พบประวัติกิจกรรมที่ตรงกับเงื่อนไขการค้นหา
                       </div>
                     ) : (
-                      <div className="divide-y divide-white/10">
+                      <div className={`divide-y ${dividerCls}`}>
                         {filteredLogs.map((log) => {
                           const syntheticTrash = handleBuildSyntheticTrashFromLog(log);
                           const isRestored = Boolean(log.restoredAt || syntheticTrash?.restoredAt);
@@ -1373,35 +1486,35 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                             >
                               <div className="min-w-0 space-y-1">
                                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                                  <span className={`font-semibold ${getActionTextTone(log.action)}`}>
+                                  <span className={`font-semibold ${getActionTextTone(log.action, isDark)}`}>
                                     {getActionLabel(log.action)}
                                   </span>
-                                  <span aria-hidden="true" className="text-zinc-600">·</span>
-                                  <span className="text-[#E3E3E3] font-medium truncate">
+                                  <span aria-hidden="true" className={subtleCls}>·</span>
+                                  <span className={`font-medium truncate ${titleCls}`}>
                                     {displayItem}
                                   </span>
                                   {displayCat && (
                                     <>
-                                      <span aria-hidden="true" className="text-zinc-600">·</span>
-                                      <span className="text-zinc-400">{displayCat}</span>
+                                      <span aria-hidden="true" className={subtleCls}>·</span>
+                                      <span className={mutedCls}>{displayCat}</span>
                                     </>
                                   )}
                                 </div>
 
                                 {(displayOld !== undefined || displayNew !== undefined) && (
-                                  <div className="text-xs text-zinc-400 flex flex-wrap items-center gap-2">
+                                  <div className={`text-xs flex flex-wrap items-center gap-2 ${mutedCls}`}>
                                     {displayOld !== undefined && displayOld !== '' && (
-                                      <span className="text-rose-300/90 line-through">
+                                      <span className={`line-through ${isDark ? 'text-rose-300/90' : 'text-rose-600'}`}>
                                         {typeof displayOld === 'string'
                                           ? displayOld
                                           : JSON.stringify(displayOld)}
                                       </span>
                                     )}
                                     {displayOld !== undefined && displayNew !== undefined && (
-                                      <span aria-hidden="true" className="text-zinc-500">→</span>
+                                      <span aria-hidden="true" className={subtleCls}>→</span>
                                     )}
                                     {displayNew !== undefined && displayNew !== '' && (
-                                      <span className="text-emerald-300">
+                                      <span className={isDark ? 'text-emerald-300' : 'text-emerald-700'}>
                                         {typeof displayNew === 'string'
                                           ? displayNew
                                           : JSON.stringify(displayNew)}
@@ -1411,10 +1524,10 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                                 )}
 
                                 {log.details?.note && (
-                                  <p className="text-xs text-zinc-400">{String(log.details.note)}</p>
+                                  <p className={`text-xs ${mutedCls}`}>{String(log.details.note)}</p>
                                 )}
 
-                                <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
+                                <div className={`flex flex-wrap items-center gap-2 text-[11px] ${subtleCls}`}>
                                   <span>โดย {actor}</span>
                                   <span aria-hidden="true">·</span>
                                   <span className="font-mono tabular-nums">
@@ -1423,7 +1536,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                                   {isRestored && (
                                     <>
                                       <span aria-hidden="true">·</span>
-                                      <span className="text-emerald-400">
+                                      <span className={isDark ? 'text-emerald-400' : 'text-emerald-600'}>
                                         กู้คืนแล้ว {log.restoredBy || syntheticTrash?.restoredBy || ''}
                                       </span>
                                     </>
@@ -1437,7 +1550,11 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                                     type="button"
                                     disabled={restoringId === syntheticTrash.id}
                                     onClick={() => void handleRestoreFromTrashOrLog(syntheticTrash, log.id)}
-                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-medium transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                                      isDark
+                                        ? 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border-emerald-500/30'
+                                        : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                                    }`}
                                   >
                                     <ArchiveRestore className="w-3.5 h-3.5" />
                                     <span>
@@ -1451,7 +1568,11 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                                     type="button"
                                     disabled={deletingLogId === log.id}
                                     onClick={() => void handleDeleteLogEntry(log.id!)}
-                                    className="p-1.5 rounded-lg bg-[#131314] hover:bg-rose-500/15 text-zinc-500 hover:text-rose-300 border border-white/10 transition cursor-pointer disabled:opacity-50"
+                                    className={`p-1.5 rounded-lg border transition cursor-pointer disabled:opacity-50 ${
+                                      isDark
+                                        ? 'bg-[#131314] hover:bg-rose-500/15 text-zinc-500 hover:text-rose-300 border-white/10'
+                                        : 'bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 border-slate-200'
+                                    }`}
                                     title="ลบบันทึกประวัติ"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
@@ -1474,8 +1595,12 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                     <div
                       className={`px-4 py-2.5 rounded-xl text-xs border ${
                         systemBanner.type === 'ok'
-                          ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
-                          : 'bg-rose-500/10 border-rose-500/25 text-rose-300'
+                          ? isDark
+                            ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                          : isDark
+                          ? 'bg-rose-500/10 border-rose-500/25 text-rose-300'
+                          : 'bg-rose-50 border-rose-200 text-rose-700'
                       }`}
                     >
                       {systemBanner.text}
@@ -1483,13 +1608,13 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                   )}
 
                   {/* Health Check */}
-                  <section className="bg-[#1E1F20] border border-white/10 rounded-xl p-5 space-y-4">
+                  <section className={`border rounded-xl p-5 space-y-4 ${cardCls}`}>
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
-                        <h3 className="text-sm font-semibold text-[#E3E3E3]">
+                        <h3 className={`text-sm font-semibold ${titleCls}`}>
                           ตรวจสอบสุขภาพระบบและการเชื่อมต่อ Cloud
                         </h3>
-                        <p className="text-xs text-zinc-400 mt-0.5">
+                        <p className={`text-xs mt-0.5 ${mutedCls}`}>
                           ทดสอบการเชื่อมต่อ Firestore, ขนาดฐานข้อมูล และ Google Apps Script Endpoint แบบสด
                         </p>
                       </div>
@@ -1505,52 +1630,72 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                     </div>
 
                     {(cloudCheck || gasCheck || usageStats) && (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-white/10 text-xs">
-                        <div className="p-3.5 rounded-lg bg-[#131314] border border-white/10 space-y-1">
-                          <div className="flex items-center justify-between text-zinc-400">
+                      <div className={`grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t text-xs ${borderCls}`}>
+                        <div className={`p-3.5 rounded-lg border space-y-1 ${subCardCls}`}>
+                          <div className={`flex items-center justify-between ${mutedCls}`}>
                             <span>Firebase Cloud</span>
                             <Cloud className="w-3.5 h-3.5" />
                           </div>
-                          <p className={cloudCheck?.ok ? 'text-emerald-400 font-medium' : 'text-rose-400 font-medium'}>
+                          <p
+                            className={
+                              cloudCheck?.ok
+                                ? isDark
+                                  ? 'text-emerald-400 font-medium'
+                                  : 'text-emerald-600 font-medium'
+                                : isDark
+                                ? 'text-rose-400 font-medium'
+                                : 'text-rose-600 font-medium'
+                            }
+                          >
                             {cloudCheck ? (cloudCheck.ok ? `Online (${cloudCheck.latencyMs ?? 0} ms)` : 'Offline / Error') : '-'}
                           </p>
-                          <p className="text-[11px] text-zinc-500 truncate">{cloudCheck?.msg || ''}</p>
+                          <p className={`text-[11px] truncate ${subtleCls}`}>{cloudCheck?.msg || ''}</p>
                         </div>
 
-                        <div className="p-3.5 rounded-lg bg-[#131314] border border-white/10 space-y-1">
-                          <div className="flex items-center justify-between text-zinc-400">
+                        <div className={`p-3.5 rounded-lg border space-y-1 ${subCardCls}`}>
+                          <div className={`flex items-center justify-between ${mutedCls}`}>
                             <span>Firestore Documents</span>
                             <Database className="w-3.5 h-3.5" />
                           </div>
-                          <p className="text-[#E3E3E3] font-medium font-mono tabular-nums">
+                          <p className={`font-medium font-mono tabular-nums ${titleCls}`}>
                             {usageStats ? `${usageStats.docCount} เอกสาร · ${(usageStats.usedBytes / 1024).toFixed(1)} KB` : '-'}
                           </p>
-                          <p className="text-[11px] text-zinc-500 font-mono tabular-nums">
+                          <p className={`text-[11px] font-mono tabular-nums ${subtleCls}`}>
                             {usageStats ? `สื่อมีเดีย ${usageStats.embeddedMediaCount} รายการ` : ''}
                           </p>
                         </div>
 
-                        <div className="p-3.5 rounded-lg bg-[#131314] border border-white/10 space-y-1">
-                          <div className="flex items-center justify-between text-zinc-400">
+                        <div className={`p-3.5 rounded-lg border space-y-1 ${subCardCls}`}>
+                          <div className={`flex items-center justify-between ${mutedCls}`}>
                             <span>Google Apps Script</span>
                             <FileSpreadsheet className="w-3.5 h-3.5" />
                           </div>
-                          <p className={gasCheck?.ok ? 'text-emerald-400 font-medium' : 'text-amber-300 font-medium'}>
+                          <p
+                            className={
+                              gasCheck?.ok
+                                ? isDark
+                                  ? 'text-emerald-400 font-medium'
+                                  : 'text-emerald-600 font-medium'
+                                : isDark
+                                ? 'text-amber-300 font-medium'
+                                : 'text-amber-600 font-medium'
+                            }
+                          >
                             {gasCheck ? (gasCheck.ok ? 'เชื่อมต่อสำเร็จ' : 'ไม่พร้อมใช้งาน') : '-'}
                           </p>
-                          <p className="text-[11px] text-zinc-500 truncate">{gasCheck?.msg || ''}</p>
+                          <p className={`text-[11px] truncate ${subtleCls}`}>{gasCheck?.msg || ''}</p>
                         </div>
                       </div>
                     )}
                   </section>
 
                   {/* Backup & Restore */}
-                  <section className="bg-[#1E1F20] border border-white/10 rounded-xl p-5 space-y-4">
+                  <section className={`border rounded-xl p-5 space-y-4 ${cardCls}`}>
                     <div>
-                      <h3 className="text-sm font-semibold text-[#E3E3E3]">
+                      <h3 className={`text-sm font-semibold ${titleCls}`}>
                         สำรองข้อมูล (Backup) และนำเข้าข้อมูล (Restore)
                       </h3>
-                      <p className="text-xs text-zinc-400 mt-0.5">
+                      <p className={`text-xs mt-0.5 ${mutedCls}`}>
                         ส่งออกข้อมูลทั้งหมดของวอร์ด {wardId} เป็นไฟล์ JSON (สำหรับกู้คืนทั้งระบบ) หรือ Excel (.xlsx)
                       </p>
                     </div>
@@ -1559,22 +1704,28 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       <button
                         type="button"
                         onClick={handleExportJsonBackup}
-                        className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[#131314] hover:bg-white/5 text-[#E3E3E3] border border-white/15 text-xs font-medium transition cursor-pointer"
+                        className={`flex items-center gap-2 px-4 py-2 rounded-lg border text-xs font-medium transition cursor-pointer ${secBtnCls}`}
                       >
-                        <FileJson className="w-4 h-4 text-blue-400" />
+                        <FileJson className={`w-4 h-4 ${isDark ? 'text-blue-400' : 'text-blue-600'}`} />
                         <span>ดาวน์โหลด Backup (.json)</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={handleExportExcelBackup}
-                        className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[#131314] hover:bg-white/5 text-[#E3E3E3] border border-white/15 text-xs font-medium transition cursor-pointer"
+                        className={`flex items-center gap-2 px-4 py-2 rounded-lg border text-xs font-medium transition cursor-pointer ${secBtnCls}`}
                       >
-                        <Download className="w-4 h-4 text-emerald-400" />
+                        <Download className={`w-4 h-4 ${isDark ? 'text-emerald-400' : 'text-emerald-600'}`} />
                         <span>ส่งออกรายงาน Excel (.xlsx)</span>
                       </button>
 
-                      <label className="flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/30 text-xs font-medium transition cursor-pointer">
+                      <label
+                        className={`flex items-center gap-2 px-4 py-2 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                          isDark
+                            ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-500/30'
+                            : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+                        }`}
+                      >
                         <Upload className="w-4 h-4" />
                         <span>นำเข้าไฟล์สำรอง (.json)</span>
                         <input
@@ -1588,12 +1739,18 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                     </div>
 
                     {pendingImportPayload && (
-                      <div className="p-4 rounded-xl bg-[#131314] border border-amber-500/30 space-y-3 text-xs">
-                        <div className="flex items-start gap-2.5 text-amber-200">
+                      <div
+                        className={`p-4 rounded-xl border space-y-3 text-xs ${
+                          isDark
+                            ? 'bg-[#131314] border-amber-500/30'
+                            : 'bg-amber-50/70 border-amber-300'
+                        }`}
+                      >
+                        <div className={`flex items-start gap-2.5 ${isDark ? 'text-amber-200' : 'text-amber-900'}`}>
                           <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
                           <div>
                             <p className="font-semibold">ตรวจสอบไฟล์สำรอง: {importFileName}</p>
-                            <p className="text-zinc-400 mt-1 tabular-nums">
+                            <p className={`mt-1 tabular-nums ${mutedCls}`}>
                               คลังยา {pendingImportPayload.drugs.length} รายการ · ครุภัณฑ์ห้องผ่าตัด {pendingEqCount} รายการ · กระเป๋า/รถ {pendingListItemCount} รายการ
                             </p>
                           </div>
@@ -1613,7 +1770,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                               setPendingImportPayload(null);
                               setImportFileName('');
                             }}
-                            className="px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 text-zinc-300 transition cursor-pointer"
+                            className={`px-3.5 py-2 rounded-lg transition cursor-pointer border ${ghostBtnCls}`}
                           >
                             ยกเลิก
                           </button>
@@ -1626,29 +1783,29 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                     <form
                       onSubmit={handleSaveSheetsSettings}
-                      className="bg-[#1E1F20] border border-white/10 rounded-xl p-5 space-y-3.5"
+                      className={`border rounded-xl p-5 space-y-3.5 ${cardCls}`}
                     >
-                      <h3 className="text-sm font-semibold text-[#E3E3E3]">
+                      <h3 className={`text-sm font-semibold ${titleCls}`}>
                         ตั้งค่าการเชื่อมต่อ Google Sheets & GAS
                       </h3>
                       <div>
-                        <label className="block text-xs text-zinc-400 mb-1">Google Sheets URL</label>
+                        <label className={`block text-xs mb-1 ${mutedCls}`}>Google Sheets URL</label>
                         <input
                           type="url"
                           value={editSheetUrl}
                           onChange={(e) => setEditSheetUrl(e.target.value)}
                           placeholder="https://docs.google.com/spreadsheets/d/..."
-                          className="w-full px-3 py-2 rounded-lg bg-[#131314] border border-white/15 text-xs text-[#E3E3E3] outline-none focus:border-blue-500"
+                          className={`w-full px-3 py-2 rounded-lg border text-xs outline-none focus:border-blue-500 ${inputCls}`}
                         />
                       </div>
                       <div>
-                        <label className="block text-xs text-zinc-400 mb-1">Apps Script Web App URL</label>
+                        <label className={`block text-xs mb-1 ${mutedCls}`}>Apps Script Web App URL</label>
                         <input
                           type="url"
                           value={editApiUrl}
                           onChange={(e) => setEditApiUrl(e.target.value)}
                           placeholder="https://script.google.com/macros/s/..."
-                          className="w-full px-3 py-2 rounded-lg bg-[#131314] border border-white/15 text-xs text-[#E3E3E3] outline-none focus:border-blue-500"
+                          className={`w-full px-3 py-2 rounded-lg border text-xs outline-none focus:border-blue-500 ${inputCls}`}
                         />
                       </div>
                       <button
@@ -1661,37 +1818,37 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
 
                     <form
                       onSubmit={handleSwitchWardSubmit}
-                      className="bg-[#1E1F20] border border-white/10 rounded-xl p-5 space-y-3.5"
+                      className={`border rounded-xl p-5 space-y-3.5 ${cardCls}`}
                     >
                       <div className="flex items-center gap-2">
-                        <Building2 className="w-4 h-4 text-zinc-400" />
-                        <h3 className="text-sm font-semibold text-[#E3E3E3]">
-                          สลับหรือสร้างห้องวอร์ดกลางใหม่
+                        <Building2 className={`w-4 h-4 ${mutedCls}`} />
+                        <h3 className={`text-sm font-semibold ${titleCls}`}>
+                          สลับหรือสร้างห้องวอร์ดใหม่
                         </h3>
                       </div>
                       <div>
-                        <label className="block text-xs text-zinc-400 mb-1">รหัสห้องวอร์ด (Ward Code)</label>
+                        <label className={`block text-xs mb-1 ${mutedCls}`}>รหัสห้องวอร์ด (Ward Code)</label>
                         <input
                           type="text"
                           value={targetWardCode}
                           onChange={(e) => setTargetWardCode(e.target.value.toUpperCase())}
                           placeholder="เช่น ANES-OR2 หรือ WARD-ICU"
-                          className="w-full px-3 py-2 rounded-lg bg-[#131314] border border-white/15 text-xs text-[#E3E3E3] font-mono outline-none focus:border-blue-500"
+                          className={`w-full px-3 py-2 rounded-lg border text-xs font-mono outline-none focus:border-blue-500 ${inputCls}`}
                         />
                       </div>
                       <div>
-                        <label className="block text-xs text-zinc-400 mb-1">ชื่อวอร์ด (ไม่บังคับ)</label>
+                        <label className={`block text-xs mb-1 ${mutedCls}`}>ชื่อวอร์ด (ไม่บังคับ)</label>
                         <input
                           type="text"
                           value={targetWardName}
                           onChange={(e) => setTargetWardName(e.target.value)}
                           placeholder="เช่น ห้องผ่าตัดอาคารใหม่"
-                          className="w-full px-3 py-2 rounded-lg bg-[#131314] border border-white/15 text-xs text-[#E3E3E3] outline-none focus:border-blue-500"
+                          className={`w-full px-3 py-2 rounded-lg border text-xs outline-none focus:border-blue-500 ${inputCls}`}
                         />
                       </div>
                       <button
                         type="submit"
-                        className="px-4 py-2 rounded-lg bg-[#131314] hover:bg-white/5 text-[#E3E3E3] border border-white/15 text-xs font-medium transition cursor-pointer"
+                        className={`px-4 py-2 rounded-lg border text-xs font-medium transition cursor-pointer ${secBtnCls}`}
                       >
                         เชื่อมต่อ / สร้างวอร์ด
                       </button>
@@ -1701,18 +1858,42 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                   {/* Change Master 6-digit Passcode */}
                   <form
                     onSubmit={handleChangeMasterPasscodeSubmit}
-                    className="bg-[#1E1F20] border border-white/10 rounded-xl p-5 space-y-3.5"
+                    className={`border rounded-xl p-5 space-y-3.5 ${cardCls}`}
                   >
-                    <div className="flex items-center gap-2">
-                      <KeyRound className="w-4 h-4 text-zinc-400" />
-                      <h3 className="text-sm font-semibold text-[#E3E3E3]">
-                        เปลี่ยนรหัสผ่าน Master Admin (6 หลัก)
-                      </h3>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2">
+                        <KeyRound className={`w-4 h-4 ${mutedCls}`} />
+                        <h3 className={`text-sm font-semibold ${titleCls}`}>
+                          {adminPasscodeConfigured === false
+                            ? 'ตั้งรหัสผ่าน Master Admin (6 หลัก)'
+                            : 'เปลี่ยนรหัสผ่าน Master Admin (6 หลัก)'}
+                        </h3>
+                      </div>
+                      <span className={`text-[11px] ${subtleCls}`}>
+                        {adminPasscodeConfigured === false ? 'ยังไม่ได้ตั้งค่ารหัส' : 'เปิดใช้งานแล้ว'}
+                      </span>
                     </div>
+
+                    {passcodeFeedback && (
+                      <div
+                        className={`px-3.5 py-2 rounded-lg text-xs border ${
+                          passcodeFeedback.type === 'ok'
+                            ? isDark
+                              ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                              : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                            : isDark
+                            ? 'bg-rose-500/10 border-rose-500/25 text-rose-300'
+                            : 'bg-rose-50 border-rose-200 text-rose-700'
+                        }`}
+                      >
+                        {passcodeFeedback.text}
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      {!isSuperAdminUnlocked && isAdmin && (
+                      {!isSuperAdminUnlocked && isAdmin && adminPasscodeConfigured !== false && (
                         <div>
-                          <label className="block text-xs text-zinc-400 mb-1">
+                          <label className={`block text-xs mb-1 ${mutedCls}`}>
                             รหัสเดิม 6 หลัก (ถ้ามี)
                           </label>
                           <input
@@ -1724,12 +1905,12 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                               setCurrentMasterInput(e.target.value.replace(/\D/g, '').slice(0, 6))
                             }
                             placeholder="••••••"
-                            className="w-full px-3 py-2 rounded-lg bg-[#131314] border border-white/15 text-xs text-[#E3E3E3] font-mono outline-none focus:border-blue-500"
+                            className={`w-full px-3 py-2 rounded-lg border text-xs font-mono outline-none focus:border-blue-500 ${inputCls}`}
                           />
                         </div>
                       )}
                       <div>
-                        <label className="block text-xs text-zinc-400 mb-1">รหัสใหม่ 6 หลัก</label>
+                        <label className={`block text-xs mb-1 ${mutedCls}`}>รหัสใหม่ 6 หลัก</label>
                         <input
                           type="password"
                           inputMode="numeric"
@@ -1737,11 +1918,11 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           value={newMasterInput}
                           onChange={(e) => setNewMasterInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
                           placeholder="••••••"
-                          className="w-full px-3 py-2 rounded-lg bg-[#131314] border border-white/15 text-xs text-[#E3E3E3] font-mono outline-none focus:border-blue-500"
+                          className={`w-full px-3 py-2 rounded-lg border text-xs font-mono outline-none focus:border-blue-500 ${inputCls}`}
                         />
                       </div>
                       <div>
-                        <label className="block text-xs text-zinc-400 mb-1">ยืนยันรหัสใหม่ 6 หลัก</label>
+                        <label className={`block text-xs mb-1 ${mutedCls}`}>ยืนยันรหัสใหม่ 6 หลัก</label>
                         <input
                           type="password"
                           inputMode="numeric"
@@ -1751,17 +1932,24 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                             setConfirmMasterInput(e.target.value.replace(/\D/g, '').slice(0, 6))
                           }
                           placeholder="••••••"
-                          className="w-full px-3 py-2 rounded-lg bg-[#131314] border border-white/15 text-xs text-[#E3E3E3] font-mono outline-none focus:border-blue-500"
+                          className={`w-full px-3 py-2 rounded-lg border text-xs font-mono outline-none focus:border-blue-500 ${inputCls}`}
                         />
                       </div>
                     </div>
                     <div className="flex items-center gap-2 pt-1">
                       <button
                         type="submit"
-                        className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition cursor-pointer"
+                        disabled={passcodeBusy}
+                        className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition cursor-pointer disabled:opacity-50"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>อัปเดตรหัส Master 6 หลัก</span>
+                        <span>
+                          {passcodeBusy
+                            ? 'กำลังบันทึก...'
+                            : adminPasscodeConfigured === false
+                            ? 'ตั้งรหัส Master 6 หลัก'
+                            : 'อัปเดตรหัส Master 6 หลัก'}
+                        </span>
                       </button>
                     </div>
                   </form>

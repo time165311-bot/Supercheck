@@ -155,10 +155,10 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
             </div>
             <div>
               <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-tight">
-                รหัสห้องวอร์ดกลาง (Shared Ward Workspace)
+                ห้องวอร์ด (Shared Ward)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                เชื่อมคอมพิวเตอร์ มือถือ และ Incognito เข้าห้องวอร์ดเดียวกันแบบ Real-time
+                เลือกหรือเชื่อมต่อห้องวอร์ดด้วยรหัสเดียวกัน
               </p>
             </div>
           </div>
@@ -313,16 +313,6 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-bold text-sm truncate">{channel.name}</span>
-                          {(channel.isDefault || channel.id === DEFAULT_WARD_ID) && (
-                            <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold flex items-center gap-1 shrink-0">
-                              <ShieldCheck size={10} /> Default
-                            </span>
-                          )}
-                          {isActive && (
-                            <span className="px-2 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-extrabold shrink-0">
-                              กำลังเชื่อมต่อ
-                            </span>
-                          )}
                         </div>
                         <div className="flex items-center gap-2 mt-1">
                           <span className="font-mono text-[11px] font-bold text-blue-600 dark:text-blue-400">

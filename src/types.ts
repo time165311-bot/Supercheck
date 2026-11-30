@@ -119,6 +119,8 @@ export interface ExpiryAlertItem {
   category: 'bag' | 'cart' | 'ambulance';
   categoryTitle: string;
   groupName: string;
+  subItemLabel?: string;
+  expDateStr?: string;
   daysRemaining: number;
   status: 'expired' | 'warning' | 'good';
 }

@@ -24,6 +24,7 @@ import {
   saveInspectionToFirebase,
   saveRestockRequisitionToFirebase,
   saveWardAiMemoryToFirebase,
+  uploadOptimizedImageToFirebaseStorage,
 } from '../services/firebase';
 import {
   addDeletedItemIds,
@@ -41,7 +42,7 @@ import { getChannelStorageKeys } from '../utils/helpers';
 import { getLocalClearedFlags, persistClearedFlags } from './useChannelSync';
 import { clearChannelCategory } from '../services/aiEngine';
 import { archiveDeletedItemToTrash, logAuditEvent } from '../services/auditLogger';
-import { sendInspectionToGas } from '../services/api';
+import { sendInspectionToGas, buildReportSyncKey } from '../services/api';
 import { matchMedicalItemName, parseExpDateObj, getRealTargetCheckValue, sortItemsNaturally } from '../utils/itemUtils';
 import { normalizeExpDateToIso } from '../utils/dateUtils';
 import { getWednesdaysInfoForMonth, getWednesdaysIsoDates } from '../utils/wednesdayUtils';
@@ -2307,14 +2308,21 @@ export function useAuraActions(params: UseAuraActionsParams) {
         try {
           const sheetPrefix =
             actualCat === 'bag' ? 'กระเป๋า' : actualCat === 'ambulance' ? 'รถพยาบาล' : 'รถ';
-          const uniqueSheet = `${sheetPrefix}_สัปดาห์${week}_${now.toISOString().split('T')[0]}`;
+          const isoDate = now.toISOString().split('T')[0];
+          const uniqueSheet = `${sheetPrefix}_สัปดาห์${week}_${isoDate}`;
           await sendInspectionToGas(apiUrl, {
+            reportKey: buildReportSyncKey({
+              type: actualCat,
+              date: isoDate,
+              week,
+            }),
             type: actualCat,
             sheet: sheetPrefix,
             sheetName: uniqueSheet,
             title: catTitle,
             location: activeChannel?.name || 'ห้องผ่าตัด OR',
-            date: now.toISOString().split('T')[0],
+            date: isoDate,
+            week,
             who: currentUser?.name || 'น้องออร่า (Aura Auto-Fill)',
             user: currentUser?.username || 'aura',
             rows: targetItemsList.map((it: any, idx: number) => ({
@@ -2423,13 +2431,19 @@ export function useAuraActions(params: UseAuraActionsParams) {
 
       if (apiUrl && apiUrl.trim()) {
         try {
+          const isoDate = now.toISOString().split('T')[0];
           await sendInspectionToGas(apiUrl, {
+            reportKey: buildReportSyncKey({
+              type: 'restock',
+              date: isoDate,
+              location: restockRecord.id,
+            }),
             type: 'restock',
             sheet: 'ใบเบิกยาและเวชภัณฑ์',
-            sheetName: `เบิกด่วน_${now.toISOString().split('T')[0]}`,
+            sheetName: `เบิกด่วน_${isoDate}`,
             title: `ใบขอเบิกเวชภัณฑ์ฉุกเฉิน (${restockRecord.id})`,
             location: activeChannel?.name || 'ห้องผ่าตัด OR',
-            date: now.toISOString().split('T')[0],
+            date: isoDate,
             who: currentUser?.name || 'น้องออร่า (One-Click Restock)',
             user: currentUser?.username || 'nurse',
             rows: restockRecord.items.map((it) => ({
@@ -2610,12 +2624,17 @@ export function useAuraActions(params: UseAuraActionsParams) {
 
         const existingItem = nextEq[foundRoomId][foundIndex];
         const resolvedId = existingItem.id || `${foundRoomId}_${foundIndex}`;
+        const optimizedImgUrl = await uploadOptimizedImageToFirebaseStorage(att.dataUrl, {
+          wardId: channelId,
+          folder: 'equipment',
+          itemId: resolvedId,
+        });
         const updatedItem: EquipmentItem = {
           ...existingItem,
           id: resolvedId,
           roomId: foundRoomId,
           type: existingItem.type || 'room',
-          img: att.dataUrl,
+          img: optimizedImgUrl || att.dataUrl,
         };
 
         nextEq[foundRoomId][foundIndex] = updatedItem;

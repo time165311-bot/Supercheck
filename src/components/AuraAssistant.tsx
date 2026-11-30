@@ -51,7 +51,7 @@ import {
   prepareAttachmentForAura,
   preprocessTableImageForOcr,
 } from '../utils/imageCompressor';
-import { authorizedFetch } from '../services/aiService';
+import { authorizedFetch } from '../services/api';
 import {
   readPaperChecklistOnly,
   smartVisionScan,

@@ -1,4 +1,4 @@
-import { authorizedFetch } from './aiService';
+import { authorizedFetch } from './api';
 
 export interface PendingAttachmentItem {
   id?: string;

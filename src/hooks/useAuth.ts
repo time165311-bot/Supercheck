@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { onAuthStateChanged, type User as FirebaseAuthUser } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { auth, db, signInWithGooglePopup, signOutFirebase } from '../services/firebase';
-import { clearCachedApiSessionToken } from '../services/aiService';
+import { clearCachedApiSessionToken } from '../services/api';
 import { STORAGE_KEYS, setStored } from '../services/storage';
 import type { User } from '../types';
 
@@ -222,6 +222,22 @@ export function useAuth(
   const changeMasterPasscode = useCallback(
     async (newPasscode: string, currentPasscode?: string): Promise<AdminPasscodeActionResult> => {
       try {
+        const sendChangeRequest = async (bearerToken: string) => {
+          const response = await fetch('/api/admin/change-passcode', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${bearerToken}`,
+            },
+            body: JSON.stringify({
+              newPasscode: newPasscode.trim(),
+              ...(currentPasscode ? { currentPasscode: currentPasscode.trim() } : {}),
+            }),
+          });
+          const json = await response.json();
+          return { response, json };
+        };
+
         let bearer = superAdminToken;
         if (!bearer && firebaseUser) {
           bearer = await firebaseUser.getIdToken();
@@ -234,25 +250,31 @@ export function useAuth(
           };
         }
 
-        const res = await fetch('/api/admin/change-passcode', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${bearer}`,
-          },
-          body: JSON.stringify({
-            newPasscode: newPasscode.trim(),
-            ...(currentPasscode ? { currentPasscode: currentPasscode.trim() } : {}),
-          }),
-        });
-        const data = await res.json();
+        let { response: res, json: data } = await sendChangeRequest(bearer);
+
+        // If stale superAdminToken got 401 and user is signed in with Google Owner, retry with fresh ID token
+        if (res.status === 401 && data?.error === 'SUPER_ADMIN_UNAUTHORIZED' && firebaseUser && bearer === superAdminToken) {
+          const freshIdToken = await firebaseUser.getIdToken(true).catch(() => '');
+          if (freshIdToken) {
+            const retried = await sendChangeRequest(freshIdToken);
+            res = retried.response;
+            data = retried.json;
+          }
+        }
+
         if (!res.ok || !data?.success) {
+          if (res.status === 401 && data?.error === 'SUPER_ADMIN_UNAUTHORIZED') {
+            setIsSuperAdminUnlocked(false);
+            setSuperAdminToken(null);
+            setSuperAdminExpiresAt(null);
+          }
           return {
             ok: false,
             error: data?.error || 'CHANGE_FAILED',
             message: data?.message || 'เปลี่ยนรหัสผ่านไม่สำเร็จ',
           };
         }
+        setAdminPasscodeConfigured(true);
         if (data.token) {
           setSuperAdminToken(data.token);
           setSuperAdminExpiresAt(

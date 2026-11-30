@@ -12,6 +12,7 @@ import {
 import { DEFAULT_LISTS, ROOMS, INITIAL_MASTER_DATA } from '../constants/initialData';
 import { INITIAL_DRUGS_DATA } from '../constants/initialDrugs';
 import { diffDaysFromBangkokToday, getBangkokTodayIso } from '../utils/dateUtils';
+import { parseSubExps } from '../utils/itemUtils';
 import { DEFAULT_WARD_ID, resolveWardId } from '../utils/wardUtils';
 
 export const STORAGE_KEYS = {
@@ -284,7 +285,11 @@ export function setStoredString(key: string, value: string): void {
 export function getInitialEquipment(): Record<string, EquipmentItem[]> {
   const tombstones = new Set(getDeletedItemIds(DEFAULT_WARD_ID));
   const stored = getStored<Record<string, EquipmentItem[]> | null>(STORAGE_KEYS.EQ, null);
-  if (stored && typeof stored === 'object' && Object.keys(stored).length > 0) {
+  const hasAnyStoredItems =
+    stored &&
+    typeof stored === 'object' &&
+    Object.values(stored).some((arr) => Array.isArray(arr) && arr.length > 0);
+  if (hasAnyStoredItems && stored) {
     return filterEquipmentMapByTombstones(stored, tombstones);
   }
 
@@ -590,28 +595,100 @@ export function calculateExpirationStatus(expDateStr?: string): { daysRemaining:
   }
 }
 
-// Extract all expiration alerts from Emergency Bag & Emergency Cart
-export function getAllExpiryAlerts(lists: Record<'bag' | 'cart', ListConfig>): ExpiryAlertItem[] {
+// Extract all expiration alerts from Emergency Bag & Emergency Cart (including all sub-items / subExps)
+export function getAllExpiryAlerts(
+  lists: Record<string, ListConfig>,
+  maxDays: number = 90
+): ExpiryAlertItem[] {
   const alerts: ExpiryAlertItem[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushIfExpiring = (
+    item: EquipmentItem,
+    category: 'bag' | 'cart',
+    categoryTitle: string,
+    groupName: string,
+    rawExp?: string,
+    subLabel?: string
+  ) => {
+    const expStr = (rawExp || '').trim();
+    if (!expStr || expStr === '-' || /no\s*exp/i.test(expStr) || /ไม่มี/i.test(expStr)) return;
+    const diffDays = diffDaysFromBangkokToday(expStr);
+    if (diffDays === null || diffDays > maxDays) return;
+
+    const status: ExpiryAlertItem['status'] =
+      diffDays < 0 ? 'expired' : diffDays <= 30 ? 'warning' : 'good';
+    const cleanSub = subLabel?.trim() || undefined;
+    const dedupKey = `${category}_${groupName}_${item.name}_${cleanSub || ''}_${expStr}`;
+    if (seenKeys.has(dedupKey)) return;
+    seenKeys.add(dedupKey);
+
+    alerts.push({
+      item: cleanSub ? { ...item, exp: expStr } : item,
+      category,
+      categoryTitle,
+      groupName,
+      ...(cleanSub ? { subItemLabel: cleanSub } : {}),
+      expDateStr: expStr,
+      daysRemaining: diffDays,
+      status,
+    });
+  };
 
   (['bag', 'cart'] as const).forEach((type) => {
-    const list = lists[type];
+    const list = lists?.[type];
     if (!list || !list.groups) return;
 
     Object.entries(list.groups).forEach(([groupName, items]) => {
-      items.forEach((item) => {
-        if (item.exp) {
-          const { daysRemaining, status } = calculateExpirationStatus(item.exp);
-          if (status === 'expired' || status === 'warning') {
-            alerts.push({
-              item,
-              category: type,
-              categoryTitle: list.title,
-              groupName,
-              daysRemaining,
-              status,
+      (items || []).forEach((item) => {
+        if (!item) return;
+
+        // 1. Check structured subExps first if present
+        if (Array.isArray(item.subExps) && item.subExps.length > 0) {
+          let checkedAnySub = false;
+          item.subExps.forEach((sub, idx) => {
+            if (!sub) return;
+            if (sub.hasNoExp) {
+              checkedAnySub = true;
+              return;
+            }
+            const subDate = (sub.exp || '').trim();
+            if (subDate && subDate !== '-') {
+              checkedAnySub = true;
+              pushIfExpiring(
+                item,
+                type,
+                list.title,
+                groupName,
+                subDate,
+                sub.label?.trim() || (item.subExps!.length > 1 ? `ชิ้นที่ ${idx + 1}` : undefined)
+              );
+            }
+          });
+          if (checkedAnySub) return;
+        }
+
+        // 2. Check multi-entry / labeled string in item.exp (e.g. "เบอร์ 7.5: 2026-11-01, เบอร์ 8: 2027-02-01")
+        if (item.exp && (item.exp.includes(',') || item.exp.includes(':'))) {
+          const parsedParts = parseSubExps(item.exp);
+          if (parsedParts.length > 0) {
+            parsedParts.forEach((part) => {
+              pushIfExpiring(
+                item,
+                type,
+                list.title,
+                groupName,
+                part.date,
+                part.label || undefined
+              );
             });
+            return;
           }
+        }
+
+        // 3. Fallback: single main item.exp
+        if (item.exp) {
+          pushIfExpiring(item, type, list.title, groupName, item.exp);
         }
       });
     });

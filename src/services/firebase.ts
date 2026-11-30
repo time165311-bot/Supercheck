@@ -26,7 +26,7 @@ import {
   onSnapshot,
   writeBatch,
 } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
+import { getStorage, ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   User,
@@ -383,6 +383,200 @@ export function sanitizeDrugForFirestore(
   return sanitizeForFirestore(out);
 }
 
+/**
+ * Converts a File, Blob, or data:image/... string into a compressed JPEG Blob
+ * (max 1024px, quality 0.78) so uploads are fast and lightweight.
+ */
+async function compressImageSourceToJpegBlob(
+  source: File | Blob | string,
+  maxWidth: number = 1024,
+  quality: number = 0.78
+): Promise<{ blob: Blob; fallbackDataUrl: string }> {
+  const dataUrl: string = await new Promise((resolve, reject) => {
+    if (typeof source === 'string') {
+      resolve(source);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์รูปภาพได้'));
+    reader.readAsDataURL(source);
+  });
+
+  if (typeof document === 'undefined') {
+    const res = await fetch(dataUrl);
+    const blob = await res.blob();
+    return { blob, fallbackDataUrl: dataUrl };
+  }
+
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    img.onload = () => {
+      try {
+        let width = img.naturalWidth || img.width || maxWidth;
+        let height = img.naturalHeight || img.height || maxWidth;
+        if (width > maxWidth || height > maxWidth) {
+          if (width > height) {
+            height = Math.max(1, Math.round((height * maxWidth) / width));
+            width = maxWidth;
+          } else {
+            width = Math.max(1, Math.round((width * maxWidth) / height));
+            height = maxWidth;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          fetch(dataUrl)
+            .then((r) => r.blob())
+            .then((b) => resolve({ blob: b, fallbackDataUrl: dataUrl }))
+            .catch(() => resolve({ blob: new Blob(), fallbackDataUrl: dataUrl }));
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const compressedUrl = canvas.toDataURL('image/jpeg', quality);
+        // Tighter fallback if offline / Storage unavailable so Firestore docs stay compact
+        const tightFallback =
+          compressedUrl.length <= 140000
+            ? compressedUrl
+            : canvas.toDataURL('image/jpeg', 0.45);
+
+        canvas.toBlob(
+          (blob) => {
+            if (blob) {
+              resolve({ blob, fallbackDataUrl: tightFallback });
+            } else {
+              fetch(compressedUrl)
+                .then((r) => r.blob())
+                .then((b) => resolve({ blob: b, fallbackDataUrl: tightFallback }))
+                .catch(() => resolve({ blob: new Blob(), fallbackDataUrl: tightFallback }));
+            }
+          },
+          'image/jpeg',
+          quality
+        );
+      } catch {
+        resolve({
+          blob: new Blob(),
+          fallbackDataUrl: dataUrl.length <= 180000 ? dataUrl : dataUrl.slice(0, 180000),
+        });
+      }
+    };
+    img.onerror = () => {
+      resolve({
+        blob: new Blob(),
+        fallbackDataUrl: dataUrl.length <= 180000 ? dataUrl : '',
+      });
+    };
+    img.src = dataUrl;
+  });
+}
+
+/**
+ * Compresses an item image and uploads it to Firebase Storage, returning a lightweight HTTPS URL
+ * so Firestore documents stay tiny (< 1KB per item image) instead of hitting 1MB limits.
+ * Falls back gracefully to a tightly compressed Base64 string if Storage is unreachable.
+ */
+export async function uploadOptimizedImageToFirebaseStorage(
+  imageSource: File | Blob | string | undefined | null,
+  options: {
+    wardId?: string;
+    folder?: 'equipment' | 'drugs' | 'avatars' | 'signatures';
+    itemId?: string;
+  } = {}
+): Promise<string> {
+  if (!imageSource) return '';
+  if (typeof imageSource === 'string') {
+    const trimmed = imageSource.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    if (!trimmed.startsWith('data:image/')) {
+      return trimmed;
+    }
+  }
+
+  const resolvedWard = resolveWardId(options.wardId || getActiveWardIdFromStorage());
+  const folder = options.folder || 'equipment';
+  const safeItemId = normalizeFirestoreDocId(
+    options.itemId || `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    'img'
+  );
+
+  const { blob, fallbackDataUrl } = await compressImageSourceToJpegBlob(imageSource, 1024, 0.78);
+  if (!blob || blob.size === 0) {
+    return fallbackDataUrl;
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return fallbackDataUrl;
+  }
+
+  try {
+    const fileRef = storageRef(storage, `wards/${resolvedWard}/${folder}/${safeItemId}_${Date.now()}.jpg`);
+    const uploadPromise = (async () => {
+      await uploadBytes(fileRef, blob, {
+        contentType: 'image/jpeg',
+        cacheControl: 'public,max-age=31536000',
+      });
+      return await getDownloadURL(fileRef);
+    })();
+    const timeoutPromise = new Promise<string>((_, reject) =>
+      setTimeout(() => reject(new Error('Storage upload timeout')), 8000)
+    );
+    const downloadUrl = await Promise.race([uploadPromise, timeoutPromise]);
+    return downloadUrl || fallbackDataUrl;
+  } catch (err) {
+    console.warn(`[firebase] Storage upload fallback to compressed data URL (${folder}/${safeItemId}):`, err);
+    return fallbackDataUrl;
+  }
+}
+
+function sanitizeListsMapForWardDoc(listsValue: Record<string, any>): Record<string, any> {
+  if (!listsValue || typeof listsValue !== 'object') return listsValue;
+  const cleanedLists: Record<string, any> = {};
+  Object.entries(listsValue).forEach(([catKey, listConfig]) => {
+    if (!listConfig || typeof listConfig !== 'object') {
+      cleanedLists[catKey] = listConfig;
+      return;
+    }
+    const groups = (listConfig as any).groups;
+    if (!groups || typeof groups !== 'object') {
+      cleanedLists[catKey] = listConfig;
+      return;
+    }
+    const cleanedGroups: Record<string, any[]> = {};
+    Object.entries(groups).forEach(([gName, items]) => {
+      if (!Array.isArray(items)) {
+        cleanedGroups[gName] = items as any;
+        return;
+      }
+      cleanedGroups[gName] = items.map((it: any) => {
+        if (!it || typeof it !== 'object') return it;
+        const imgVal = typeof it.img === 'string' ? it.img.trim() : '';
+        // Strip oversized inline Base64 data URLs from the monolithic ward `lists` doc
+        // (keeps lightweight HTTPS Firebase Storage URLs intact!)
+        if (imgVal.startsWith('data:image/') && imgVal.length > 35000) {
+          const { img: _dropped, ...rest } = it;
+          return rest;
+        }
+        return it;
+      });
+    });
+    cleanedLists[catKey] = {
+      ...(listConfig as any),
+      groups: cleanedGroups,
+    };
+  });
+  return cleanedLists;
+}
+
 function sanitizeWardPatch(wardId: string, patch: Record<string, any>): Record<string, any> {
   const resolved = resolveWardId(wardId);
   const out: Record<string, any> = {
@@ -396,6 +590,8 @@ function sanitizeWardPatch(wardId: string, patch: Record<string, any>): Record<s
       out.deletedItemIds = val.slice(-500);
     } else if (key === 'name' && typeof val === 'string') {
       out.name = val.trim().slice(0, 150);
+    } else if (key === 'lists' && val && typeof val === 'object') {
+      out.lists = sanitizeListsMapForWardDoc(val);
     } else {
       out[key] = val;
     }
@@ -438,7 +634,7 @@ export async function ensureWardWorkspaceInitialized(
         id: resolved,
         name:
           resolved === DEFAULT_WARD_ID
-            ? 'ห้องวอร์ดกลาง (ANES-MASTER)'
+            ? 'ห้องวิสัญญี (ANES-MASTER)'
             : seedPayload?.name || `ห้องวอร์ด ${resolved}`,
         lists: seedPayload?.lists || {},
         globalChecks: seedPayload?.globalChecks || {},
@@ -722,12 +918,23 @@ export async function fetchChannelEquipmentFromFirebase(wardId: string): Promise
 export async function saveChannelEquipmentItemToFirebase(wardId: string, item: EquipmentItem) {
   const resolved = resolveWardId(wardId);
   await ensureWardWorkspaceInitialized(resolved);
-  const cleanPayload = sanitizeEquipmentForFirestore(item, undefined, resolved);
+  let itemWithOptimizedImg = item;
+  if (typeof item.img === 'string' && item.img.trim().startsWith('data:image/')) {
+    const uploadedUrl = await uploadOptimizedImageToFirebaseStorage(item.img, {
+      wardId: resolved,
+      folder: 'equipment',
+      itemId: item.id || item.code || item.name,
+    });
+    if (uploadedUrl) {
+      itemWithOptimizedImg = { ...item, img: uploadedUrl };
+    }
+  }
+  const cleanPayload = sanitizeEquipmentForFirestore(itemWithOptimizedImg, undefined, resolved);
   const id = cleanPayload.id;
   const path = `wards/${resolved}/equipment/${id}`;
   try {
     await setDoc(doc(db, 'wards', resolved, 'equipment', id), cleanPayload, { merge: true });
-    return { ...item, id };
+    return { ...itemWithOptimizedImg, id };
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, path);
     return null;
@@ -824,7 +1031,18 @@ export async function fetchChannelDrugsFromFirebase(wardId: string): Promise<Dru
 export async function saveChannelDrugItemToFirebase(wardId: string, item: DrugItem): Promise<boolean> {
   const resolved = resolveWardId(wardId);
   await ensureWardWorkspaceInitialized(resolved);
-  const cleanPayload = sanitizeDrugForFirestore(item, resolved);
+  let itemWithOptimizedImg = item;
+  if (typeof item.img === 'string' && item.img.trim().startsWith('data:image/')) {
+    const uploadedUrl = await uploadOptimizedImageToFirebaseStorage(item.img, {
+      wardId: resolved,
+      folder: 'drugs',
+      itemId: item.id || item.name,
+    });
+    if (uploadedUrl) {
+      itemWithOptimizedImg = { ...item, img: uploadedUrl };
+    }
+  }
+  const cleanPayload = sanitizeDrugForFirestore(itemWithOptimizedImg, resolved);
   const path = `wards/${resolved}/drugs/${cleanPayload.id}`;
   try {
     await setDoc(doc(db, 'wards', resolved, 'drugs', cleanPayload.id), cleanPayload, { merge: true });

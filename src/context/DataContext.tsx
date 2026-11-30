@@ -96,7 +96,7 @@ export function sanitizeListsForChannel(
 export const DEFAULT_CHANNELS: WardChannel[] = [
   {
     id: DEFAULT_WARD_ID,
-    name: 'ห้องวอร์ดกลาง (ANES-MASTER)',
+    name: 'ห้องวิสัญญี (ANES-MASTER)',
     isDefault: true,
     createdAt: '2026-01-01T00:00:00.000Z',
   },
@@ -202,6 +202,14 @@ const persistKnownWards = (list: WardChannel[]) => {
   }
 };
 
+const normalizeMasterWardName = (id: string, name: string): string => {
+  const trimmed = String(name || '').trim();
+  if (id === DEFAULT_WARD_ID && (!trimmed || trimmed === 'ห้องวอร์ดกลาง (ANES-MASTER)' || trimmed === 'ห้องวอร์ดกลาง')) {
+    return 'ห้องวิสัญญี (ANES-MASTER)';
+  }
+  return trimmed;
+};
+
 const ensureMasterWardIncluded = (list: WardChannel[]): WardChannel[] => {
   const seen = new Set<string>();
   const normalized: WardChannel[] = [];
@@ -213,6 +221,7 @@ const ensureMasterWardIncluded = (list: WardChannel[]): WardChannel[] => {
     normalized.push({
       ...ch,
       id: resolvedId,
+      name: normalizeMasterWardName(resolvedId, ch.name),
       isDefault: resolvedId === DEFAULT_WARD_ID,
     });
   }
@@ -402,17 +411,18 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
         // Keep ward display name synced in local known-wards list
         if (typeof remoteDoc.name === 'string' && remoteDoc.name.trim()) {
+          const syncedName = normalizeMasterWardName(wardId, remoteDoc.name);
           setChannels((prev) => {
             const exists = prev.some((c) => c.id === wardId);
             const next = exists
               ? prev.map((c) =>
-                  c.id === wardId ? { ...c, name: remoteDoc.name.trim() } : c
+                  c.id === wardId ? { ...c, name: syncedName } : c
                 )
               : ensureMasterWardIncluded([
                   ...prev,
                   {
                     id: wardId,
-                    name: remoteDoc.name.trim(),
+                    name: syncedName,
                     isDefault: isMaster,
                     createdAt: new Date().toISOString(),
                   },

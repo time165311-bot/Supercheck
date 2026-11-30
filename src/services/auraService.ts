@@ -1,5 +1,5 @@
 import { dataURLtoBlob } from '../utils/imageUtils';
-import { authorizedFetch } from './aiService';
+import { authorizedFetch } from './api';
 
 export interface PaperChecklistItem {
   name: string;

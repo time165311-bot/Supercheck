@@ -23,7 +23,10 @@ import { CheckItemState, DrugItem, EquipmentItem, ExpiryAlertItem, ListConfig, U
 import {
   ALERTS_UPDATED_EVENT,
   DISMISSED_ALERTS_STORAGE_KEY,
+  READ_ALERTS_STORAGE_KEY,
   getDismissedAlertKeys,
+  getReadAlertKeys,
+  getUnreadExpiryAlerts,
   getVisibleExpiryAlerts,
 } from '../utils/alertUtils';
 import { categoryCovers } from '../assets/categoryCovers';
@@ -76,6 +79,7 @@ interface ModernDashboardProps {
     completionPct: number;
   };
   canExportSheets?: boolean;
+  unreadBadgeCount?: number;
 }
 
 const CATEGORY_ORDER: Array<'medicine' | 'equipment' | 'bag' | 'cart'> = [
@@ -98,6 +102,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
   activeCategory = 'bag',
   activeCategoryIndex,
   onSelectCategory,
+  onSelectRoom,
   onOpenNotifications,
   onOpenProfile,
   onOpenDrawer,
@@ -108,6 +113,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
   onOpenChannelSelector,
   overallStats,
   canExportSheets = true,
+  unreadBadgeCount,
 }) => {
   const { activeChannel } = useDataContext();
   const isDarkMode = theme ? theme === 'dark' : true;
@@ -387,31 +393,124 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
   const dashSearchResults = useMemo(() => {
     const q = dashSearchTerm.trim().toLowerCase();
     if (!q) return [];
-    const results: Array<{ name: string; location: string; targetView: 'home' | 'eq_overview' | 'room_check' | 'bag_check' | 'cart_check' | 'ambulance_check' | 'users' | 'drug_check' }> = [];
+    const results: Array<{
+      name: string;
+      subtitle?: string;
+      location: string;
+      targetView: 'home' | 'eq_overview' | 'room_check' | 'bag_check' | 'cart_check' | 'ambulance_check' | 'users' | 'drug_check';
+      roomId?: string;
+    }> = [];
 
+    const textMatches = (val: unknown): boolean =>
+      Boolean(val !== undefined && val !== null && String(val).toLowerCase().includes(q));
+
+    // 1. Drugs & Fluids (search name, spec, note, barcode, TMT/hospital code, lots)
     (drugs || []).forEach((d: any) => {
-      if (isValidInventoryItem(d) && (d.name.toLowerCase().includes(q) || (d.barcode && String(d.barcode).toLowerCase().includes(q)))) {
-        results.push({ name: d.name, location: 'คลังยา OR', targetView: 'drug_check' });
+      if (!isValidInventoryItem(d)) return;
+      const matchedLot = Array.isArray(d.lots || d.batches)
+        ? (d.lots || d.batches).find((l: any) => textMatches(l?.lotNumber))
+        : null;
+      const matches =
+        textMatches(d.name) ||
+        textMatches(d.barcode) ||
+        textMatches(d.tmtCode) ||
+        textMatches(d.hospitalDrugCode) ||
+        textMatches(d.lotNumber) ||
+        textMatches(d.spec) ||
+        textMatches(d.note) ||
+        Boolean(matchedLot);
+
+      if (matches) {
+        const metaParts = [
+          d.tmtCode ? `TMT: ${d.tmtCode}` : '',
+          d.hospitalDrugCode ? `HIS: ${d.hospitalDrugCode}` : '',
+          d.barcode ? `Code: ${d.barcode}` : '',
+          matchedLot?.lotNumber ? `Lot: ${matchedLot.lotNumber}` : '',
+        ].filter(Boolean);
+        results.push({
+          name: d.name,
+          subtitle: metaParts[0] || d.spec || undefined,
+          location: 'คลังยา OR',
+          targetView: 'drug_check',
+        });
       }
     });
 
+    // 2. OR Room Equipment (search name, subItems, subExps labels, code/assetCode, SAP, orderNumber/no, serial, spec, room name)
     Object.entries(equipment || {}).forEach(([roomId, items]) => {
+      const roomDef = ROOMS.find((r) => r.id === roomId);
+      const roomLabel = roomDef?.n || `ห้องผ่าตัด ${roomId.toUpperCase()}`;
+      const roomMatches = textMatches(roomLabel) || textMatches(roomId);
+
       (items || []).forEach((item) => {
-        if (isValidInventoryItem(item) && (item.name.toLowerCase().includes(q) || (item.code && item.code.toLowerCase().includes(q)))) {
-          results.push({ name: item.name, location: `ห้องผ่าตัด ${roomId.toUpperCase()}`, targetView: 'room_check' });
+        if (!isValidInventoryItem(item)) return;
+        const matchedSubLabel =
+          (item.subItems || []).find((s) => textMatches(s)) ||
+          (item.subExps || []).find((s) => textMatches(s?.label))?.label;
+
+        const matches =
+          textMatches(item.name) ||
+          textMatches(item.code) ||
+          textMatches(item.assetCode) ||
+          textMatches(item.sap) ||
+          textMatches(item.sapCode) ||
+          textMatches(item.orderNumber) ||
+          textMatches(item.no) ||
+          textMatches(item.barcode) ||
+          textMatches(item.serialNumber) ||
+          textMatches(item.brandModel) ||
+          textMatches(item.spec) ||
+          textMatches(item.location) ||
+          roomMatches ||
+          Boolean(matchedSubLabel);
+
+        if (matches) {
+          const codeHint = item.sap || item.sapCode
+            ? `SAP: ${item.sap || item.sapCode}`
+            : item.code || item.assetCode
+            ? `รหัส: ${item.code || item.assetCode}`
+            : item.orderNumber || item.no
+            ? `ลำดับที่ ${item.orderNumber || item.no}`
+            : '';
+          results.push({
+            name: item.name,
+            subtitle: matchedSubLabel ? `รายการย่อย: ${matchedSubLabel}` : codeHint || undefined,
+            location: roomLabel,
+            targetView: 'room_check',
+            roomId,
+          });
         }
       });
     });
 
+    // 3. Emergency Bag & Crash Cart (search name, subItems, subExps labels, code, SAP, groupName, spec)
     (['bag', 'cart'] as const).forEach((typeKey) => {
       const config = lists?.[typeKey];
       if (config && config.groups) {
-        Object.entries(config.groups).forEach(([, items]) => {
+        Object.entries(config.groups).forEach(([groupName, items]) => {
           (items || []).forEach((it) => {
-            if (isValidInventoryItem(it) && (it.name.toLowerCase().includes(q) || (it.code && it.code.toLowerCase().includes(q)))) {
+            if (!isValidInventoryItem(it)) return;
+            const matchedSubLabel =
+              (it.subItems || []).find((s) => textMatches(s)) ||
+              (it.subExps || []).find((s) => textMatches(s?.label))?.label;
+            const matches =
+              textMatches(it.name) ||
+              textMatches(it.code) ||
+              textMatches(it.assetCode) ||
+              textMatches(it.sap) ||
+              textMatches(it.sapCode) ||
+              textMatches(it.barcode) ||
+              textMatches(it.spec) ||
+              textMatches(it.note) ||
+              textMatches(groupName) ||
+              Boolean(matchedSubLabel);
+
+            if (matches) {
+              const codeHint = it.code || it.sap ? `รหัส: ${it.code || it.sap}` : '';
               results.push({
                 name: it.name,
-                location: typeKey === 'bag' ? 'กระเป๋า Emergency' : 'รถเข็นฉุกเฉิน',
+                subtitle: matchedSubLabel ? `รายการย่อย: ${matchedSubLabel}` : codeHint || undefined,
+                location: `${typeKey === 'bag' ? 'กระเป๋า Emergency' : 'รถเข็นฉุกเฉิน'} (${groupName})`,
                 targetView: typeKey === 'bag' ? 'bag_check' : 'cart_check',
               });
             }
@@ -420,7 +519,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
       }
     });
 
-    return results.slice(0, 10);
+    return results.slice(0, 20);
   }, [dashSearchTerm, drugs, equipment, lists]);
 
   const categories = useMemo(() => [
@@ -470,16 +569,26 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
   const [dismissedAlertKeys, setDismissedAlertKeys] = useState<string[]>(() =>
     getDismissedAlertKeys()
   );
+  const [readAlertKeys, setReadAlertKeys] = useState<string[]>(() => getReadAlertKeys());
 
   useEffect(() => {
-    const syncDismissed = () => setDismissedAlertKeys(getDismissedAlertKeys());
-    const handleStorage = (e: StorageEvent) => {
-      if (!e.key || e.key === DISMISSED_ALERTS_STORAGE_KEY) syncDismissed();
+    const syncAlertKeys = () => {
+      setDismissedAlertKeys(getDismissedAlertKeys());
+      setReadAlertKeys(getReadAlertKeys());
     };
-    window.addEventListener(ALERTS_UPDATED_EVENT, syncDismissed);
+    const handleStorage = (e: StorageEvent) => {
+      if (
+        !e.key ||
+        e.key === DISMISSED_ALERTS_STORAGE_KEY ||
+        e.key === READ_ALERTS_STORAGE_KEY
+      ) {
+        syncAlertKeys();
+      }
+    };
+    window.addEventListener(ALERTS_UPDATED_EVENT, syncAlertKeys);
     window.addEventListener('storage', handleStorage);
     return () => {
-      window.removeEventListener(ALERTS_UPDATED_EVENT, syncDismissed);
+      window.removeEventListener(ALERTS_UPDATED_EVENT, syncAlertKeys);
       window.removeEventListener('storage', handleStorage);
     };
   }, []);
@@ -489,7 +598,13 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
     [expiryAlerts, dismissedAlertKeys]
   );
 
-  const bellBadgeCount = visibleExpiryAlerts.length;
+  const unreadExpiryAlerts = useMemo(
+    () => getUnreadExpiryAlerts(expiryAlerts || [], dismissedAlertKeys, readAlertKeys),
+    [expiryAlerts, dismissedAlertKeys, readAlertKeys]
+  );
+
+  const bellBadgeCount =
+    typeof unreadBadgeCount === 'number' ? unreadBadgeCount : unreadExpiryAlerts.length;
 
   const expiryWarningCount = useMemo(
     () => visibleExpiryAlerts.filter((a) => a.status === 'expired' || a.status === 'warning').length,
@@ -551,23 +666,26 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
           flex-shrink: 0 !important;
         }
         .focus-carousel-card {
-          transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease !important;
+          transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease, box-shadow 0.3s ease !important;
           will-change: transform, opacity;
         }
         .focus-carousel-swiper .swiper-slide-active {
           z-index: 30 !important;
         }
         .focus-carousel-swiper .swiper-slide-active .focus-carousel-card {
-          transform: scale(1.03) translateZ(0) !important;
+          transform: scale(1.04) translateZ(0) !important;
           opacity: 1 !important;
-          box-shadow: 0 10px 24px rgba(0, 0, 0, 0.2) !important;
+          box-shadow: 0 16px 36px -4px rgba(0, 0, 0, 0.45) !important;
           z-index: 30 !important;
         }
         .focus-carousel-swiper .swiper-slide:not(.swiper-slide-active) .focus-carousel-card {
-          transform: scale(0.92) translateZ(0) !important;
-          opacity: 0.62 !important;
+          transform: scale(0.91) translateZ(0) !important;
+          opacity: 0.55 !important;
           box-shadow: none !important;
           z-index: 10 !important;
+        }
+        .focus-carousel-swiper .swiper-slide:not(.swiper-slide-active):hover .focus-carousel-card {
+          opacity: 0.82 !important;
         }
       `}</style>
 
@@ -774,7 +892,11 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                       type="button"
                       key={`sr_${i}`}
                       onClick={() => {
-                        onNavigate(resItem.targetView);
+                        if (resItem.roomId && onSelectRoom) {
+                          onSelectRoom(resItem.roomId);
+                        } else {
+                          onNavigate(resItem.targetView);
+                        }
                         setDashSearchTerm('');
                       }}
                       className={`p-2.5 rounded-xl border flex items-center justify-between text-xs text-left cursor-pointer hover:border-blue-500 transition-colors active:opacity-80 ${
@@ -783,7 +905,10 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                     >
                       <div className="min-w-0 pr-2">
                         <p className="font-bold truncate text-xs">{resItem.name}</p>
-                        <p className="text-[10px] text-slate-400 truncate">📍 {resItem.location}</p>
+                        <p className="text-[10px] text-slate-400 truncate">
+                          📍 {resItem.location}
+                          {resItem.subtitle ? ` • ${resItem.subtitle}` : ''}
+                        </p>
                       </div>
                       <ChevronRight size={14} className="text-blue-500 shrink-0" />
                     </button>
@@ -794,9 +919,9 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
           )}
         </div>
 
-        {/* 3. Main Category Cards: Mobile Carousel + Desktop 4-Column Full Grid */}
+        {/* 3. Main Category Cards: Unified 3D Coverflow Card Carousel */}
         <div className="space-y-4 lg:col-span-2 relative w-full min-w-0 max-w-full overflow-hidden">
-          <div className="flex justify-between items-end px-1">
+          <div className="flex justify-between items-end px-1 sm:px-2">
             <div className="min-w-0">
               <h2 className={`text-lg sm:text-2xl lg:text-[26px] font-extrabold tracking-tight ${isDarkMode ? 'text-slate-100' : 'text-slate-900'}`}>
                 หมวดหมู่ตรวจเช็กหลัก
@@ -805,82 +930,31 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                 เลือกหมวดหมู่ที่ต้องการเริ่มทำการตรวจเช็กประเมินความพร้อม
               </p>
             </div>
+            <span className={`text-xs font-bold px-3 py-1 rounded-full border shrink-0 ${isDarkMode ? 'bg-slate-800/80 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-600'}`}>
+              4 หมวดหลัก
+            </span>
           </div>
 
-          {/* Desktop 4-Column Full Grid (No clipped side cards or < > arrows) */}
-          <div className="hidden lg:grid lg:grid-cols-4 gap-5">
-            {categories.map((item) => (
-              <div
-                key={`desktop_${item.id}`}
-                onClick={() => handleCategorySelect(item.targetView)}
-                className="group relative h-80 xl:h-[22rem] rounded-[2rem] overflow-hidden cursor-pointer bg-slate-900 border border-white/10 shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all duration-300"
-              >
-                {!coverFallbackMap[item.id] ? (
-                  <img
-                    src={item.bg}
-                    alt={item.title}
-                    loading="eager"
-                    decoding="async"
-                    draggable={false}
-                    onError={() =>
-                      setCoverFallbackMap((prev) =>
-                        prev[item.id] ? prev : { ...prev, [item.id]: true }
-                      )
-                    }
-                    className="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 select-none"
-                  />
-                ) : (
-                  <img
-                    src={categoryCovers.operatingRoom}
-                    alt={item.title}
-                    loading="eager"
-                    decoding="async"
-                    draggable={false}
-                    className="absolute inset-0 w-full h-full object-cover opacity-85 select-none"
-                  />
-                )}
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/50 to-transparent" />
-
-                <div className="absolute inset-0 p-6 flex flex-col justify-between z-10">
-                  <span className="self-start bg-black/75 text-white text-xs xl:text-sm px-3.5 py-1.5 rounded-full font-bold border border-white/20 shadow-xs flex items-center gap-2 tabular-nums whitespace-nowrap">
-                    {item.icon} {item.count}
-                  </span>
-
-                  <div className="space-y-3.5">
-                    <h3 className="text-xl xl:text-2xl font-extrabold text-white leading-snug drop-shadow-sm">
-                      {item.title}
-                    </h3>
-                    <button
-                      type="button"
-                      className="w-full bg-[#3B82F6] hover:bg-blue-500 text-white font-bold text-sm xl:text-base py-3 px-5 rounded-2xl shadow-sm transition-colors active:opacity-80 flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <span>เข้าตรวจเช็ก &rarr;</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Mobile & Tablet Horizontal Swiper Carousel */}
-          <div className="lg:hidden relative w-full max-w-full overflow-hidden group">
-            {/* Mobile-Only Edge Arrows (No backdrop-blur) */}
+          {/* Unified Horizontal Swiper 3D Coverflow Carousel (All Screens) */}
+          <div className="relative w-full max-w-full overflow-hidden group">
+            {/* Edge Navigation Arrows */}
             <button
               type="button"
               onClick={() => swiperRef.current?.slidePrev()}
-              className="absolute left-1 top-1/2 -translate-y-1/2 z-40 w-10 h-10 rounded-full bg-slate-900/70 text-white flex items-center justify-center active:opacity-80 transition-opacity border border-white/15 shadow-sm cursor-pointer"
+              className="absolute left-2 sm:left-4 top-1/2 -translate-y-1/2 z-40 w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-slate-900/80 hover:bg-blue-600 text-white flex items-center justify-center active:scale-95 transition-all border border-white/20 shadow-xl cursor-pointer"
               aria-label="หมวดหมู่ก่อนหน้า"
             >
-              <ChevronLeft size={22} />
+              <ChevronLeft size={24} />
             </button>
             <button
               type="button"
               onClick={() => swiperRef.current?.slideNext()}
-              className="absolute right-1 top-1/2 -translate-y-1/2 z-40 w-10 h-10 rounded-full bg-slate-900/70 text-white flex items-center justify-center active:opacity-80 transition-opacity border border-white/15 shadow-sm cursor-pointer"
+              className="absolute right-2 sm:right-4 top-1/2 -translate-y-1/2 z-40 w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-slate-900/80 hover:bg-blue-600 text-white flex items-center justify-center active:scale-95 transition-all border border-white/20 shadow-xl cursor-pointer"
               aria-label="หมวดหมู่ถัดไป"
             >
-              <ChevronRight size={22} />
+              <ChevronRight size={24} />
             </button>
+
             <Swiper
               onSwiper={(swiper) => {
                 swiperRef.current = swiper;
@@ -922,7 +996,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
               loopPreventsSliding={false}
               loopAdditionalSlides={4}
               initialSlide={initialSlideIndex}
-              speed={300}
+              speed={350}
               resistance={true}
               resistanceRatio={0.7}
               touchRatio={1}
@@ -939,14 +1013,15 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
               resizeObserver={true}
               threshold={6}
               breakpoints={{
-                320: { slidesPerView: 1.08, spaceBetween: 12, centeredSlides: true },
-                640: { slidesPerView: 1.8, spaceBetween: 18, centeredSlides: true },
-                1024: { slidesPerView: 2.2, spaceBetween: 30, centeredSlides: true },
+                320: { slidesPerView: 1.15, spaceBetween: 14, centeredSlides: true },
+                640: { slidesPerView: 1.75, spaceBetween: 22, centeredSlides: true },
+                1024: { slidesPerView: 2.35, spaceBetween: 30, centeredSlides: true },
+                1280: { slidesPerView: 2.75, spaceBetween: 36, centeredSlides: true },
               }}
               coverflowEffect={{
                 rotate: 0,
-                stretch: 0,
-                depth: 0,
+                stretch: -16,
+                depth: 130,
                 modifier: 1,
                 slideShadows: false,
               }}
@@ -966,8 +1041,8 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                           handleCategorySelect(item.targetView);
                         }
                       }}
-                      className={`w-full focus-carousel-card card-grab-cursor relative h-72 sm:h-80 rounded-[2rem] overflow-hidden select-none pointer-events-auto cursor-grab active:cursor-grabbing bg-slate-900 ${
-                        isActive ? 'ring-2 ring-white/40' : ''
+                      className={`w-full focus-carousel-card card-grab-cursor relative h-72 sm:h-80 md:h-[22rem] lg:h-[23rem] rounded-[2rem] overflow-hidden select-none pointer-events-auto cursor-grab active:cursor-grabbing bg-slate-900 border border-white/10 ${
+                        isActive ? 'ring-2 ring-white/50 shadow-2xl' : ''
                       }`}
                     >
                       {!coverFallbackMap[item.id] ? (
@@ -982,7 +1057,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                               prev[item.id] ? prev : { ...prev, [item.id]: true }
                             )
                           }
-                          className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
+                          className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none transition-transform duration-500 hover:scale-105"
                         />
                       ) : (
                         <img
@@ -994,20 +1069,20 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                           className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none opacity-85"
                         />
                       )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/45 to-transparent pointer-events-none" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/50 to-transparent pointer-events-none" />
 
-                      <div className="absolute inset-0 p-5 sm:p-8 flex flex-col justify-between z-10 pointer-events-none">
+                      <div className="absolute inset-0 p-5 sm:p-7 lg:p-8 flex flex-col justify-between z-10 pointer-events-none">
                         <span className="self-start bg-black/75 text-white text-xs sm:text-sm px-3.5 py-1.5 rounded-full font-bold border border-white/20 shadow-xs flex items-center gap-2 tabular-nums">
                           {item.icon} {item.count}
                         </span>
 
-                        <div className="space-y-3.5">
-                          <h3 className="text-2xl sm:text-4xl font-extrabold text-white leading-tight drop-shadow-sm">
+                        <div className="space-y-3 sm:space-y-4">
+                          <h3 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold text-white leading-tight drop-shadow-sm">
                             {item.title}
                           </h3>
                           <button
                             type="button"
-                            className="w-full bg-[#3B82F6] hover:bg-blue-500 text-white font-bold text-sm sm:text-base py-3 px-6 rounded-2xl shadow-sm transition-colors active:opacity-80 flex items-center justify-center gap-2 pointer-events-auto"
+                            className="w-full bg-[#3B82F6] hover:bg-blue-500 active:scale-98 text-white font-bold text-sm sm:text-base py-3 sm:py-3.5 px-6 rounded-2xl shadow-md transition-all flex items-center justify-center gap-2 pointer-events-auto cursor-pointer"
                           >
                             <span>เข้าตรวจเช็ก &rarr;</span>
                           </button>
@@ -1191,9 +1266,12 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                       }`}
                     >
                       <div className="min-w-0">
-                        <p className="text-xs font-bold truncate">{alertItem.item.name}</p>
+                        <p className="text-xs font-bold truncate">
+                          {alertItem.item.name}
+                          {alertItem.subItemLabel ? ` (${alertItem.subItemLabel})` : ''}
+                        </p>
                         <p className="text-[11px] text-amber-500 truncate tabular-nums">
-                          ⏳ EXP: {alertItem.item.exp || '-'} • {alertItem.categoryTitle} ({alertItem.groupName})
+                          ⏳ EXP: {alertItem.expDateStr || alertItem.item.exp || '-'} • {alertItem.categoryTitle} ({alertItem.groupName})
                         </p>
                       </div>
                       <ChevronRight size={16} className="text-amber-500 shrink-0" />

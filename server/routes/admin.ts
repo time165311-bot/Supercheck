@@ -15,6 +15,7 @@ export interface WardPermissionLocksServer {
 interface AdminStateStore {
   passcodeSalt?: string;
   passcodeHash?: string;
+  tokenSecret?: string;
   updatedAt?: string;
   wardLocks: Record<string, WardPermissionLocksServer>;
 }
@@ -29,10 +30,31 @@ const DATA_DIR = path.resolve(ROOT_DIR, '.data');
 const STATE_FILE = path.join(DATA_DIR, 'admin-state.json');
 
 const EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
-const ADMIN_TOKEN_SECRET =
-  process.env.APP_API_SECRET ||
-  process.env.GEMINI_API_KEY ||
-  EPHEMERAL_SECRET;
+let cachedWebApiKey: string | null = null;
+
+function getFirebaseWebApiKey(): string {
+  if (cachedWebApiKey !== null) return cachedWebApiKey;
+  const envKey = String(process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || '').trim();
+  if (envKey) {
+    cachedWebApiKey = envKey;
+    return cachedWebApiKey;
+  }
+  try {
+    const cfgPath = path.resolve(ROOT_DIR, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (typeof parsed?.apiKey === 'string' && parsed.apiKey.trim()) {
+        const key = parsed.apiKey.trim();
+        cachedWebApiKey = key;
+        return key;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  cachedWebApiKey = '';
+  return '';
+}
 
 const ADMIN_TOKEN_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours in memory only
 const MAX_FAILED_ATTEMPTS = 5;
@@ -61,6 +83,7 @@ function readAdminState(): AdminStateStore {
     return {
       passcodeSalt: typeof parsed?.passcodeSalt === 'string' ? parsed.passcodeSalt : undefined,
       passcodeHash: typeof parsed?.passcodeHash === 'string' ? parsed.passcodeHash : undefined,
+      tokenSecret: typeof parsed?.tokenSecret === 'string' ? parsed.tokenSecret : undefined,
       updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : undefined,
       wardLocks: parsed?.wardLocks && typeof parsed.wardLocks === 'object' ? parsed.wardLocks : {},
     };
@@ -75,6 +98,25 @@ function writeAdminState(state: AdminStateStore): void {
   const tmpFile = `${STATE_FILE}.${process.pid}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf8');
   fs.renameSync(tmpFile, STATE_FILE);
+}
+
+function getOrCreateTokenSecret(state?: AdminStateStore): string {
+  const envSecret = (process.env.APP_API_SECRET || process.env.GEMINI_API_KEY || '').trim();
+  if (envSecret) return envSecret;
+  const current = state || readAdminState();
+  if (current.tokenSecret && current.tokenSecret.length >= 32) {
+    return current.tokenSecret;
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    writeAdminState({
+      ...current,
+      tokenSecret: generated,
+    });
+    return generated;
+  } catch {
+    return EPHEMERAL_SECRET;
+  }
 }
 
 function hashPasscode(passcode: string, salt?: string): { salt: string; hash: string } {
@@ -134,8 +176,9 @@ function createSuperAdminToken(): { token: string; expiresAt: number } {
     iat: now,
     exp: expiresAt,
   };
+  const secret = getOrCreateTokenSecret();
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', ADMIN_TOKEN_SECRET).update(payloadB64).digest('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(payloadB64).digest('base64url');
   return { token: `${payloadB64}.${sig}`, expiresAt };
 }
 
@@ -146,8 +189,9 @@ function verifySuperAdminToken(token?: string | null): boolean {
   const [payloadB64, providedSig] = parts;
   if (!payloadB64 || !providedSig) return false;
   try {
+    const secret = getOrCreateTokenSecret();
     const expectedSig = crypto
-      .createHmac('sha256', ADMIN_TOKEN_SECRET)
+      .createHmac('sha256', secret)
       .update(payloadB64)
       .digest('base64url');
     const a = Buffer.from(providedSig, 'utf8');
@@ -158,6 +202,32 @@ function verifySuperAdminToken(token?: string | null): boolean {
       payload?.purpose === 'super_admin' &&
       typeof payload?.exp === 'number' &&
       payload.exp > Date.now()
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function verifyOwnerViaIdentityToolkit(idToken: string): Promise<boolean> {
+  const apiKey = getFirebaseWebApiKey();
+  if (!apiKey || !idToken || idToken.split('.').length !== 3) return false;
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!resp.ok) return false;
+    const data = (await resp.json()) as {
+      users?: Array<{ email?: string; emailVerified?: boolean }>;
+    };
+    const user = Array.isArray(data?.users) ? data.users[0] : undefined;
+    return (
+      user?.emailVerified === true &&
+      String(user?.email || '').toLowerCase().trim() === BOOTSTRAPPED_OWNER_EMAIL
     );
   } catch {
     return false;
@@ -189,8 +259,11 @@ async function requireSuperAdmin(
           return next();
         }
       } catch {
-        // Fall through to 401
+        // Fall through to Identity Toolkit lookup
       }
+    }
+    if (await verifyOwnerViaIdentityToolkit(bearerToken)) {
+      return next();
     }
   }
 

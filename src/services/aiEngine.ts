@@ -3,7 +3,7 @@ import { ChannelData } from '../context/DataContext';
 import { EquipmentItem, DrugItem } from '../types';
 import { categoryCovers } from '../assets/categoryCovers';
 import { extractSignificantNumbers, findBestMedicalMatches, matchMedicalItemName, scoreMedicalItemMatch } from '../utils/itemUtils';
-import { authorizedFetch } from './aiService';
+import { authorizedFetch } from './api';
 import { isDefaultWard, resolveWardId } from '../utils/wardUtils';
 
 export interface VisionExtractionResult {

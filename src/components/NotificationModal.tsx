@@ -15,6 +15,7 @@ import {
   getDismissedAlertKeys,
   getExpiryAlertKey,
   getVisibleExpiryAlerts,
+  markAlertsAsRead,
 } from '../utils/alertUtils';
 
 interface NotificationModalProps {
@@ -29,6 +30,7 @@ interface NotificationModalProps {
   onOpenQuickReplace?: (alert: ExpiryAlertItem) => void;
   onClearLogs?: () => void;
   onDeleteSingleLog?: (logId: string) => void;
+  onMarkAllAsRead?: () => void;
 }
 
 export const NotificationModal: React.FC<NotificationModalProps> = ({
@@ -43,6 +45,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
   onOpenQuickReplace,
   onClearLogs,
   onDeleteSingleLog,
+  onMarkAllAsRead,
 }) => {
   const effectiveExpiryAlerts = expiryAlerts.length > 0 ? expiryAlerts : alerts;
   const isAdmin = currentUser?.role === 'admin';
@@ -65,9 +68,13 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
       if (!e.key || e.key === DISMISSED_ALERTS_STORAGE_KEY) syncDismissed();
     };
     window.addEventListener('storage', handleStorage);
-    if (isOpen) syncDismissed();
+    if (isOpen) {
+      syncDismissed();
+      markAlertsAsRead(effectiveExpiryAlerts);
+      onMarkAllAsRead?.();
+    }
     return () => window.removeEventListener('storage', handleStorage);
-  }, [isOpen]);
+  }, [isOpen, effectiveExpiryAlerts, onMarkAllAsRead]);
 
   const visibleAlerts = getVisibleExpiryAlerts(effectiveExpiryAlerts, dismissedAlertKeys);
 
@@ -152,7 +159,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
               <Bell className="w-4 h-4" />
             </div>
             <h2 className="text-[13px] sm:text-sm font-bold text-[#050505] dark:text-[#e4e6eb] truncate">
-              {isAdmin ? 'การแจ้งเตือนและประวัติ (Admin)' : 'รายการยา/เวชภัณฑ์หมดอายุและใกล้หมด'}
+              {isAdmin ? 'แจ้งเตือน & ประวัติ' : 'แจ้งเตือนหมดอายุ'}
             </h2>
           </div>
           <button
@@ -164,8 +171,8 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
           </button>
         </div>
 
-        {/* Tab Switcher */}
-        {isAdmin ? (
+        {/* Tab Switcher (Admin only) */}
+        {isAdmin && (
           <div className="flex border-b border-[#e4e6eb] dark:border-[#3a3b3c] px-4 gap-2 shrink-0 bg-[#f0f2f5] dark:bg-[#18191a] text-xs">
             <button
               onClick={() => setActiveTab('alerts')}
@@ -175,7 +182,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
                   : 'border-transparent text-[#65676b] hover:text-[#050505] dark:text-[#b0b3b8] dark:hover:text-white'
               }`}
             >
-              <span>ของหมดอายุ</span>
+              <span>หมดอายุ</span>
               {visibleAlerts.length > 0 && (
                 <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-[#e4e6eb] dark:bg-[#3a3b3c] text-[#050505] dark:text-[#e4e6eb] font-bold">
                   {visibleAlerts.length}
@@ -191,12 +198,8 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
                   : 'border-transparent text-[#65676b] hover:text-[#050505] dark:text-[#b0b3b8] dark:hover:text-white'
               }`}
             >
-              <span>ประวัติการทำงาน ({auditLogs.length})</span>
+              <span>ประวัติ ({auditLogs.length})</span>
             </button>
-          </div>
-        ) : (
-          <div className="flex border-b border-[#e4e6eb] dark:border-[#3a3b3c] px-4 py-2 shrink-0 bg-[#f0f2f5] dark:bg-[#18191a] text-xs text-[#65676b] dark:text-[#b0b3b8] font-semibold">
-            <span>รายการเตือนยา/เวชภัณฑ์ในรถและกระเป๋า Emer ({visibleAlerts.length} รายการ)</span>
           </div>
         )}
 
@@ -206,9 +209,9 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
             <div>
               <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pb-2 mb-2 border-b border-slate-100 dark:border-slate-800">
                 <span>
-                  หมดอายุแล้ว: <b className="text-red-600 dark:text-red-400">{expiredCount}</b> | ใกล้หมดอายุ: <b className="text-amber-600 dark:text-amber-400">{warningCount}</b>
+                  หมดอายุแล้ว <b className="text-red-600 dark:text-red-400">{expiredCount}</b> · ใกล้หมด <b className="text-amber-600 dark:text-amber-400">{warningCount}</b>
                 </span>
-                <span className="text-[11px] text-slate-400">รถ & กระเป๋า Emer</span>
+                <span className="text-[11px] text-slate-400">{visibleAlerts.length} รายการ</span>
               </div>
 
               {visibleAlerts.length === 0 ? (
@@ -223,21 +226,27 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden bg-white dark:bg-slate-900">
-                  {visibleAlerts.map((alert, idx) => {
+                  {visibleAlerts.map((alert) => {
                     const isExpired = alert.status === 'expired';
+                    const alertKey = getExpiryAlertKey(alert);
                     return (
                       <div
-                        key={idx}
+                        key={alertKey}
                         className="p-2.5 sm:p-3 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition flex items-center justify-between gap-2.5 text-xs"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="font-semibold text-slate-900 dark:text-slate-100">
-                            {alert.item.name}
+                          <div className="font-semibold text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-1.5">
+                            <span>{alert.item.name}</span>
+                            {alert.subItemLabel && (
+                              <span className="px-1.5 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-[10px] font-bold">
+                                {alert.subItemLabel}
+                              </span>
+                            )}
                           </div>
 
-                          <div className="flex items-center gap-2 mt-1 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 text-[11px]">
                             <span className="text-slate-500 dark:text-slate-400">
-                              หมดอายุ: {alert.item.exp || '-'}
+                              หมดอายุ: {alert.expDateStr || alert.item.exp || '-'}
                             </span>
                             <span
                               className={`font-semibold ${
@@ -249,6 +258,9 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
                               ({isExpired
                                 ? `เกินกำหนด ${Math.abs(alert.daysRemaining)} วัน`
                                 : `เหลืออีก ${alert.daysRemaining} วัน`})
+                            </span>
+                            <span className="text-slate-400 text-[10px]">
+                              • {alert.categoryTitle} ({alert.groupName})
                             </span>
                           </div>
                         </div>
@@ -351,10 +363,9 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
                 </div>
               )}
 
-              {/* Helper text for Samsung swipe gesture */}
+              {/* Lean count indicator */}
               {filteredLogs.length > 0 && (
-                <div className="text-[10px] text-slate-400 dark:text-slate-500 mb-1.5 flex items-center justify-between px-1">
-                  <span>📱 เลื่อนสไลด์ปัดรายการออกเพื่อลบ หรือกดปุ่มถังขยะ</span>
+                <div className="text-[10px] text-slate-400 dark:text-slate-500 mb-1.5 flex items-center justify-end px-1">
                   <span>{filteredLogs.length} รายการ</span>
                 </div>
               )}
