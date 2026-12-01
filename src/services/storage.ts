@@ -36,33 +36,39 @@ export const STORAGE_KEYS = {
 };
 
 export function getChannelDbKey(channelId: string): string {
-  const resolved = resolveWardId(channelId);
+  const resolved = resolveWardId(channelId) || 'unselected';
   if (resolved === DEFAULT_WARD_ID) return 'server_db_master_data';
   return `server_db_${resolved}_data`;
 }
 
 export function getChannelListsKey(channelId: string): string {
-  return `server_db_${resolveWardId(channelId)}_lists`;
+  const resolved = resolveWardId(channelId) || 'unselected';
+  return `server_db_${resolved}_lists`;
 }
 
 export function getChannelChecksKey(channelId: string): string {
-  return `server_db_${resolveWardId(channelId)}_checks`;
+  const resolved = resolveWardId(channelId) || 'unselected';
+  return `server_db_${resolved}_checks`;
 }
 
 export function getChannelWeekDatesKey(channelId: string): string {
-  return `server_db_${resolveWardId(channelId)}_week_dates`;
+  const resolved = resolveWardId(channelId) || 'unselected';
+  return `server_db_${resolved}_week_dates`;
 }
 
 export function getChannelDeletedItemsKey(channelId: string): string {
-  return `server_db_${resolveWardId(channelId)}_deleted_items`;
+  const resolved = resolveWardId(channelId) || 'unselected';
+  return `server_db_${resolved}_deleted_items`;
 }
 
-export function getDeletedItemIds(channelId: string = DEFAULT_WARD_ID): string[] {
+export function getDeletedItemIds(channelId: string = ''): string[] {
+  if (!resolveWardId(channelId)) return [];
   const list = getStored<string[]>(getChannelDeletedItemsKey(channelId), []);
   return Array.isArray(list) ? list.filter((x) => typeof x === 'string' && x.trim().length > 0) : [];
 }
 
-export function setDeletedItemIds(channelId: string = DEFAULT_WARD_ID, ids: string[]): string[] {
+export function setDeletedItemIds(channelId: string = '', ids: string[]): string[] {
+  if (!resolveWardId(channelId)) return [];
   const deduped = Array.from(
     new Set((ids || []).map((x) => String(x || '').trim()).filter(Boolean))
   ).slice(-500);
@@ -93,13 +99,15 @@ export function makeItemTombstoneTokens(
   return Array.from(new Set(tokens));
 }
 
-export function addDeletedItemIds(channelId: string = DEFAULT_WARD_ID, newTokens: string[]): string[] {
+export function addDeletedItemIds(channelId: string = '', newTokens: string[]): string[] {
+  if (!resolveWardId(channelId)) return [];
   if (!newTokens || newTokens.length === 0) return getDeletedItemIds(channelId);
   const existing = getDeletedItemIds(channelId);
   return setDeletedItemIds(channelId, [...existing, ...newTokens]);
 }
 
-export function removeDeletedItemIds(channelId: string = DEFAULT_WARD_ID, tokensToRemove: string[]): string[] {
+export function removeDeletedItemIds(channelId: string = '', tokensToRemove: string[]): string[] {
+  if (!resolveWardId(channelId)) return [];
   if (!tokensToRemove || tokensToRemove.length === 0) return getDeletedItemIds(channelId);
   const removeSet = new Set(tokensToRemove.map((t) => String(t || '').trim()).filter(Boolean));
   const filtered = getDeletedItemIds(channelId).filter((t) => !removeSet.has(t));

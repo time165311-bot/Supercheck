@@ -5,6 +5,7 @@ import { getItemSubItemsInfo, getItemSizes, resolveItemUnitText } from '../utils
 import { normalizeExpDateToIso } from '../utils/dateUtils';
 import { compressImageForFirestore } from '../utils/helpers';
 import { MinimalExpiryDatePicker } from './MinimalExpiryDatePicker';
+import { useHistoryLayer } from '../hooks/useNavigationHistory';
 
 export interface SubExpField {
   id: string;
@@ -203,6 +204,20 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
+
+  useHistoryLayer({
+    id: `edit-item-modal:${mode || 'edit'}`,
+    isOpen,
+    priority: 2,
+    onClose,
+  });
+
+  useHistoryLayer({
+    id: 'edit-item-confirm-delete',
+    isOpen: confirmDelete,
+    priority: 1,
+    onClose: () => setConfirmDelete(false),
+  });
 
   // Notify system when modal opens/closes to hide bottom bar and floating buttons on mobile
   useEffect(() => {

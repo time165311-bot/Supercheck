@@ -252,7 +252,7 @@ export const DrugInventoryReportPreview: React.FC<DrugInventoryReportPreviewProp
         className="border-collapse border border-slate-400"
         style={{
           width: '100%',
-          minWidth: '880px',
+          minWidth: '760px',
           tableLayout: 'fixed',
           borderCollapse: 'collapse',
           fontSize: '12px',
@@ -267,56 +267,56 @@ export const DrugInventoryReportPreview: React.FC<DrugInventoryReportPreviewProp
             {/* Col 1: ชนิดยา/สารน้ำ (200px, header center, data left) */}
             <th
               className="border border-slate-400"
-              style={{ width: '200px', minWidth: '200px', textAlign: 'center', paddingLeft: '10px', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+              style={{ width: '200px', minWidth: '180px', textAlign: 'center', paddingLeft: '10px', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
             >
               ชนิดยา/สารน้ำ
             </th>
             {/* Col 2: คงเหลือ (70px, center) */}
             <th
               className="border border-slate-400"
-              style={{ width: '70px', minWidth: '70px', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+              style={{ width: '70px', minWidth: '64px', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
             >
               คงเหลือ
             </th>
             {/* Col 3: วันที่รับ (90px, center, nowrap) */}
             <th
               className="border border-slate-400"
-              style={{ width: '90px', minWidth: '90px', textAlign: 'center', whiteSpace: 'nowrap', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+              style={{ width: '90px', minWidth: '80px', textAlign: 'center', whiteSpace: 'nowrap', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
             >
               วันที่รับ
             </th>
             {/* Col 4: จำนวนที่รับ (80px, center) */}
             <th
               className="border border-slate-400"
-              style={{ width: '80px', minWidth: '80px', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+              style={{ width: '80px', minWidth: '70px', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
             >
               จำนวนที่รับ
             </th>
             {/* Col 5: รวม (70px, center) */}
             <th
               className="border border-slate-400"
-              style={{ width: '70px', minWidth: '70px', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+              style={{ width: '70px', minWidth: '64px', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
             >
               รวม
             </th>
             {/* Col 6: ยอดต่ำสุด (80px, center) */}
             <th
               className="border border-slate-400"
-              style={{ width: '80px', minWidth: '80px', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+              style={{ width: '80px', minWidth: '70px', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
             >
               ยอดต่ำสุด
             </th>
             {/* Col 7: เบิกครั้งละ (80px, center) */}
             <th
               className="border border-slate-400"
-              style={{ width: '80px', minWidth: '80px', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+              style={{ width: '80px', minWidth: '70px', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
             >
               เบิกครั้งละ
             </th>
             {/* Col 8: หมายเหตุ (150px, left) */}
             <th
               className="border border-slate-400"
-              style={{ width: '150px', minWidth: '150px', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+              style={{ width: '150px', minWidth: '130px', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
             >
               หมายเหตุ
             </th>
@@ -341,7 +341,11 @@ export const DrugInventoryReportPreview: React.FC<DrugInventoryReportPreviewProp
               const displayNote = noteParts.length > 0 ? noteParts.join(' | ') : '-';
 
               return (
-                <tr key={d.id || idx} className="hover:bg-slate-50">
+                <tr
+                  key={d.id || idx}
+                  className="hover:bg-slate-50 report-perf-row"
+                  style={{ contentVisibility: 'auto', containIntrinsicSize: '40px' }}
+                >
                   {/* Col 1: ชนิดยา/สารน้ำ (ชิดซ้าย, padding-left: 8px) */}
                   <td
                     className="border border-slate-300"

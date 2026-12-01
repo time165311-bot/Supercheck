@@ -38,6 +38,7 @@ import {
   WardPermissionLocks,
   TrashItemRecord,
   WardAiMemoryItem,
+  ListConfig,
 } from '../types';
 import {
   DEFAULT_WARD_ID,
@@ -96,7 +97,7 @@ export async function testCloudConnectivity(
   wardId?: string
 ): Promise<CloudConnectivityResult> {
   const start = Date.now();
-  const resolvedWard = resolveWardId(wardId || getActiveWardIdFromStorage());
+  const resolvedWard = resolveWardId(wardId || getActiveWardIdFromStorage()) || DEFAULT_WARD_ID;
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return {
@@ -611,6 +612,7 @@ export async function ensureWardWorkspaceInitialized(
   seedPayload?: Record<string, any>
 ): Promise<any | null> {
   const resolved = resolveWardId(wardId);
+  if (!resolved) return null;
   if (wardInitInFlight.has(resolved)) {
     return wardInitInFlight.get(resolved)!;
   }
@@ -772,6 +774,7 @@ export async function saveWardWorkspacePatchToFirebase(
   patch: Record<string, any>
 ): Promise<boolean> {
   const resolved = resolveWardId(wardId);
+  if (!resolved) return false;
   const path = `wards/${resolved}`;
   const wardRef = doc(db, 'wards', resolved);
   try {
@@ -803,6 +806,7 @@ export function subscribeWardWorkspace(
   callback: (data: Record<string, any> | null, meta: { fromCache: boolean; hasPendingWrites: boolean }) => void
 ): () => void {
   const resolved = resolveWardId(wardId);
+  if (!resolved) return () => {};
   const path = `wards/${resolved}`;
   try {
     return onSnapshot(
@@ -827,6 +831,7 @@ export function subscribeWardEquipment(
   callback: (items: EquipmentItem[]) => void
 ): () => void {
   const resolved = resolveWardId(wardId);
+  if (!resolved) return () => {};
   const path = `wards/${resolved}/equipment`;
   try {
     const q = query(collection(db, 'wards', resolved, 'equipment'), where('wardId', '==', resolved));
@@ -851,6 +856,7 @@ export function subscribeWardDrugs(
   callback: (drugs: DrugItem[]) => void
 ): () => void {
   const resolved = resolveWardId(wardId);
+  if (!resolved) return () => {};
   const path = `wards/${resolved}/drugs`;
   try {
     const q = query(collection(db, 'wards', resolved, 'drugs'), where('wardId', '==', resolved));
@@ -875,6 +881,7 @@ export function subscribeWardInspectionHistory(
   callback: (records: InspectionHistoryRecord[]) => void
 ): () => void {
   const resolved = resolveWardId(wardId);
+  if (!resolved) return () => {};
   const path = `wards/${resolved}/inspection_records`;
   try {
     const q = query(
@@ -902,6 +909,7 @@ export function subscribeWardInspectionHistory(
 
 export async function fetchChannelEquipmentFromFirebase(wardId: string): Promise<EquipmentItem[]> {
   const resolved = resolveWardId(wardId);
+  if (!resolved) return [];
   const path = `wards/${resolved}/equipment`;
   try {
     const q = query(collection(db, 'wards', resolved, 'equipment'), where('wardId', '==', resolved));
@@ -1015,6 +1023,7 @@ export async function clearChannelEquipmentInFirebase(
 
 export async function fetchChannelDrugsFromFirebase(wardId: string): Promise<DrugItem[]> {
   const resolved = resolveWardId(wardId);
+  if (!resolved) return [];
   const path = `wards/${resolved}/drugs`;
   try {
     const q = query(collection(db, 'wards', resolved, 'drugs'), where('wardId', '==', resolved));
@@ -1089,6 +1098,9 @@ export async function saveBatchWardUpdatesToFirebase(
   }
 ): Promise<{ ok: boolean; error?: string }> {
   const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
+  if (!resolved) {
+    return { ok: false, error: 'กรุณาเลือกห้องวอร์ดก่อนบันทึกข้อมูล' };
+  }
   const path = `wards/${resolved}`;
   try {
     const initialized = await ensureWardWorkspaceInitialized(resolved);
@@ -1137,6 +1149,162 @@ export async function saveBatchWardUpdatesToFirebase(
   } catch (e: any) {
     console.warn(`[firebase] saveBatchWardUpdatesToFirebase(${path}) failed:`, e);
     return { ok: false, error: e?.message || 'เกิดข้อผิดพลาดในการบันทึกแบบกลุ่มลง Firestore' };
+  }
+}
+
+/**
+ * Atomically deletes all legacy/duplicate emergency bag documents under `wards/{wardId}/equipment`,
+ * writes the exact 22 standard bag items, resets bag tombstones & checks, and updates `wards/{wardId}`
+ * in chunked Firestore writeBatch commits without touching `cart`, `ambulance`, `room`, or `drugs`.
+ */
+export async function resetWardEmergencyBagWithWriteBatch(
+  wardId: string,
+  standardBagList: ListConfig
+): Promise<{
+  ok: boolean;
+  deletedCount: number;
+  writtenCount: number;
+  cleanedTombstones: string[];
+  error?: string;
+}> {
+  const resolved = resolveWardId(wardId || getActiveWardIdFromStorage()) || DEFAULT_WARD_ID;
+  const path = `wards/${resolved}`;
+  try {
+    const initialized = await ensureWardWorkspaceInitialized(resolved);
+    if (!initialized) {
+      return {
+        ok: false,
+        deletedCount: 0,
+        writtenCount: 0,
+        cleanedTombstones: [],
+        error: 'ไม่สามารถเตรียมพื้นที่เก็บข้อมูลห้องวอร์ดบน Firestore ได้',
+      };
+    }
+
+    const eqSnap = await getDocs(
+      query(collection(db, 'wards', resolved, 'equipment'), where('wardId', '==', resolved))
+    );
+    const oldBagDocs = eqSnap.docs.filter((d) => {
+      const data = d.data() || {};
+      const t = String(data.type || '').toLowerCase();
+      return t === 'bag' || d.id.startsWith('bag_') || d.id.startsWith('BAG-');
+    });
+    const deletedIdSet = new Set<string>(oldBagDocs.map((d) => d.id));
+
+    const cleanGroups: Record<string, EquipmentItem[]> = {};
+    const standardItems: EquipmentItem[] = [];
+    Object.entries(standardBagList?.groups || {}).forEach(([groupName, groupItems]) => {
+      const sanitizedList = (groupItems || []).map((item, idx) => {
+        const cleanItem: EquipmentItem = {
+          ...item,
+          id: item.id || `BAG-${String(idx + 1).padStart(2, '0')}`,
+          type: 'bag',
+          category: item.category || groupName,
+          location: item.location || groupName,
+          wardId: resolved,
+        };
+        standardItems.push(cleanItem);
+        return cleanItem;
+      });
+      cleanGroups[groupName] = sanitizedList;
+    });
+
+    const cleanBagListConfig: ListConfig = {
+      title: standardBagList?.title || 'กระเป๋าฉุกเฉิน',
+      sheet: standardBagList?.sheet || 'กระเป๋า Emergency',
+      groups: cleanGroups,
+    };
+
+    const wardRef = doc(db, 'wards', resolved);
+    let wardSnap;
+    try {
+      wardSnap = await getDocFromServer(wardRef);
+    } catch {
+      wardSnap = await getDoc(wardRef);
+    }
+    const existingWardData = wardSnap.exists() ? wardSnap.data() || {} : {};
+    const existingLists =
+      existingWardData.lists && typeof existingWardData.lists === 'object' ? { ...existingWardData.lists } : {};
+    const existingGlobalChecks =
+      existingWardData.globalChecks && typeof existingWardData.globalChecks === 'object'
+        ? { ...existingWardData.globalChecks }
+        : {};
+    const rawTombstones: string[] = Array.isArray(existingWardData.deletedItemIds)
+      ? existingWardData.deletedItemIds
+      : [];
+
+    const cleanedTombstones = rawTombstones.filter((tok) => {
+      const s = String(tok || '').trim();
+      if (!s) return false;
+      if (deletedIdSet.has(s) || deletedIdSet.has(s.replace(/^id:/i, ''))) return false;
+      if (
+        s.startsWith('sig:bag|') ||
+        s.startsWith('name:bag|') ||
+        s.startsWith('code:bag|') ||
+        s.startsWith('key:bag_') ||
+        s.startsWith('id:BAG-') ||
+        s.startsWith('id:bag_') ||
+        s.startsWith('BAG-') ||
+        s.startsWith('bag_')
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const patchKeys = sanitizeWardPatch(resolved, {
+      lists: {
+        ...existingLists,
+        bag: cleanBagListConfig,
+      },
+      globalChecks: {
+        ...existingGlobalChecks,
+        bag: {},
+      },
+      deletedItemIds: cleanedTombstones,
+      bagCleared: false,
+    });
+    delete patchKeys.id;
+
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+    oldBagDocs.forEach((d) => {
+      ops.push((batch) => batch.delete(d.ref));
+    });
+    standardItems.forEach((item, idx) => {
+      const cleanPayload = sanitizeEquipmentForFirestore(
+        item,
+        item.id || `BAG-${String(idx + 1).padStart(2, '0')}`,
+        resolved
+      );
+      ops.push((batch) => {
+        batch.set(doc(db, 'wards', resolved, 'equipment', cleanPayload.id), cleanPayload);
+      });
+    });
+    ops.push((batch) => {
+      batch.update(wardRef, patchKeys);
+    });
+
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + 400).forEach((applyOp) => applyOp(batch));
+      await batch.commit();
+    }
+
+    return {
+      ok: true,
+      deletedCount: oldBagDocs.length,
+      writtenCount: standardItems.length,
+      cleanedTombstones,
+    };
+  } catch (e: any) {
+    console.warn(`[firebase] resetWardEmergencyBagWithWriteBatch(${path}) failed:`, e);
+    return {
+      ok: false,
+      deletedCount: 0,
+      writtenCount: 0,
+      cleanedTombstones: [],
+      error: e?.message || 'เกิดข้อผิดพลาดในการรีเซ็ตกระเป๋าฉุกเฉินบน Firestore',
+    };
   }
 }
 
@@ -1372,6 +1540,7 @@ export async function loadInventoryFlagsFromFirebase(
   wardId?: string
 ): Promise<InventoryStateFlags | null> {
   const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
+  if (!resolved) return null;
   try {
     const snap = await getDoc(doc(db, 'wards', resolved));
     if (!snap.exists()) return null;
@@ -1444,6 +1613,7 @@ export async function saveChannelDataToFirebase(wardId: string, data: any): Prom
 
 export async function fetchChannelDataFromFirebase(wardId: string): Promise<any | null> {
   const resolved = resolveWardId(wardId);
+  if (!resolved) return null;
   const path = `wards/${resolved}`;
   try {
     let snap;
@@ -1672,6 +1842,7 @@ export function subscribeWardAdminLocks(
   callback: (locks: WardPermissionLocks | null) => void
 ): () => void {
   const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
+  if (!resolved) return () => {};
   try {
     return onSnapshot(
       doc(db, 'wards', resolved, 'admin_config', 'locks'),
@@ -1767,6 +1938,7 @@ export function subscribeWardTrash(
   callback: (items: TrashItemRecord[]) => void
 ): () => void {
   const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
+  if (!resolved) return () => {};
   const path = `wards/${resolved}/trash`;
   try {
     const q = query(collection(db, 'wards', resolved, 'trash'), where('wardId', '==', resolved));
@@ -1907,6 +2079,7 @@ export function subscribeWardAiMemory(
   callback: (items: WardAiMemoryItem[]) => void
 ): () => void {
   const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
+  if (!resolved) return () => {};
   const path = `wards/${resolved}/ai_memory`;
   try {
     const q = query(collection(db, 'wards', resolved, 'ai_memory'), where('wardId', '==', resolved));

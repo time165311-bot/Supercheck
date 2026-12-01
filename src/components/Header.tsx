@@ -182,18 +182,18 @@ export const Header: React.FC<HeaderProps> = ({
     <>
       <header
         style={{
-          backgroundColor: theme === 'dark' ? 'rgba(24, 25, 26, 0.92)' : 'rgba(255, 255, 255, 0.92)',
+          backgroundColor: theme === 'dark' ? 'rgba(30, 31, 32, 0.94)' : 'rgba(255, 255, 255, 0.94)',
           backdropFilter: 'blur(12px)',
           WebkitBackdropFilter: 'blur(12px)',
-          borderColor: theme === 'dark' ? '#3a3b3c' : '#E4E6EB',
+          borderColor: theme === 'dark' ? 'rgba(255, 255, 255, 0.1)' : '#e2e8f0',
         }}
         className={`border-b sticky top-0 z-30 transition-transform duration-300 ease-in-out shadow-xs ${
           isVisible ? 'translate-y-0' : '-translate-y-full'
         }`}
       >
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-4">
-          {/* Left Side: Brand Emblem */}
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 justify-self-start">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2.5 flex items-center justify-between gap-3">
+          {/* Left Side: Brand Emblem + App Title */}
+          <div className="flex items-center gap-2.5 min-w-0">
             <div
               onClick={() => {
                 onGoHome();
@@ -202,58 +202,44 @@ export const Header: React.FC<HeaderProps> = ({
               className="cursor-pointer select-none group flex items-center gap-2.5 active:scale-95 transition-transform min-w-0"
               title="กลับสู่หน้าหลัก"
             >
-              <div
-                style={{ backgroundColor: '#1877F2' }}
-                className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl flex items-center justify-center text-white shadow-md shadow-blue-500/20 hover:opacity-90 transition-opacity relative overflow-hidden shrink-0"
-              >
-                <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5 relative z-10 text-white">
+              <div className="w-9 h-9 rounded-xl bg-blue-600 dark:bg-[#A8C7FA]/15 border border-blue-500/20 dark:border-[#A8C7FA]/30 flex items-center justify-center text-white dark:text-[#A8C7FA] shadow-xs hover:opacity-90 transition-opacity shrink-0">
+                <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5">
                   <path
                     d="M12 3L19 7V17L12 21L5 17V7L12 3Z"
-                    stroke="#ffffff"
+                    stroke="currentColor"
                     strokeWidth="2"
                     strokeLinejoin="round"
-                    fill="rgba(255,255,255,0.2)"
+                    fill="currentColor"
+                    fillOpacity="0.15"
                   />
                   <path
                     d="M12 8v8m-4-4h8"
-                    stroke="#ffffff"
+                    stroke="currentColor"
                     strokeWidth="2.5"
                     strokeLinecap="round"
                   />
                 </svg>
               </div>
+              <span className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-[#E3E3E3] tracking-tight whitespace-nowrap truncate">
+                ANESTHESIA CARE
+              </span>
             </div>
-          </div>
 
-          {/* Center: Title + Desktop Navigation */}
-          <div className="flex items-center justify-center gap-4 min-w-0">
-            <button
-              type="button"
-              onClick={() => {
-                onGoHome();
-                setIsMenuOpen(false);
-              }}
-              className="font-extrabold text-sm sm:text-base text-[#050505] dark:text-[#e4e6eb] tracking-tight text-center whitespace-nowrap cursor-pointer"
-              title="กลับสู่หน้าหลัก"
-            >
-              ANESTHESIA CARE
-            </button>
-
-            <nav className="hidden md:flex items-center gap-1.5 bg-[#f0f2f5] dark:bg-[#242526] p-1.5 rounded-2xl border border-[#e4e6eb] dark:border-[#3a3b3c] shadow-inner">
+            <nav className="hidden lg:flex items-center gap-1 bg-slate-100 dark:bg-[#131314] p-1 rounded-2xl border border-slate-200 dark:border-white/10 ml-2">
               <button
                 type="button"
                 onClick={() => {
                   if (onNavigate) onNavigate('home');
                   else onGoHome();
                 }}
-                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
                   currentView === 'home' || !currentView
-                    ? 'bg-white dark:bg-[#3a3b3c] text-[#1877F2] dark:text-cyan-400 shadow-sm font-black'
-                    : 'text-[#65676b] dark:text-[#b0b3b8] hover:text-[#050505] dark:hover:text-white hover:bg-white/60 dark:hover:bg-black/30'
+                    ? 'bg-white dark:bg-[#282A2C] text-blue-600 dark:text-[#A8C7FA] shadow-xs'
+                    : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
                 }`}
               >
-                <Home className="w-4 h-4" />
-                <span>หน้าแรก</span>
+                <Home className="w-3.5 h-3.5" />
+                <span>หน้าหลัก</span>
               </button>
 
               <button
@@ -261,68 +247,56 @@ export const Header: React.FC<HeaderProps> = ({
                 onClick={() => {
                   if (onNavigate) onNavigate('room_check');
                 }}
-                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
                   currentView === 'room_check' || currentView === 'bag_check' || currentView === 'cart_check' || currentView === 'eq_overview'
-                    ? 'bg-white dark:bg-[#3a3b3c] text-[#1877F2] dark:text-cyan-400 shadow-sm font-black'
-                    : 'text-[#65676b] dark:text-[#b0b3b8] hover:text-[#050505] dark:hover:text-white hover:bg-white/60 dark:hover:bg-black/30'
+                    ? 'bg-white dark:bg-[#282A2C] text-blue-600 dark:text-[#A8C7FA] shadow-xs'
+                    : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
                 }`}
               >
-                <ClipboardList className="w-4 h-4" />
-                <span>รายการตรวจเช็ก</span>
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span>ตรวจเช็ก</span>
               </button>
-
-              {onOpenReport && (
-                <button
-                  type="button"
-                  onClick={onOpenReport}
-                  className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer text-[#65676b] dark:text-[#b0b3b8] hover:text-[#050505] dark:hover:text-white hover:bg-white/60 dark:hover:bg-black/30"
-                  title="เปิดพิมพ์รายงาน & การตรวจเช็ก"
-                >
-                  <FileText className="w-4 h-4 text-blue-500" />
-                  <span>รายงาน & ชีต</span>
-                </button>
-              )}
 
               <button
                 type="button"
                 onClick={() => {
                   if (onNavigate) onNavigate('drug_check');
                 }}
-                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
                   currentView === 'drug_check'
-                    ? 'bg-white dark:bg-[#3a3b3c] text-[#1877F2] dark:text-cyan-400 shadow-sm font-black'
-                    : 'text-[#65676b] dark:text-[#b0b3b8] hover:text-[#050505] dark:hover:text-white hover:bg-white/60 dark:hover:bg-black/30'
+                    ? 'bg-white dark:bg-[#282A2C] text-blue-600 dark:text-[#A8C7FA] shadow-xs'
+                    : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
                 }`}
               >
-                <Package className="w-4 h-4" />
-                <span>คลังยา & อุปกรณ์</span>
+                <Package className="w-3.5 h-3.5" />
+                <span>คลังยา</span>
               </button>
 
               {onOpenBarcodeScan && (
                 <button
                   type="button"
                   onClick={onOpenBarcodeScan}
-                  className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer text-[#65676b] dark:text-[#b0b3b8] hover:text-[#050505] dark:hover:text-white hover:bg-white/60 dark:hover:bg-black/30"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]"
                   title="สแกนบาร์โค้ดด่วน"
                 >
-                  <Barcode className="w-4 h-4 text-emerald-500" />
+                  <Barcode className="w-3.5 h-3.5 text-blue-600 dark:text-[#A8C7FA]" />
                   <span>สแกน</span>
                 </button>
               )}
             </nav>
           </div>
 
-          {/* Right Side Cluster: [ PDF Preview | Google Sheets | User Avatar + Name | 🔔 Notifications | ☰ Menu ] */}
-          <div className="flex items-center gap-2 sm:gap-2.5 lg:gap-3 shrink-0 relative justify-self-end">
+          {/* Right Side: Mobile [Bell + Profile] | Desktop [PDF + Sheets + Profile + Bell + Menu] */}
+          <div className="flex items-center gap-2 shrink-0 relative">
             {onOpenReport && (
               <button
                 type="button"
                 onClick={onOpenReport}
-                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 dark:hover:bg-blue-500/25 text-blue-700 dark:text-blue-300 border border-blue-200/80 dark:border-blue-500/30 text-xs lg:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-[#A8C7FA]/15 dark:hover:bg-[#A8C7FA]/25 text-blue-700 dark:text-[#A8C7FA] border border-blue-200/80 dark:border-[#A8C7FA]/30 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 title="พรีวิวรายงาน (PDF)"
               >
                 <FileText className="w-4 h-4 shrink-0" />
-                <span>พรีวิวรายงาน (PDF)</span>
+                <span>รายงาน PDF</span>
               </button>
             )}
 
@@ -331,37 +305,23 @@ export const Header: React.FC<HeaderProps> = ({
                 href={sheetUrl.trim()}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/30 text-xs lg:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-[#81C995] border border-emerald-500/25 dark:border-emerald-500/30 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 title="เปิด Google Sheets"
               >
                 <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                <span>เปิด Google Sheets</span>
+                <span>Google Sheets</span>
               </a>
             ) : onOpenSheets ? (
               <button
                 type="button"
                 onClick={onOpenSheets}
-                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/30 text-xs lg:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-[#81C995] border border-emerald-500/25 dark:border-emerald-500/30 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 title="เปิด Google Sheets"
               >
                 <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                <span>เปิด Google Sheets</span>
+                <span>Google Sheets</span>
               </button>
             ) : null)}
-
-            {currentUser && (
-              <button
-                type="button"
-                onClick={onOpenProfile}
-                title={isAdmin ? 'ระดับสิทธิ์: ผู้ดูแลระบบ (Admin)' : 'ระดับสิทธิ์: เจ้าหน้าที่ (Staff)'}
-                className="flex items-center gap-2 pl-1 pr-2.5 sm:pr-3 py-1 rounded-full border border-slate-200 dark:border-white/10 bg-slate-100/90 hover:bg-slate-200/80 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-800 dark:text-[#E3E3E3] text-[11px] sm:text-xs lg:text-sm font-bold select-none shrink-0 cursor-pointer transition-colors"
-              >
-                <UserAvatarBadge user={currentUser} size="sm" />
-                <span className="truncate max-w-[72px] sm:max-w-[120px] whitespace-nowrap">
-                  {currentUser.name || (isAdmin ? 'Admin' : 'สาธิต')}
-                </span>
-              </button>
-            )}
 
             {/* Notification Bell */}
             <button
@@ -371,28 +331,42 @@ export const Header: React.FC<HeaderProps> = ({
               }}
               type="button"
               title="การแจ้งเตือนและประวัติ"
-              className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-[#e4e6eb] hover:bg-[#d8dadf] dark:bg-[#3a3b3c] dark:hover:bg-[#4e4f50] text-[#050505] dark:text-[#e4e6eb] flex items-center justify-center transition cursor-pointer active:scale-95 shrink-0"
+              className="relative w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 flex items-center justify-center transition cursor-pointer active:scale-95 shrink-0"
             >
-              <Bell className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
+              <Bell className="w-4.5 h-4.5" />
               {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 flex h-4.5 min-w-4.5 px-1 items-center justify-center rounded-full bg-[#e41e3f] text-[10px] sm:text-[11px] font-bold text-white shadow-xs border-2 border-white dark:border-[#242526]">
+                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-rose-500 text-[10px] font-bold text-white shadow-xs">
                   {unreadCount > 99 ? '99+' : unreadCount}
                 </span>
               )}
             </button>
 
-            {/* Menu ☰ Button (Far Right, opens Right Slide-over Drawer) */}
+            {currentUser && (
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                title={isAdmin ? 'ระดับสิทธิ์: ผู้ดูแลระบบ (Admin)' : 'ระดับสิทธิ์: เจ้าหน้าที่ (Staff)'}
+                className="flex items-center gap-1.5 sm:gap-2 pl-1 pr-2 sm:pr-3 py-1 rounded-full border border-slate-200 dark:border-white/10 bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-800 dark:text-[#E3E3E3] text-xs font-bold select-none shrink-0 cursor-pointer transition-colors"
+              >
+                <UserAvatarBadge user={currentUser} size="sm" />
+                <span className="hidden sm:inline truncate max-w-[110px] whitespace-nowrap">
+                  {currentUser.name || (isAdmin ? 'Admin' : 'สาธิต')}
+                </span>
+              </button>
+            )}
+
+            {/* Desktop Menu ☰ Button (hidden on mobile since BottomBar handles Menu on mobile) */}
             <button
               onClick={() => setIsMenuOpen(!isMenuOpen)}
               type="button"
               title="เปิดเมนูการใช้งานและตั้งค่า"
-              className={`relative w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center transition cursor-pointer active:scale-95 shrink-0 ${
+              className={`hidden md:flex relative w-9 h-9 rounded-full items-center justify-center transition cursor-pointer active:scale-95 shrink-0 border ${
                 isMenuOpen
-                  ? 'bg-[#1877F2] text-white shadow-xs'
-                  : 'bg-[#e4e6eb] hover:bg-[#d8dadf] dark:bg-[#3a3b3c] dark:hover:bg-[#4e4f50] text-[#050505] dark:text-[#e4e6eb]'
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                  : 'bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] border-slate-200 dark:border-white/10'
               }`}
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-4.5 h-4.5" />
             </button>
           </div>
         </div>

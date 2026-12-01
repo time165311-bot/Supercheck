@@ -9,6 +9,8 @@ import { logAuditEvent, archiveDeletedItemToTrash } from './services/auditLogger
 import { BarcodeScannerModal } from './components/BarcodeScannerModal';
 import { NotificationModal } from './components/NotificationModal';
 import { ProfileModal } from './components/ProfileModal';
+import { LoginScreen } from './components/LoginScreen';
+import { SettingsModal } from './components/SettingsModal';
 import { FloorMap } from './components/FloorMap';
 import {
   SwiperInspectionCarousel,
@@ -17,7 +19,6 @@ import {
 import { EmergencyChecklistView } from './components/EmergencyChecklistView';
 import { DrugInventoryView } from './components/DrugInventoryView';
 import { GoogleSheetsSettings } from './components/GoogleSheetsSettings';
-import { GlobalScrollButtons } from './components/GlobalScrollButtons';
 import { AuraAssistant } from './components/AuraAssistant';
 import { ChannelSelectorModal } from './components/ChannelSelectorModal';
 import { PinUnlockModal } from './components/PinUnlockModal';
@@ -26,18 +27,24 @@ import { getRealTargetCheckValue, parseExpDateObj } from './utils/itemUtils';
 import { calculateOverallInventoryStats, isValidInventoryItem } from './utils/inventoryStats';
 import { diffDaysFromBangkokToday, getBangkokTodayIso } from './utils/dateUtils';
 import { getChannelStorageKeys } from './utils/helpers';
-import { isDefaultWard, resolveWardId } from './utils/wardUtils';
+import { DEFAULT_WARD_ID, isDefaultWard, makePersonalScopeId, resolveWardId } from './utils/wardUtils';
 import {
   ALERTS_UPDATED_EVENT,
   DISMISSED_ALERTS_STORAGE_KEY,
   READ_ALERTS_STORAGE_KEY,
+  getReadAlertKeys,
   getUnreadExpiryAlerts,
   markAlertsAsRead,
 } from './utils/alertUtils';
 import { useChannelSync, persistClearedFlags } from './hooks/useChannelSync';
-import { useAuth } from './hooks/useAuth';
+import {
+  useAuth,
+  OPERATOR_NAME_KEY,
+  OPERATOR_ROLE_KEY,
+} from './hooks/useAuth';
 import { useAuraActions, normalizeCheckResultStatus } from './hooks/useAuraActions';
 import { useScanner } from './hooks/useScanner';
+import { useNavigationHistoryRoot, useHistoryLayer } from './hooks/useNavigationHistory';
 export { compressImageToBase64 } from './utils/imageCompressor';
 
 import {
@@ -55,12 +62,13 @@ import {
   setStoredCyclePeriods,
   addDeletedItemIds,
   removeDeletedItemIds,
+  setDeletedItemIds,
   getDeletedItemIds,
   makeItemTombstoneTokens,
   getAllExpiryAlerts,
 } from './services/storage';
 import { sendInspectionToGas, testGasConnection, authorizedFetch, buildReportSyncKey } from './services/api';
-import { GAS_SCRIPT_V5, ROOMS } from './constants/initialData';
+import { GAS_SCRIPT_V5, ROOMS, buildStandard22BagListConfig } from './constants/initialData';
 import {
   CheckItemState,
   DrugItem,
@@ -99,6 +107,8 @@ import {
   ArrowLeft,
   Bell,
   User as UserIcon,
+  LogOut,
+  Settings,
 } from 'lucide-react';
 
 import {
@@ -121,6 +131,7 @@ import {
   measureFirestoreUsageClient,
   testCloudConnectivity,
   uploadOptimizedImageToFirebaseStorage,
+  resetWardEmergencyBagWithWriteBatch,
   type CloudConnectivityResult,
 } from './services/firebase';
 
@@ -143,6 +154,7 @@ export default function App() {
 
   const [isChannelModalOpen, setIsChannelModalOpen] = useState(false);
   const [isAdminCenterOpen, setIsAdminCenterOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [pendingPinAction, setPendingPinAction] = useState<{ label: string; run: () => void } | null>(null);
 
   const guardWithPin = useCallback(
@@ -155,6 +167,14 @@ export default function App() {
     },
     [pinConfig.pinEnabled, pinConfig.isSessionUnlocked]
   );
+
+  const [pendingFocusAlertItem, setPendingFocusAlertItem] = useState<{
+    category: 'bag' | 'cart' | 'ambulance';
+    itemKey?: string;
+    itemName: string;
+    groupName?: string;
+    nonce: number;
+  } | null>(null);
 
   // Navigation & Theme (Persisted across reloads/reopens)
   const [currentView, setCurrentView] = useState<
@@ -283,30 +303,30 @@ export default function App() {
   const [isAuraOpen, setIsAuraOpen] = useState(false);
   const [hasUnreadAuraMessage, setHasUnreadAuraMessage] = useState(false);
 
-  // Default Open-Access Inspector Profile (Stored locally & editable anytime)
+  // Active Operator Profile (Restored only when authenticated; cleared on logout)
   const [currentUser, setCurrentUser] = useState<User>(() => {
     const sessionUser = getStored<User | null>(STORAGE_KEYS.SESSION, null);
-    const savedDisplayName =
+    const savedOperatorName =
       typeof window !== 'undefined'
-        ? (localStorage.getItem('user_display_name') || localStorage.getItem('user_name_default'))
-        : null;
+        ? (localStorage.getItem(OPERATOR_NAME_KEY) || localStorage.getItem('user_display_name') || '').trim()
+        : '';
     const savedPosition =
       typeof window !== 'undefined'
-        ? (localStorage.getItem('user_display_position') || localStorage.getItem('user_position_default'))
-        : null;
+        ? (localStorage.getItem(OPERATOR_ROLE_KEY) || localStorage.getItem('user_display_position') || '').trim()
+        : '';
 
-    if (sessionUser) {
+    if (sessionUser && (savedOperatorName || sessionUser.name)) {
       return {
         ...sessionUser,
-        name: savedDisplayName || sessionUser.name || 'สาธิต',
+        name: savedOperatorName || sessionUser.name || '',
         position: savedPosition || sessionUser.position || 'พยาบาลวิสัญญี',
       };
     }
 
     return {
-      id: 'usr_staff_default',
+      id: 'usr_staff_unauthenticated',
       username: 'staff',
-      name: savedDisplayName || 'สาธิต',
+      name: savedOperatorName,
       role: 'user',
       position: savedPosition || 'พยาบาลวิสัญญี',
       active: true,
@@ -327,6 +347,7 @@ export default function App() {
     adminPasscodeConfigured,
     authLoading,
     authError,
+    confirmWorkspaceSetup,
     signInWithGoogle,
     signOut,
     fetchAdminPasscodeStatus,
@@ -626,19 +647,12 @@ export default function App() {
   const scrollDirectionRef = useRef<'up' | 'down' | null>(null);
   const scrollRafRef = useRef<number | null>(null);
   const scrollStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const historyDepthRef = useRef<number>(0);
-
-  const pushHistoryLayer = (payload: Record<string, any>) => {
-    if (typeof window !== 'undefined') {
-      window.history.pushState({ app: true, ...payload }, '');
-      historyDepthRef.current += 1;
-    }
-  };
 
   const clearLingeringSubModals = () => {
     setIsRoomDrawerOpen(false);
     setIsDrawerOpen(false);
     setIsProfileOpen(false);
+    setIsSettingsOpen(false);
     setIsNotificationOpen(false);
     setIsChannelModalOpen(false);
     setIsAdminCenterOpen(false);
@@ -650,14 +664,103 @@ export default function App() {
     setPreviewImage(null);
   };
 
+  const upsertKnownOperator = useCallback((operatorUser: User) => {
+    const cleanName = (operatorUser.name || '').trim().toLowerCase();
+    if (!cleanName) return;
+    setAllUsers((prev) => {
+      const existing = prev.find(
+        (u) => u.id === operatorUser.id || u.name.trim().toLowerCase() === cleanName
+      );
+      const next = existing
+        ? prev.map((u) =>
+            u.id === existing.id
+              ? {
+                  ...u,
+                  ...operatorUser,
+                  id: u.id,
+                  role: operatorUser.role === 'admin' ? 'admin' : u.role,
+                  last: new Date().toISOString(),
+                }
+              : u
+          )
+        : [operatorUser, ...prev];
+      setStored(STORAGE_KEYS.USERS, next);
+      return next;
+    });
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    clearLingeringSubModals();
+    setIsAuraOpen(false);
+    setIsOfficialReportOpen(false);
+    setIsHaAuditModalOpen(false);
+    await signOut();
+    const emptyUser: User = {
+      id: 'usr_staff_unauthenticated',
+      username: 'staff',
+      name: '',
+      role: 'user',
+      position: 'พยาบาลวิสัญญี',
+      active: true,
+      must: false,
+      created: new Date().toISOString(),
+      last: new Date().toISOString(),
+    };
+    setCurrentUser(emptyUser);
+    setCurrentView('home');
+    triggerGameToast('ออกจากระบบแล้ว');
+  }, [signOut, triggerGameToast]);
+
+  const handleConfirmWorkspace = useCallback(
+    async ({
+      name,
+      position,
+      mode,
+      wardCode,
+    }: {
+      name: string;
+      position: string;
+      mode: 'ward' | 'personal';
+      wardCode: string;
+    }) => {
+      const targetScopeId =
+        mode === 'personal'
+          ? firebaseUser?.uid
+            ? makePersonalScopeId(firebaseUser.uid)
+            : resolveWardId(wardCode || DEFAULT_WARD_ID)
+          : resolveWardId(wardCode || DEFAULT_WARD_ID) || DEFAULT_WARD_ID;
+
+      if (targetScopeId && targetScopeId !== activeChannelId) {
+        await switchWard(targetScopeId, { duplicateFromMaster: mode !== 'personal' });
+      }
+      const user = confirmWorkspaceSetup({
+        name,
+        position,
+        mode,
+        wardCode: targetScopeId,
+      });
+      if (user) {
+        setCurrentUser(user);
+        upsertKnownOperator(user);
+        setCurrentView('home');
+        triggerGameToast(`ยินดีต้อนรับ ${user.name}`);
+      }
+    },
+    [
+      activeChannelId,
+      confirmWorkspaceSetup,
+      firebaseUser?.uid,
+      switchWard,
+      triggerGameToast,
+      upsertKnownOperator,
+    ]
+  );
+
   // 🧭 SPA Router & Multi-step History Back Handler
   const changeView = (newView: 'home' | 'drug_check' | 'room_check' | 'bag_check' | 'cart_check' | 'ambulance_check' | 'eq_overview') => {
     clearLingeringSubModals();
     setSelectedRoomId(null);
     if (newView !== currentView) {
-      if (newView !== 'home') {
-        pushHistoryLayer({ view: newView });
-      }
       setCurrentView(newView);
       lastScrollTopRef.current = 0;
       scrollAnchorTopRef.current = 0;
@@ -674,9 +777,6 @@ export default function App() {
   };
 
   const handleRoomDrawerOpenChange = (open: boolean) => {
-    if (open && !isRoomDrawerOpen) {
-      pushHistoryLayer({ view: currentView, roomDrawer: true });
-    }
     setIsRoomDrawerOpen(open);
     if (!open) {
       setSelectedRoomId(null);
@@ -2410,6 +2510,76 @@ export default function App() {
     [activeChannelId, currentUser, lists, updateChannelData]
   );
 
+  // 🔄 Atomic Reset Emergency Bag to Standard 22 Items (Firestore writeBatch + Local Sync)
+  const handleResetBagToStandard22 = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+    deletedCount?: number;
+    writtenCount?: number;
+  }> => {
+    if (!canEditStructure) {
+      triggerGameToast('ผู้ดูแลระบบล็อกสิทธิ์การแก้ไขโครงสร้างรายการไว้');
+      return { ok: false, error: 'ผู้ดูแลระบบล็อกสิทธิ์การแก้ไขโครงสร้างรายการไว้' };
+    }
+    const channelId = resolveWardId(activeChannelId);
+    const isMaster = isDefaultWard(channelId);
+    const standardBagList = buildStandard22BagListConfig();
+
+    const res = await resetWardEmergencyBagWithWriteBatch(channelId, standardBagList);
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: res.error || 'ไม่สามารถรีเซ็ตกระเป๋าฉุกเฉินบน Firestore ได้',
+      };
+    }
+
+    setDeletedItemIds(channelId, res.cleanedTombstones);
+    updateChannelData((prev) => {
+      const updatedLists = { ...prev.lists, bag: standardBagList };
+      const updatedChecks = { ...(prev.globalChecks || {}), bag: {} };
+      setStored(getChannelListsKey(channelId), updatedLists);
+      if (isMaster) setStored(STORAGE_KEYS.CUSTOM_LISTS, updatedLists);
+      setStored(getChannelChecksKey(channelId), updatedChecks);
+      setStored(getChannelDbKey(channelId), {
+        lists: updatedLists,
+        globalChecks: updatedChecks,
+        emergencyWeekDates: prev.emergencyWeekDates || {},
+        deletedItemIds: res.cleanedTombstones,
+      });
+      return {
+        lists: updatedLists,
+        globalChecks: updatedChecks,
+        deletedItemIds: res.cleanedTombstones,
+      };
+    });
+
+    await persistClearedFlags({ bagCleared: false }, channelId).catch(() => {});
+    reRenderData();
+
+    void logAuditEvent({
+      action: 'RESTORE',
+      targetCollection: 'bag',
+      targetId: channelId,
+      itemName: 'รีเซ็ตกระเป๋าฉุกเฉินมาตรฐาน 22 รายการ',
+      category: 'กระเป๋าฉุกเฉิน',
+      oldValue: `ลบรายการเดิม ${res.deletedCount} รายการ`,
+      newValue: `เขียนทับข้อมูลจริง ${res.writtenCount} รายการ`,
+      details: {
+        channelId,
+        deletedCount: res.deletedCount,
+        writtenCount: res.writtenCount,
+      },
+      currentUser,
+    });
+
+    triggerGameToast('รีเซ็ตกระเป๋าฉุกเฉิน 22 รายการตรงตามตารางจริงแล้ว');
+    return {
+      ok: true,
+      deletedCount: res.deletedCount,
+      writtenCount: res.writtenCount,
+    };
+  }, [activeChannelId, canEditStructure, currentUser, reRenderData, triggerGameToast, updateChannelData]);
+
   // Calculate Expiry Alerts (Strict Asia/Bangkok UTC+7 + Buddhist Era normalization + Sub-item subExps)
   const expiryAlerts = useMemo<ExpiryAlertItem[]>(() => {
     return getAllExpiryAlerts(lists, 90);
@@ -2440,10 +2610,21 @@ export default function App() {
     return getUnreadExpiryAlerts(expiryAlerts).length;
   }, [expiryAlerts, alertSyncTick]);
 
+  const handleMarkAllAsRead = useCallback(() => {
+    const prevLen = getReadAlertKeys().length;
+    const merged = markAlertsAsRead(expiryAlerts);
+    if (merged.length !== prevLen) {
+      setAlertSyncTick((t) => t + 1);
+    }
+  }, [expiryAlerts]);
+
   useEffect(() => {
     if (isNotificationOpen) {
-      markAlertsAsRead(expiryAlerts);
-      setAlertSyncTick((t) => t + 1);
+      const prevLen = getReadAlertKeys().length;
+      const merged = markAlertsAsRead(expiryAlerts);
+      if (merged.length !== prevLen) {
+        setAlertSyncTick((t) => t + 1);
+      }
     }
   }, [isNotificationOpen, expiryAlerts]);
 
@@ -3257,110 +3438,141 @@ export default function App() {
     onToggleCheck: handleToggleCheck,
   });
 
-  useEffect(() => {
-    if (typeof window !== 'undefined' && (!window.history.state || !window.history.state.app)) {
-      window.history.replaceState({ app: true, view: 'home' }, '');
-    }
+  // Hierarchical Navigation History Back Stack
+  useNavigationHistoryRoot();
 
-    const handlePopState = () => {
-      historyDepthRef.current = Math.max(0, historyDepthRef.current - 1);
+  // Priority 1: Nested Popups & Confirmation Dialogs
+  useHistoryLayer({
+    id: 'nested:preview-image',
+    isOpen: Boolean(previewImage),
+    priority: 1,
+    onClose: () => setPreviewImage(null),
+  });
+  useHistoryLayer({
+    id: 'nested:zoomed-image',
+    isOpen: Boolean(zoomedImgUrl),
+    priority: 1,
+    onClose: () => setZoomedImgUrl(null),
+  });
+  useHistoryLayer({
+    id: 'nested:scanned-item',
+    isOpen: Boolean(scannedItemResult),
+    priority: 1,
+    onClose: () => setScannedItemResult(null),
+  });
+  useHistoryLayer({
+    id: 'nested:pending-pin',
+    isOpen: Boolean(pendingPinAction),
+    priority: 1,
+    onClose: () => setPendingPinAction(null),
+  });
+  useHistoryLayer({
+    id: 'nested:pending-clear',
+    isOpen: Boolean(pendingClearCategory),
+    priority: 1,
+    onClose: () => setPendingClearCategory(null),
+  });
+
+  // Priority 2: Main Modals & Drawers
+  useHistoryLayer({
+    id: 'modal:official-report',
+    isOpen: isOfficialReportOpen,
+    priority: 2,
+    onClose: () => setIsOfficialReportOpen(false),
+  });
+  useHistoryLayer({
+    id: 'modal:aura-assistant',
+    isOpen: isAuraOpen,
+    priority: 2,
+    onClose: () => {
+      setIsAuraOpen(false);
+      window.dispatchEvent(new Event('close_aura_chat'));
+    },
+  });
+  useHistoryLayer({
+    id: 'modal:profile',
+    isOpen: isProfileOpen,
+    priority: 2,
+    onClose: () => setIsProfileOpen(false),
+  });
+  useHistoryLayer({
+    id: 'modal:settings',
+    isOpen: isSettingsOpen,
+    priority: 2,
+    onClose: () => setIsSettingsOpen(false),
+  });
+  useHistoryLayer({
+    id: 'modal:notification',
+    isOpen: isNotificationOpen,
+    priority: 2,
+    onClose: () => setIsNotificationOpen(false),
+  });
+  useHistoryLayer({
+    id: 'modal:ha-audit',
+    isOpen: isHaAuditModalOpen,
+    priority: 2,
+    onClose: () => setIsHaAuditModalOpen(false),
+  });
+  useHistoryLayer({
+    id: 'modal:admin-center',
+    isOpen: isAdminCenterOpen,
+    priority: 2,
+    onClose: () => setIsAdminCenterOpen(false),
+  });
+  useHistoryLayer({
+    id: 'modal:channel-selector',
+    isOpen: isChannelModalOpen,
+    priority: 2,
+    onClose: () => setIsChannelModalOpen(false),
+  });
+  useHistoryLayer({
+    id: 'modal:barcode-scanner',
+    isOpen: isBarcodeScannerOpen,
+    priority: 2,
+    onClose: () => setIsBarcodeScannerOpen(false),
+  });
+  useHistoryLayer({
+    id: 'modal:main-drawer',
+    isOpen: isDrawerOpen,
+    priority: 2,
+    onClose: () => {
+      setDrawerView('main');
+      setIsDrawerOpen(false);
+    },
+  });
+
+  // Priority 1 (nested panel inside drawer): Cloud sub-view inside drawer
+  useHistoryLayer({
+    id: 'subview:drawer-cloud',
+    isOpen: isDrawerOpen && drawerView === 'cloud',
+    priority: 1,
+    onClose: () => setDrawerView('main'),
+  });
+  useHistoryLayer({
+    id: 'subview:floormap-room',
+    isOpen:
+      (currentView === 'room_check' || currentView === 'eq_overview') &&
+      (isRoomDrawerOpen || Boolean(selectedRoomId)),
+    priority: 3,
+    onClose: () => {
+      setIsRoomDrawerOpen(false);
+      setSelectedRoomId(null);
+    },
+  });
+
+  // Priority 4: Category Views -> back to Dashboard Home
+  useHistoryLayer({
+    id: 'view:category',
+    isOpen: isAuthenticated && currentView !== 'home',
+    priority: 4,
+    onClose: () => {
+      setIsRoomDrawerOpen(false);
+      setSelectedRoomId(null);
+      setCurrentView('home');
       setIsBottomBarVisible(true);
-
-      if (previewImage) {
-        setPreviewImage(null);
-        return;
-      }
-      if (zoomedImgUrl) {
-        setZoomedImgUrl(null);
-        return;
-      }
-      if (scannedItemResult) {
-        setScannedItemResult(null);
-        return;
-      }
-      if (pendingPinAction) {
-        setPendingPinAction(null);
-        return;
-      }
-      if (pendingClearCategory) {
-        setPendingClearCategory(null);
-        return;
-      }
-      if (isBarcodeScannerOpen) {
-        setIsBarcodeScannerOpen(false);
-        return;
-      }
-      if (isOfficialReportOpen) {
-        setIsOfficialReportOpen(false);
-        return;
-      }
-      if (isAuraOpen) {
-        setIsAuraOpen(false);
-        window.dispatchEvent(new Event('close_aura_chat'));
-        return;
-      }
-      if (isProfileOpen) {
-        setIsProfileOpen(false);
-        return;
-      }
-      if (isNotificationOpen) {
-        setIsNotificationOpen(false);
-        return;
-      }
-      if (isHaAuditModalOpen) {
-        setIsHaAuditModalOpen(false);
-        return;
-      }
-      if (isAdminCenterOpen) {
-        setIsAdminCenterOpen(false);
-        return;
-      }
-      if (isChannelModalOpen) {
-        setIsChannelModalOpen(false);
-        return;
-      }
-      if (isDrawerOpen) {
-        if (drawerView === 'cloud') {
-          setDrawerView('main');
-          return;
-        }
-        setIsDrawerOpen(false);
-        return;
-      }
-
-      if ((currentView === 'room_check' || currentView === 'eq_overview') && isRoomDrawerOpen) {
-        setIsRoomDrawerOpen(false);
-        setSelectedRoomId(null);
-        return;
-      }
-
-      if (currentView !== 'home') {
-        setSelectedRoomId(null);
-        setCurrentView('home');
-      } else if (typeof window !== 'undefined') {
-        window.history.replaceState({ app: true, view: 'home' }, '');
-      }
-    };
-
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, [
-    currentView,
-    isRoomDrawerOpen,
-    isAuraOpen,
-    isOfficialReportOpen,
-    isBarcodeScannerOpen,
-    isProfileOpen,
-    isNotificationOpen,
-    isHaAuditModalOpen,
-    isChannelModalOpen,
-    isAdminCenterOpen,
-    isDrawerOpen,
-    previewImage,
-    zoomedImgUrl,
-    scannedItemResult,
-    pendingClearCategory,
-  ]);
+      setIsTopHeaderVisible(true);
+    },
+  });
 
   useEffect(() => {
     if (!previewImage) return;
@@ -3392,6 +3604,7 @@ export default function App() {
     isOfficialReportOpen ||
     isNotificationOpen ||
     isProfileOpen ||
+    isSettingsOpen ||
     isBarcodeScannerOpen ||
     isDrawerOpen ||
     previewImage ||
@@ -3409,21 +3622,33 @@ export default function App() {
 
   const shouldShowBottomBar = isBottomBarVisible && !isAnyModalActive;
 
-  const prevModalActiveRef = useRef<boolean>(false);
-  useEffect(() => {
-    if (!prevModalActiveRef.current && isTopLevelModalActive) {
-      pushHistoryLayer({ view: currentView, modal: true });
-    }
-    prevModalActiveRef.current = isTopLevelModalActive;
-  }, [isTopLevelModalActive, currentView]);
-
   const isDark = theme === 'dark';
+
+  // Primary authentication gate: render full-screen LoginScreen whenever unauthenticated
+  if (!isAuthenticated) {
+    return (
+      <LoginScreen
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        firebaseUser={firebaseUser}
+        authReady={authReady}
+        isAdmin={isAdmin}
+        initialWardCode={resolveWardId(activeChannelId) || DEFAULT_WARD_ID}
+        knownOperators={allUsers}
+        onGoogleSignIn={signInWithGoogle}
+        onConfirmWorkspace={handleConfirmWorkspace}
+        onSwitchGoogleAccount={signOut}
+        authLoading={authLoading}
+        authError={authError}
+      />
+    );
+  }
 
   return (
     <div
       ref={contentRef}
       className={`h-dvh w-full max-w-full overflow-x-hidden font-['TH_Sarabun_New','Sarabun',sans-serif] relative transition-colors duration-500 overflow-hidden flex flex-col ${
-        isDark ? 'bg-[#0E0F12] text-slate-100' : 'bg-[#f8fafc] text-slate-900'
+        isDark ? 'bg-[#131314] text-[#E3E3E3]' : 'bg-slate-50 text-slate-900'
       }`}
     >
 
@@ -3453,7 +3678,7 @@ export default function App() {
           muted
           playsInline
           className={`w-full h-full object-cover ${
-            isDark ? 'opacity-20 brightness-75' : 'opacity-12 brightness-100'
+            isDark ? 'opacity-15 brightness-75' : 'opacity-10 brightness-100'
           }`}
         >
           <source
@@ -3464,8 +3689,8 @@ export default function App() {
         <div
           className={`absolute inset-0 ${
             isDark
-              ? 'bg-gradient-to-b from-[#0E0F12]/85 via-[#0E0F12]/60 to-[#0E0F12]/95'
-              : 'bg-gradient-to-b from-[#F2F4F8]/85 via-[#F2F4F8]/55 to-[#F2F4F8]/95'
+              ? 'bg-gradient-to-b from-[#131314]/85 via-[#131314]/65 to-[#131314]/95'
+              : 'bg-gradient-to-b from-slate-50/88 via-slate-50/65 to-slate-50/95'
           }`}
         />
       </div>
@@ -3476,7 +3701,7 @@ export default function App() {
         onScroll={handleMainScroll}
         className="relative w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-10 py-4 lg:py-8 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] md:pb-10"
       >
-        {/* Unified Single Back Button + Desktop Quick Actions on All Sub-views */}
+        {/* Unified Sub-view Header: Clean Mobile (Back + Title + Bell + Profile) & Full Desktop Actions */}
         {currentView !== 'home' && (
           <div
             aria-hidden={!isTopHeaderVisible}
@@ -3486,99 +3711,101 @@ export default function App() {
               transform: isTopHeaderVisible ? 'translate3d(0, 0, 0)' : 'translate3d(0, calc(-100% - 20px), 0)',
               transition: 'transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease',
             }}
-            className={`sticky top-0 z-30 flex items-center justify-between gap-3 bg-white/95 dark:bg-[#181A20]/95 px-4 py-2.5 mb-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs transform-gpu ${
+            className={`sticky top-0 z-30 flex items-center justify-between gap-2.5 bg-white/95 dark:bg-[#1E1F20]/95 px-3 sm:px-4 py-2.5 mb-4 rounded-2xl border border-slate-200 dark:border-white/10 shadow-xs transform-gpu ${
               isTopHeaderVisible
                 ? 'opacity-100 pointer-events-auto'
                 : 'opacity-0 pointer-events-none'
             }`}
           >
-            <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
               <button
                 onClick={handleUiBackToHome}
                 type="button"
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs sm:text-sm transition-colors cursor-pointer active:opacity-80 border border-slate-200 dark:border-slate-700 shrink-0 whitespace-nowrap"
+                className="flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-800 dark:text-[#E3E3E3] font-bold text-xs sm:text-sm transition-colors cursor-pointer active:opacity-80 border border-slate-200 dark:border-white/10 shrink-0 whitespace-nowrap"
               >
-                <ChevronLeft className="w-4 h-4 text-blue-600 dark:text-blue-400 stroke-[2.5]" />
-                <span>กลับหน้าหลัก</span>
+                <ChevronLeft className="w-4 h-4 text-blue-600 dark:text-[#A8C7FA] stroke-[2.5]" />
+                <span className="hidden sm:inline">หน้าหลัก</span>
               </button>
-              <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-300 min-w-0 truncate">
-                <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
+              <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800 dark:text-[#E3E3E3] min-w-0 flex-1">
                 <span className="truncate">
                   {currentView === 'drug_check' && '💊 คลังยาและสารน้ำ'}
                   {currentView === 'room_check' && '🩺 ครุภัณฑ์ประจำห้องผ่าตัด'}
                   {currentView === 'bag_check' && '🎒 ตรวจเช็กกระเป๋าฉุกเฉิน'}
-                  {currentView === 'ambulance_check' && '🚑 ตรวจเช็กรถพยาบาลฉุกเฉิน'}
+                  {currentView === 'ambulance_check' && '🚑 รถพยาบาลฉุกเฉิน'}
                   {currentView === 'cart_check' && '🛒 ตรวจเช็กรถฉุกเฉิน'}
                   {currentView === 'eq_overview' && '📋 ภาพรวมครุภัณฑ์วิสัญญี'}
                 </span>
               </div>
             </div>
 
-            {/* Desktop Quick Actions Bar (md: and up) */}
-            <div className="hidden md:flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setReportCategory(currentView === 'drug_check' ? 'drug' : currentView === 'bag_check' ? 'bag' : currentView === 'cart_check' ? 'cart' : 'eq');
-                  setIsOfficialReportOpen(true);
-                }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 dark:hover:bg-blue-500/25 text-blue-700 dark:text-blue-300 border border-blue-200/80 dark:border-blue-500/30 text-xs lg:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                title="พรีวิวรายงาน (PDF)"
-              >
-                <FileText className="w-4 h-4 shrink-0" />
-                <span>พรีวิวรายงาน (PDF)</span>
-              </button>
-
-              {canExportSheets && (
-                sheetUrl?.trim() ? (
-                  <a
-                    href={sheetUrl.trim()}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/30 text-xs lg:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                    title="เปิด Google Sheets"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                    <span>เปิด Google Sheets</span>
-                  </a>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsSheetsAccordionOpen(true);
-                      setIsDrawerOpen(true);
-                    }}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/30 text-xs lg:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                    title="ตั้งค่าและเปิด Google Sheets"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                    <span>เปิด Google Sheets</span>
-                  </button>
-                )
-              )}
-
-              {hasAdminAccess && (
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {/* Desktop Quick Actions Bar (md: and up) */}
+              <div className="hidden md:flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setIsAdminCenterOpen(true)}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-400/30 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  title="ศูนย์ควบคุมหลังบ้าน (Admin Center)"
+                  onClick={() => setIsBarcodeScannerOpen(true)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 text-xs lg:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  title="สแกนบาร์โค้ด / คิวอาร์โค้ด"
                 >
-                  <Shield className="w-4 h-4 shrink-0" />
-                  <span>Admin Center</span>
+                  <Barcode className="w-4 h-4 text-blue-600 dark:text-[#A8C7FA] shrink-0" />
+                  <span>สแกน</span>
                 </button>
-              )}
 
-              <button
-                type="button"
-                onClick={() => setIsProfileOpen(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold border border-slate-200 dark:border-slate-700 cursor-pointer whitespace-nowrap shrink-0"
-                title="โปรไฟล์ผู้ใช้"
-              >
-                <UserIcon className="w-4 h-4 text-blue-500 shrink-0" />
-                <span className="max-w-[100px] truncate">{currentUser?.name || 'โปรไฟล์'}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReportCategory(currentView === 'drug_check' ? 'drug' : currentView === 'bag_check' ? 'bag' : currentView === 'cart_check' ? 'cart' : 'eq');
+                    setIsOfficialReportOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-[#A8C7FA]/15 dark:hover:bg-[#A8C7FA]/25 text-blue-700 dark:text-[#A8C7FA] border border-blue-200/80 dark:border-[#A8C7FA]/30 text-xs lg:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  title="พรีวิวรายงาน (PDF)"
+                >
+                  <FileText className="w-4 h-4 shrink-0" />
+                  <span>รายงาน PDF</span>
+                </button>
 
+                {canExportSheets && (
+                  sheetUrl?.trim() ? (
+                    <a
+                      href={sheetUrl.trim()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-[#81C995] border border-emerald-500/25 dark:border-emerald-500/30 text-xs lg:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      title="เปิด Google Sheets"
+                    >
+                      <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                      <span>Google Sheets</span>
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsSheetsAccordionOpen(true);
+                        setIsDrawerOpen(true);
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-[#81C995] border border-emerald-500/25 dark:border-emerald-500/30 text-xs lg:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      title="ตั้งค่าและเปิด Google Sheets"
+                    >
+                      <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                      <span>Google Sheets</span>
+                    </button>
+                  )
+                )}
+
+                {hasAdminAccess && (
+                  <button
+                    type="button"
+                    onClick={() => setIsAdminCenterOpen(true)}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-indigo-500/12 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-400/30 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    title="ศูนย์ควบคุมหลังบ้าน (Admin Center)"
+                  >
+                    <Shield className="w-4 h-4 shrink-0" />
+                    <span>Admin</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Bell + Profile (Visible on Mobile & Desktop cleanly without overflow) */}
               <button
                 type="button"
                 onClick={() => {
@@ -3586,7 +3813,7 @@ export default function App() {
                   setAlertSyncTick((t) => t + 1);
                   setIsNotificationOpen(true);
                 }}
-                className="relative w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                className="relative w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 flex items-center justify-center transition-colors cursor-pointer shrink-0"
                 title="การแจ้งเตือน"
               >
                 <Bell className="w-4 h-4" />
@@ -3599,8 +3826,18 @@ export default function App() {
 
               <button
                 type="button"
+                onClick={() => setIsSettingsOpen(true)}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-800 dark:text-[#E3E3E3] text-xs font-bold border border-slate-200 dark:border-white/10 cursor-pointer whitespace-nowrap shrink-0"
+                title="โปรไฟล์ผู้ใช้"
+              >
+                <UserIcon className="w-4 h-4 text-blue-600 dark:text-[#A8C7FA] shrink-0" />
+                <span className="hidden sm:inline max-w-[100px] truncate">{currentUser?.name || 'โปรไฟล์'}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setIsDrawerOpen(true)}
-                className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                className="hidden md:flex w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 items-center justify-center transition-colors cursor-pointer shrink-0"
                 title="เปิดเมนูระบบและตั้งค่า"
               >
                 <Menu className="w-4 h-4" />
@@ -3644,7 +3881,6 @@ export default function App() {
               setSelectedRoomId(roomId);
               setCategoryAndIndex('equipment', 1);
               setIsRoomDrawerOpen(true);
-              pushHistoryLayer({ view: 'room_check', roomDrawer: true });
               setCurrentView('room_check');
             }}
             onOpenNotifications={() => {
@@ -3717,9 +3953,12 @@ export default function App() {
             onClearWeekChecks={(week) => handleClearEmergencyWeek('bag', week)}
             isSavingReport={isSavingReport}
             onClearAll={handleAuraClearInventory}
+            onResetBagToStandard22={canEditStructure ? handleResetBagToStandard22 : undefined}
             isVisible={isBottomBarVisible}
             canDelete={canDelete}
             canEditStructure={canEditStructure}
+            focusItemRequest={pendingFocusAlertItem}
+            onFocusItemHandled={() => setPendingFocusAlertItem(null)}
           />
         )}
 
@@ -3754,6 +3993,8 @@ export default function App() {
             isVisible={isBottomBarVisible}
             canDelete={canDelete}
             canEditStructure={canEditStructure}
+            focusItemRequest={pendingFocusAlertItem}
+            onFocusItemHandled={() => setPendingFocusAlertItem(null)}
           />
         )}
 
@@ -3788,6 +4029,8 @@ export default function App() {
             isVisible={isBottomBarVisible}
             canDelete={canDelete}
             canEditStructure={canEditStructure}
+            focusItemRequest={pendingFocusAlertItem}
+            onFocusItemHandled={() => setPendingFocusAlertItem(null)}
           />
         )}
 
@@ -3872,7 +4115,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    setIsProfileOpen(true);
+                    setIsSettingsOpen(true);
                     setIsDrawerOpen(false);
                   }}
                   className="flex items-center gap-3 p-1.5 -m-1.5 rounded-2xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left group active:opacity-80"
@@ -4021,6 +4264,32 @@ export default function App() {
                   </div>
                   <span className="text-xs text-[#3B82F6] font-bold">สลับ</span>
                 </button>
+
+                {/* 5. ตั้งค่าระบบและสำรองข้อมูล */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsDrawerOpen(false);
+                    setIsSettingsOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-bold bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700/80 shadow-xs transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <Settings size={18} className="text-slate-500 dark:text-zinc-400" />
+                    <span>ตั้งค่าระบบและบัญชี</span>
+                  </div>
+                  <ChevronRight size={18} className="text-slate-400" />
+                </button>
+
+                {/* 6. ออกจากระบบ / เปลี่ยนผู้ใช้งาน */}
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  className="w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl text-sm font-bold bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/25 hover:bg-rose-100 dark:hover:bg-rose-500/20 shadow-xs transition cursor-pointer"
+                >
+                  <LogOut size={18} />
+                  <span>ออกจากระบบ / เปลี่ยนผู้ใช้งาน</span>
+                </button>
               </div>
             ) : (
               <div className="p-6 overflow-y-auto flex-1 overscroll-contain space-y-3.5 animate-in fade-in duration-200">
@@ -4064,7 +4333,7 @@ export default function App() {
                       <button
                         type="button"
                         disabled={authLoading}
-                        onClick={signOut}
+                        onClick={() => void handleLogout()}
                         className="w-full py-2 px-3 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/20 text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
                       >
                         {authLoading ? 'กำลังออกจากระบบ...' : 'ออกจากระบบบัญชี Google'}
@@ -4868,10 +5137,34 @@ export default function App() {
           currentUser={currentUser}
           onClose={() => setIsNotificationOpen(false)}
           alerts={expiryAlerts}
-          onMarkAllAsRead={() => {
-            markAlertsAsRead(expiryAlerts);
-            setAlertSyncTick((t) => t + 1);
+          onSelectAlert={(alert) => {
+            setIsNotificationOpen(false);
+            const targetView =
+              alert.category === 'bag'
+                ? 'bag_check'
+                : alert.category === 'cart'
+                ? 'cart_check'
+                : 'ambulance_check';
+            setPendingFocusAlertItem({
+              category: alert.category,
+              itemKey: alert.item.id || alert.item.name,
+              itemName: alert.item.name,
+              groupName: alert.groupName,
+              nonce: Date.now(),
+            });
+            changeView(targetView);
           }}
+          onNavigateToCategory={(cat) => {
+            setIsNotificationOpen(false);
+            changeView(
+              cat === 'bag'
+                ? 'bag_check'
+                : cat === 'cart'
+                ? 'cart_check'
+                : 'ambulance_check'
+            );
+          }}
+          onMarkAllAsRead={handleMarkAllAsRead}
           onOpenReport={() => {
             setIsNotificationOpen(false);
             setReportCategory('eq');
@@ -4891,28 +5184,7 @@ export default function App() {
             setIsProfileOpen(false);
             setIsAdminCenterOpen(true);
           }}
-          onLogout={async () => {
-            await signOut();
-            localStorage.removeItem(STORAGE_KEYS.SESSION);
-            localStorage.removeItem('user_display_name');
-            localStorage.removeItem('user_display_position');
-            const guestUser: User = {
-              id: 'usr_staff_default',
-              username: 'staff',
-              name: 'สาธิต',
-              role: 'user',
-              position: 'พยาบาลวิสัญญี',
-              active: true,
-              must: false,
-              created: new Date().toISOString(),
-              last: new Date().toISOString(),
-            };
-            setCurrentUser(guestUser);
-            setIsAdminCenterOpen(false);
-            setIsDrawerOpen(false);
-            window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: guestUser }));
-            triggerGameToast('ออกจากระบบ / เปลี่ยนผู้ใช้งานแล้ว');
-          }}
+          onLogout={handleLogout}
           onUpdateAvatar={(newAvatar) => {
             const updated = { ...currentUser, avatar: newAvatar };
             setCurrentUser(updated);
@@ -4941,9 +5213,11 @@ export default function App() {
             setCurrentUser(updated);
             setStored(STORAGE_KEYS.SESSION, updated);
             if (updated.name) {
+              localStorage.setItem(OPERATOR_NAME_KEY, updated.name);
               localStorage.setItem('user_display_name', updated.name);
             }
             if (updated.position) {
+              localStorage.setItem(OPERATOR_ROLE_KEY, updated.position);
               localStorage.setItem('user_display_position', updated.position);
             }
             const nextUsers = allUsers.map((u) => (u.id === updated.id ? updated : u));
@@ -4951,6 +5225,70 @@ export default function App() {
             setStored(STORAGE_KEYS.USERS, nextUsers);
             saveUserToFirebase(updated).catch((err) => console.warn('Firebase user sync:', err));
           }}
+        />
+      )}
+
+      {isSettingsOpen && (
+        <SettingsModal
+          isOpen={isSettingsOpen}
+          currentUser={currentUser}
+          onClose={() => setIsSettingsOpen(false)}
+          apiUrl={apiUrl}
+          sheetUrl={sheetUrl}
+          theme={theme}
+          hasAdminAccess={hasAdminAccess}
+          onOpenAdminCenter={() => {
+            setIsSettingsOpen(false);
+            setIsAdminCenterOpen(true);
+          }}
+          onUpdateAvatar={(newAvatar) => {
+            if (!currentUser) return;
+            const updated = { ...currentUser, avatar: newAvatar };
+            setCurrentUser(updated);
+            setStored(STORAGE_KEYS.SESSION, updated);
+            const nextUsers = allUsers.map((u) => (u.id === updated.id ? updated : u));
+            setAllUsers(nextUsers);
+            setStored(STORAGE_KEYS.USERS, nextUsers);
+          }}
+          onUpdatePosition={(newPos) => {
+            if (!currentUser) return;
+            const updated = { ...currentUser, position: newPos };
+            setCurrentUser(updated);
+            setStored(STORAGE_KEYS.SESSION, updated);
+            const nextUsers = allUsers.map((u) => (u.id === updated.id ? updated : u));
+            setAllUsers(nextUsers);
+            setStored(STORAGE_KEYS.USERS, nextUsers);
+          }}
+          onUpdateSignature={(newSig) => {
+            if (!currentUser) return;
+            const updated = { ...currentUser, signature: newSig };
+            setCurrentUser(updated);
+            setStored(STORAGE_KEYS.SESSION, updated);
+            const nextUsers = allUsers.map((u) => (u.id === updated.id ? updated : u));
+            setAllUsers(nextUsers);
+            setStored(STORAGE_KEYS.USERS, nextUsers);
+          }}
+          onUpdateUser={(updated) => {
+            setCurrentUser(updated);
+            setStored(STORAGE_KEYS.SESSION, updated);
+            if (updated.name) {
+              localStorage.setItem(OPERATOR_NAME_KEY, updated.name);
+              localStorage.setItem('user_display_name', updated.name);
+            }
+            if (updated.position) {
+              localStorage.setItem(OPERATOR_ROLE_KEY, updated.position);
+              localStorage.setItem('user_display_position', updated.position);
+            }
+            const nextUsers = allUsers.map((u) => (u.id === updated.id ? updated : u));
+            setAllUsers(nextUsers);
+            setStored(STORAGE_KEYS.USERS, nextUsers);
+            saveUserToFirebase(updated).catch((err) => console.warn('Firebase user sync:', err));
+          }}
+          onSave={(newApi, newSheet, newTheme) => {
+            saveSheetsConfigWithAudit(newApi, newSheet);
+            setTheme(newTheme);
+          }}
+          onLogout={handleLogout}
         />
       )}
 
@@ -5001,122 +5339,100 @@ export default function App() {
         globalChecks={globalChecks}
         emergencyWeekDates={emergencyWeekDates}
         onImportBackupJson={handleImportBackupJson}
+        onResetBagToStandard22={canEditStructure ? handleResetBagToStandard22 : undefined}
         onUsersChange={(updatedUsers) => {
           setAllUsers(updatedUsers);
           setStored(STORAGE_KEYS.USERS, updatedUsers);
         }}
-        onAddUser={async (username, name, _password, role: Role) => {
-          const dup = allUsers.some((u) => u.username.toLowerCase() === username.toLowerCase());
-          if (dup) {
-            return { success: false, message: 'ชื่อผู้ใช้นี้มีอยู่ในระบบแล้ว' };
-          }
-          const created: User = {
-            id: `usr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-            username,
-            name,
-            role,
-            position: role === 'admin' ? 'ผู้ดูแลระบบ' : 'พยาบาลวิสัญญี',
-            active: true,
-            must: false,
-            created: new Date().toISOString(),
-            last: '',
-          };
+        onUpdateRole={(userId, role, targetUser) => {
           const baseList = allUsers.length > 0 ? allUsers : [currentUser];
-          const next = [...baseList.filter((u) => u.id !== created.id), created];
-          setAllUsers(next);
-          setStored(STORAGE_KEYS.USERS, next);
-          void logAuditEvent({
-            action: 'PERMISSION_CHANGE',
-            targetCollection: 'users',
-            targetId: created.id,
-            itemName: `${created.name} (${created.username})`,
-            category: 'จัดการผู้ใช้งาน',
-            oldValue: '-',
-            newValue: `เพิ่มผู้ใช้สิทธิ์ ${role}`,
-            details: { channelId: activeChannelId, role },
-            currentUser,
-          });
-          return { success: true, message: 'เพิ่มผู้ใช้งานสำเร็จ' };
-        }}
-        onUpdateRole={(userId, role) => {
-          const baseList = allUsers.length > 0 ? allUsers : [currentUser];
-          const target = baseList.find((u) => u.id === userId);
-          const next = baseList.map((u) => (u.id === userId ? { ...u, role } : u));
-          setAllUsers(next);
-          setStored(STORAGE_KEYS.USERS, next);
+          const target =
+            baseList.find((u) => u.id === userId) ||
+            (targetUser
+              ? baseList.find((u) => u.name.trim().toLowerCase() === targetUser.name.trim().toLowerCase())
+              : undefined);
+          let next: User[];
           if (target) {
+            next = baseList.map((u) => (u.id === target.id ? { ...u, role } : u));
+          } else if (targetUser) {
+            next = [{ ...targetUser, id: `op_${Date.now()}`, role }, ...baseList];
+          } else {
+            next = baseList;
+          }
+          setAllUsers(next);
+          setStored(STORAGE_KEYS.USERS, next);
+
+          const targetName = target?.name || targetUser?.name || '';
+          if (
+            targetName &&
+            currentUser?.name &&
+            targetName.trim().toLowerCase() === currentUser.name.trim().toLowerCase()
+          ) {
+            const updatedCurrent = { ...currentUser, role };
+            setCurrentUser(updatedCurrent);
+            setStored(STORAGE_KEYS.SESSION, updatedCurrent);
+          }
+
+          if (target || targetUser) {
             void logAuditEvent({
               action: 'PERMISSION_CHANGE',
               targetCollection: 'users',
-              targetId: userId,
-              itemName: target.name,
-              category: 'จัดการผู้ใช้งาน',
-              oldValue: `สิทธิ์ ${target.role}`,
+              targetId: target?.id || userId,
+              itemName: targetName,
+              category: 'จัดการผู้ปฏิบัติงาน',
+              oldValue: `สิทธิ์ ${target?.role || targetUser?.role || 'user'}`,
               newValue: `สิทธิ์ ${role}`,
               details: { channelId: activeChannelId, role },
               currentUser,
             });
           }
         }}
-        onToggleActive={(userId) => {
-          const baseList = allUsers.length > 0 ? allUsers : [currentUser];
-          const target = baseList.find((u) => u.id === userId);
-          const next = baseList.map((u) => (u.id === userId ? { ...u, active: !u.active } : u));
+        onClearOperatorSession={(operator) => {
+          const opNameNorm = (operator.name || '').trim().toLowerCase();
+          const next = allUsers.filter(
+            (u) => u.id !== operator.id && u.name.trim().toLowerCase() !== opNameNorm
+          );
           setAllUsers(next);
           setStored(STORAGE_KEYS.USERS, next);
-          if (target) {
-            void logAuditEvent({
-              action: 'PERMISSION_CHANGE',
-              targetCollection: 'users',
-              targetId: userId,
-              itemName: target.name,
-              category: 'จัดการผู้ใช้งาน',
-              oldValue: target.active ? 'ใช้งานอยู่' : 'ระงับ',
-              newValue: !target.active ? 'ใช้งานอยู่' : 'ระงับ',
-              details: { channelId: activeChannelId, active: !target.active },
-              currentUser,
-            });
+          void logAuditEvent({
+            action: 'PERMISSION_CHANGE',
+            targetCollection: 'users',
+            targetId: operator.id,
+            itemName: operator.name,
+            category: 'จัดการผู้ปฏิบัติงาน',
+            oldValue: operator.role,
+            newValue: 'ล้าง Session ผู้ปฏิบัติงาน',
+            details: { channelId: activeChannelId },
+            currentUser,
+          });
+          if (
+            opNameNorm &&
+            currentUser?.name &&
+            opNameNorm === currentUser.name.trim().toLowerCase()
+          ) {
+            void handleLogout();
           }
         }}
-        onResetPassword={async (userId) => {
-          const baseList = allUsers.length > 0 ? allUsers : [currentUser];
-          const target = baseList.find((u) => u.id === userId);
-          const next = baseList.map((u) => (u.id === userId ? { ...u, must: true } : u));
-          setAllUsers(next);
-          setStored(STORAGE_KEYS.USERS, next);
-          if (target) {
-            void logAuditEvent({
-              action: 'PERMISSION_CHANGE',
-              targetCollection: 'users',
-              targetId: userId,
-              itemName: target.name,
-              category: 'จัดการผู้ใช้งาน',
-              oldValue: '-',
-              newValue: 'รีเซ็ตรหัสผ่านชั่วคราว',
-              details: { channelId: activeChannelId },
-              currentUser,
-            });
-          }
-        }}
-        onDeleteUser={(userId) => {
-          const baseList = allUsers.length > 0 ? allUsers : [currentUser];
-          const target = baseList.find((u) => u.id === userId);
-          const next = baseList.filter((u) => u.id !== userId);
-          setAllUsers(next);
-          setStored(STORAGE_KEYS.USERS, next);
-          if (target) {
-            void logAuditEvent({
-              action: 'PERMISSION_CHANGE',
-              targetCollection: 'users',
-              targetId: userId,
-              itemName: target.name,
-              category: 'จัดการผู้ใช้งาน',
-              oldValue: target.role,
-              newValue: 'ลบบัญชีผู้ใช้',
-              details: { channelId: activeChannelId },
-              currentUser,
-            });
-          }
+        onClearAllOperatorSessions={() => {
+          const selfNameNorm = (currentUser?.name || '').trim().toLowerCase();
+          const kept = allUsers.filter(
+            (u) =>
+              u.id === currentUser.id ||
+              (selfNameNorm && u.name.trim().toLowerCase() === selfNameNorm)
+          );
+          setAllUsers(kept);
+          setStored(STORAGE_KEYS.USERS, kept);
+          void logAuditEvent({
+            action: 'PERMISSION_CHANGE',
+            targetCollection: 'users',
+            targetId: resolveWardId(activeChannelId),
+            itemName: 'ผู้ปฏิบัติงานทั้งหมดในห้องวอร์ด',
+            category: 'จัดการผู้ปฏิบัติงาน',
+            oldValue: `${allUsers.length} รายชื่อ`,
+            newValue: 'ล้าง Session ทั้งหมด',
+            details: { channelId: activeChannelId },
+            currentUser,
+          });
         }}
       />
 
@@ -5234,13 +5550,6 @@ export default function App() {
           }
         }}
         onCancel={() => setPendingPinAction(null)}
-      />
-
-      {/* 📍 Floating Quick Controls (Scroll to Top, Scroll to Bottom) */}
-      <GlobalScrollButtons
-        isBottomBarVisible={shouldShowBottomBar}
-        isAnyModalOpen={isAnyModalActive}
-        scrollContainerRef={mainScrollRef}
       />
 
       {/* 🎮 Game-style Centered Floating Toast */}

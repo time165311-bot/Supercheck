@@ -33,6 +33,16 @@ export function dismissExpiryAlertKey(key: string): string[] {
   return updated;
 }
 
+export function clearDismissedAlertKeys(): string[] {
+  try {
+    localStorage.removeItem(DISMISSED_ALERTS_STORAGE_KEY);
+    window.dispatchEvent(new CustomEvent(ALERTS_UPDATED_EVENT, { detail: [] }));
+  } catch {
+    // ignore storage errors
+  }
+  return [];
+}
+
 export function getReadAlertKeys(): string[] {
   try {
     const saved = localStorage.getItem(READ_ALERTS_STORAGE_KEY);

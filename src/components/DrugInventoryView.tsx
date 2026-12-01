@@ -40,6 +40,7 @@ import { useDataContext } from '../context/DataContext';
 import { DrugItemCard } from './ItemCard';
 import { resolveWardId } from '../utils/wardUtils';
 import { MinimalExpiryDatePicker } from './MinimalExpiryDatePicker';
+import { useHistoryLayer } from '../hooks/useNavigationHistory';
 
 interface DrugInventoryViewProps {
   currentUser: User | null;
@@ -122,6 +123,41 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
   const [showRequisitionsModal, setShowRequisitionsModal] = useState(false);
   const [requisitions, setRequisitions] = useState<RestockRequisition[]>([]);
   const [isReqBusy, setIsReqBusy] = useState(false);
+
+  useHistoryLayer({
+    id: 'drug-detail-modal',
+    isOpen: Boolean(detailItem),
+    priority: 2,
+    onClose: () => setDetailItem(null),
+  });
+
+  useHistoryLayer({
+    id: 'drug-add-edit-modal',
+    isOpen: showAddModal,
+    priority: 2,
+    onClose: () => setShowAddModal(false),
+  });
+
+  useHistoryLayer({
+    id: 'drug-requisitions-modal',
+    isOpen: showRequisitionsModal,
+    priority: 2,
+    onClose: () => setShowRequisitionsModal(false),
+  });
+
+  useHistoryLayer({
+    id: 'drug-confirm-delete',
+    isOpen: Boolean(itemToDelete),
+    priority: 1,
+    onClose: () => setItemToDelete(null),
+  });
+
+  useHistoryLayer({
+    id: 'drug-confirm-clear',
+    isOpen: showClearCategoryConfirm,
+    priority: 1,
+    onClose: () => setShowClearCategoryConfirm(false),
+  });
 
   // Toast Feedback state
   const [toastMsg, setToastMsg] = useState('');
@@ -452,14 +488,14 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
         </div>
       )}
 
-      {/* Header Bar - Clean One UI Palette (Gemini Dark Surface in Dark Mode) */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-gradient-to-r from-blue-600 via-blue-500 to-cyan-500 dark:from-[#1E1F20] dark:via-[#1A1B1C] dark:to-[#131314] text-white p-4 rounded-3xl border border-blue-400/30 dark:border-white/10 shadow-md">
+      {/* Unified Header Bar */}
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] p-4 rounded-3xl border border-slate-200 dark:border-white/10 shadow-xs">
         <div className="flex items-center gap-3">
           <div>
-            <h2 className="text-lg md:text-xl font-bold text-white tracking-tight leading-tight">
+            <h2 className="text-lg md:text-xl font-bold text-slate-900 dark:text-[#E3E3E3] tracking-tight leading-tight">
               ระบบคลังยาและสารน้ำ (Medicine Inventory)
             </h2>
-            <p className="text-xs md:text-sm text-blue-100/90 dark:text-[#C4C7C5] font-medium">
+            <p className="text-xs md:text-sm text-slate-500 dark:text-[#8E918F] font-medium">
               ตรวจสอบสต็อก ยอดคงเหลือ และวันหมดอายุคลังยาวิสัญญี
             </p>
           </div>
@@ -469,7 +505,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
           <button
             type="button"
             onClick={() => setShowRequisitionsModal(true)}
-            className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs md:text-sm flex items-center gap-1.5 transition shadow-xs cursor-pointer active:scale-95"
+            className="px-3.5 py-2 rounded-xl bg-amber-500/12 hover:bg-amber-500/20 text-amber-700 dark:text-[#FDD663] border border-amber-500/25 dark:border-amber-500/35 font-bold text-xs md:text-sm flex items-center gap-1.5 transition shadow-xs cursor-pointer active:scale-95"
           >
             <ClipboardList className="w-4 h-4" />
             <span>ใบเบิกยา ({requisitions.filter((r) => r.status === 'pending' || r.status === 'approved').length})</span>
@@ -478,9 +514,9 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
           {onOpenPreview && (
             <button
               onClick={() => onOpenPreview(activeTab)}
-              className="px-3.5 py-2 rounded-xl bg-white text-blue-700 hover:bg-blue-50 font-bold text-xs md:text-sm flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+              className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-800 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 font-bold text-xs md:text-sm flex items-center gap-1.5 transition cursor-pointer shadow-xs"
             >
-              <Printer className="w-4 h-4 text-blue-600" />
+              <Printer className="w-4 h-4 text-blue-600 dark:text-[#A8C7FA]" />
               <span>พิมพ์แบบฟอร์มรายงาน A4</span>
             </button>
           )}
@@ -491,7 +527,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                 setFormError('');
                 handleOpenAdd();
               }}
-              className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white font-bold text-xs md:text-sm flex items-center gap-1.5 transition shadow-xs cursor-pointer active:scale-95"
+              className="px-3.5 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-[#A8C7FA]/15 dark:hover:bg-[#A8C7FA]/25 text-blue-700 dark:text-[#A8C7FA] border border-blue-200 dark:border-[#A8C7FA]/30 font-bold text-xs md:text-sm flex items-center gap-1.5 transition shadow-xs cursor-pointer active:scale-95"
             >
               <Plus className="w-4 h-4" />
               <span>เพิ่มรายการยาใหม่</span>
@@ -505,10 +541,10 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
         <button
           type="button"
           onClick={() => setActiveTab('monthly')}
-          className={`px-4 py-2.5 rounded-2xl transition-colors duration-150 active:opacity-80 cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`px-4 py-2.5 rounded-2xl transition-colors duration-150 active:opacity-80 cursor-pointer whitespace-nowrap shrink-0 border ${
             activeTab === 'monthly'
-              ? 'bg-blue-600 dark:bg-[#A8C7FA] text-white dark:text-[#131314] shadow-sm font-extrabold'
-              : 'bg-white dark:bg-[#1E1F20] text-slate-700 dark:text-[#C4C7C5] hover:bg-slate-50 dark:hover:bg-[#282A2C] border border-slate-200 dark:border-white/10'
+              ? 'bg-blue-50 dark:bg-[#A8C7FA]/15 text-blue-700 dark:text-[#A8C7FA] border-blue-200 dark:border-[#A8C7FA]/35 shadow-xs font-extrabold'
+              : 'bg-white dark:bg-[#1E1F20] text-slate-700 dark:text-[#C4C7C5] hover:bg-slate-50 dark:hover:bg-[#282A2C] border-slate-200 dark:border-white/10'
           }`}
         >
           <span>💊 ยาและสารน้ำประจำเดือน</span>
@@ -516,10 +552,10 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
         <button
           type="button"
           onClick={() => setActiveTab('quarterly')}
-          className={`px-4 py-2.5 rounded-2xl transition-colors duration-150 active:opacity-80 cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`px-4 py-2.5 rounded-2xl transition-colors duration-150 active:opacity-80 cursor-pointer whitespace-nowrap shrink-0 border ${
             activeTab === 'quarterly'
-              ? 'bg-blue-600 dark:bg-[#A8C7FA] text-white dark:text-[#131314] shadow-sm font-extrabold'
-              : 'bg-white dark:bg-[#1E1F20] text-slate-700 dark:text-[#C4C7C5] hover:bg-slate-50 dark:hover:bg-[#282A2C] border border-slate-200 dark:border-white/10'
+              ? 'bg-blue-50 dark:bg-[#A8C7FA]/15 text-blue-700 dark:text-[#A8C7FA] border-blue-200 dark:border-[#A8C7FA]/35 shadow-xs font-extrabold'
+              : 'bg-white dark:bg-[#1E1F20] text-slate-700 dark:text-[#C4C7C5] hover:bg-slate-50 dark:hover:bg-[#282A2C] border-slate-200 dark:border-white/10'
           }`}
         >
           <span>🚨 ยาความเสี่ยงสูง/กู้ชีพ (3 เดือน)</span>
@@ -527,10 +563,10 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
         <button
           type="button"
           onClick={() => setActiveTab('adhoc')}
-          className={`px-4 py-2.5 rounded-2xl transition-colors duration-150 active:opacity-80 cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`px-4 py-2.5 rounded-2xl transition-colors duration-150 active:opacity-80 cursor-pointer whitespace-nowrap shrink-0 border ${
             activeTab === 'adhoc'
-              ? 'bg-blue-600 dark:bg-[#A8C7FA] text-white dark:text-[#131314] shadow-sm font-extrabold'
-              : 'bg-white dark:bg-[#1E1F20] text-slate-700 dark:text-[#C4C7C5] hover:bg-slate-50 dark:hover:bg-[#282A2C] border border-slate-200 dark:border-white/10'
+              ? 'bg-blue-50 dark:bg-[#A8C7FA]/15 text-blue-700 dark:text-[#A8C7FA] border-blue-200 dark:border-[#A8C7FA]/35 shadow-xs font-extrabold'
+              : 'bg-white dark:bg-[#1E1F20] text-slate-700 dark:text-[#C4C7C5] hover:bg-slate-50 dark:hover:bg-[#282A2C] border-slate-200 dark:border-white/10'
           }`}
         >
           <span>📦 ยาฉุกเฉินเฉพาะกิจ (ครั้งคราว)</span>
@@ -564,40 +600,40 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
           <div className="flex items-center gap-1.5 w-full sm:w-auto overflow-x-auto pb-1 sm:pb-0 text-xs md:text-sm">
             <button
               onClick={() => setStatusFilter('all')}
-              className={`px-3 py-1.5 min-h-[32px] rounded-xl font-semibold whitespace-nowrap transition cursor-pointer ${
+              className={`px-3 py-1.5 min-h-[32px] rounded-xl font-semibold whitespace-nowrap transition cursor-pointer border ${
                 statusFilter === 'all'
-                  ? 'bg-blue-600 dark:bg-[#A8C7FA] text-white dark:text-[#131314] shadow-xs'
-                  : 'bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] hover:bg-slate-200 dark:hover:bg-[#333537]'
+                  ? 'bg-blue-50 dark:bg-[#A8C7FA]/15 text-blue-700 dark:text-[#A8C7FA] border-blue-200 dark:border-[#A8C7FA]/35 shadow-2xs'
+                  : 'bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] border-transparent hover:bg-slate-200 dark:hover:bg-[#333537]'
               }`}
             >
               ทั้งหมด ({drugs.filter((d) => d.category === activeTab).length})
             </button>
             <button
               onClick={() => setStatusFilter('low')}
-              className={`px-3 py-1.5 min-h-[32px] rounded-xl font-semibold whitespace-nowrap transition cursor-pointer ${
+              className={`px-3 py-1.5 min-h-[32px] rounded-xl font-semibold whitespace-nowrap transition cursor-pointer border ${
                 statusFilter === 'low'
-                  ? 'bg-orange-500/90 dark:bg-orange-500/25 text-white dark:text-orange-300 border border-transparent dark:border-orange-500/40 shadow-xs'
-                  : 'bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] hover:bg-slate-200 dark:hover:bg-[#333537]'
+                  ? 'bg-orange-500/12 dark:bg-orange-500/20 text-orange-700 dark:text-orange-300 border-orange-500/25 dark:border-orange-500/40 shadow-2xs'
+                  : 'bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] border-transparent hover:bg-slate-200 dark:hover:bg-[#333537]'
               }`}
             >
               สต็อกต่ำ
             </button>
             <button
               onClick={() => setStatusFilter('expiring')}
-              className={`px-3 py-1.5 min-h-[32px] rounded-xl font-semibold whitespace-nowrap transition cursor-pointer ${
+              className={`px-3 py-1.5 min-h-[32px] rounded-xl font-semibold whitespace-nowrap transition cursor-pointer border ${
                 statusFilter === 'expiring'
-                  ? 'bg-amber-500/90 dark:bg-amber-500/25 text-white dark:text-[#FDD663] border border-transparent dark:border-amber-500/40 shadow-xs'
-                  : 'bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] hover:bg-slate-200 dark:hover:bg-[#333537]'
+                  ? 'bg-amber-500/12 dark:bg-amber-500/20 text-amber-700 dark:text-[#FDD663] border-amber-500/25 dark:border-amber-500/40 shadow-2xs'
+                  : 'bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] border-transparent hover:bg-slate-200 dark:hover:bg-[#333537]'
               }`}
             >
               ใกล้หมดอายุ
             </button>
             <button
               onClick={() => setStatusFilter('expired')}
-              className={`px-3 py-1.5 min-h-[32px] rounded-xl font-semibold whitespace-nowrap transition cursor-pointer ${
+              className={`px-3 py-1.5 min-h-[32px] rounded-xl font-semibold whitespace-nowrap transition cursor-pointer border ${
                 statusFilter === 'expired'
-                  ? 'bg-rose-600 dark:bg-rose-500/25 text-white dark:text-[#F28B82] border border-transparent dark:border-rose-500/40 shadow-xs'
-                  : 'bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] hover:bg-slate-200 dark:hover:bg-[#333537]'
+                  ? 'bg-rose-500/12 dark:bg-rose-500/20 text-rose-700 dark:text-[#F28B82] border-rose-500/25 dark:border-rose-500/40 shadow-2xs'
+                  : 'bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] border-transparent hover:bg-slate-200 dark:hover:bg-[#333537]'
               }`}
             >
               <span>หมดอายุ</span>
@@ -625,7 +661,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
 
             <button
               onClick={handleBatchCheckAll}
-              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 dark:bg-emerald-500/20 hover:bg-emerald-700 dark:hover:bg-emerald-500/30 text-white dark:text-[#81C995] border border-transparent dark:border-emerald-500/35 font-bold flex items-center gap-1.5 transition cursor-pointer active:scale-95 shadow-xs"
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-500/12 dark:bg-emerald-500/15 hover:bg-emerald-500/20 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-[#81C995] border border-emerald-500/25 dark:border-emerald-500/35 font-bold flex items-center gap-1.5 transition cursor-pointer active:scale-95 shadow-xs"
             >
               <Check className="w-4 h-4 shrink-0" />
               <span>บันทึกเช็คปกติ</span>
@@ -671,53 +707,53 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
       {/* Quick Detail Pop-up Modal */}
       {detailItem && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto relative font-sans">
-            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-white/10 space-y-4 max-h-[90vh] overflow-y-auto relative font-sans">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-white/10 pb-3">
               <div>
-                <span className="text-[10px] font-bold text-blue-600 uppercase tracking-wider">
+                <span className="text-[10px] font-bold text-blue-600 dark:text-[#A8C7FA] uppercase tracking-wider">
                   รายละเอียดข้อมูลยาและสารน้ำ
                 </span>
-                <h3 className="text-base font-bold text-slate-900 mt-0.5">
+                <h3 className="text-base font-bold text-slate-900 dark:text-[#E3E3E3] mt-0.5">
                   {detailItem.name}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setDetailItem(null)}
-                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 transition cursor-pointer"
+                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-[#E3E3E3] transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
-                <span className="text-slate-500 block font-medium">ยอดคงเหลือในคลัง</span>
-                <span className="text-lg font-black text-blue-600">{detailItem.remaining} {detailItem.unit || ''}</span>
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#131314] border border-slate-200 dark:border-white/10">
+                <span className="text-slate-500 dark:text-[#8E918F] block font-medium">ยอดคงเหลือในคลัง</span>
+                <span className="text-lg font-black text-blue-600 dark:text-[#A8C7FA] tabular-nums">{detailItem.remaining} {detailItem.unit || ''}</span>
               </div>
-              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
-                <span className="text-slate-500 block font-medium">ยอดขั้นต่ำ (Min Stock)</span>
-                <span className="text-lg font-black text-slate-700">{detailItem.minStock} {detailItem.unit || ''}</span>
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#131314] border border-slate-200 dark:border-white/10">
+                <span className="text-slate-500 dark:text-[#8E918F] block font-medium">ยอดขั้นต่ำ (Min Stock)</span>
+                <span className="text-lg font-black text-slate-700 dark:text-[#E3E3E3] tabular-nums">{detailItem.minStock} {detailItem.unit || ''}</span>
               </div>
-              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
-                <span className="text-slate-500 block font-medium">วันที่รับเข้า</span>
-                <span className="text-xs font-bold text-slate-800">{detailItem.receivedDate || '-'}</span>
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#131314] border border-slate-200 dark:border-white/10">
+                <span className="text-slate-500 dark:text-[#8E918F] block font-medium">วันที่รับเข้า</span>
+                <span className="text-xs font-bold text-slate-800 dark:text-[#E3E3E3] tabular-nums">{detailItem.receivedDate || '-'}</span>
               </div>
-              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
-                <span className="text-slate-500 block font-medium">วันหมดอายุ (EXP)</span>
-                <span className="text-xs font-bold text-rose-600">{detailItem.expDate || '-'}</span>
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#131314] border border-slate-200 dark:border-white/10">
+                <span className="text-slate-500 dark:text-[#8E918F] block font-medium">วันหมดอายุ (EXP)</span>
+                <span className="text-xs font-bold text-rose-600 dark:text-[#F28B82] tabular-nums">{detailItem.expDate || '-'}</span>
               </div>
             </div>
 
             {detailItem.lots && detailItem.lots.length > 0 && (
-              <div className="p-3 rounded-2xl bg-blue-50/70 border border-blue-200 space-y-1.5 text-xs">
-                <div className="font-bold text-blue-900">รายการ Lot / Batch (เรียงตาม FEFO หมดอายุก่อนตัดก่อน)</div>
+              <div className="p-3 rounded-2xl bg-blue-50/70 dark:bg-[#282A2C] border border-blue-200 dark:border-white/10 space-y-1.5 text-xs">
+                <div className="font-bold text-blue-900 dark:text-[#A8C7FA]">รายการ Lot / Batch (เรียงตาม FEFO หมดอายุก่อนตัดก่อน)</div>
                 <div className="space-y-1">
                   {detailItem.lots.map((l, lIdx) => (
-                    <div key={lIdx} className="flex items-center justify-between bg-white px-2.5 py-1.5 rounded-xl border border-blue-100 text-[11px]">
-                      <span className="font-mono font-bold text-slate-800">{l.lotNumber}</span>
-                      <span className="text-slate-600">EXP: {l.expiryDate || '-'}</span>
-                      <span className="font-bold text-blue-700">{l.quantity} {detailItem.unit || ''}</span>
+                    <div key={lIdx} className="flex items-center justify-between bg-white dark:bg-[#131314] px-2.5 py-1.5 rounded-xl border border-blue-100 dark:border-white/10 text-[11px]">
+                      <span className="font-mono font-bold text-slate-800 dark:text-[#E3E3E3]">{l.lotNumber}</span>
+                      <span className="text-slate-600 dark:text-[#8E918F] tabular-nums">EXP: {l.expiryDate || '-'}</span>
+                      <span className="font-bold text-blue-700 dark:text-[#A8C7FA] tabular-nums">{l.quantity} {detailItem.unit || ''}</span>
                     </div>
                   ))}
                 </div>
@@ -726,14 +762,14 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
 
             {(detailItem.tmtCode || detailItem.hospitalDrugCode || detailItem.barcode) && (
               <div className="flex flex-wrap gap-2 text-[11px] font-mono">
-                {detailItem.tmtCode && <span className="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200">TMT: {detailItem.tmtCode}</span>}
-                {detailItem.hospitalDrugCode && <span className="px-2 py-1 rounded-lg bg-cyan-50 text-cyan-700 border border-cyan-200">HIS: {detailItem.hospitalDrugCode}</span>}
-                {detailItem.barcode && <span className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200">Barcode: {detailItem.barcode}</span>}
+                {detailItem.tmtCode && <span className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-[#282A2C] text-slate-700 dark:text-[#C4C7C5] border border-slate-200 dark:border-white/10">TMT: {detailItem.tmtCode}</span>}
+                {detailItem.hospitalDrugCode && <span className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-[#282A2C] text-slate-700 dark:text-[#C4C7C5] border border-slate-200 dark:border-white/10">HIS: {detailItem.hospitalDrugCode}</span>}
+                {detailItem.barcode && <span className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-[#282A2C] text-slate-700 dark:text-[#C4C7C5] border border-slate-200 dark:border-white/10">Barcode: {detailItem.barcode}</span>}
               </div>
             )}
 
             {detailItem.note && (
-              <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 text-xs text-amber-900 dark:text-[#FDD663]">
                 <b>หมายเหตุ:</b> {detailItem.note}
               </div>
             )}
@@ -742,7 +778,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
               <button
                 type="button"
                 onClick={() => setDetailItem(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] font-bold text-xs transition cursor-pointer"
               >
                 ปิด
               </button>
@@ -754,16 +790,16 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
       {/* Add / Edit Drug Modal */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto relative font-sans">
-            <div className="flex justify-between items-center pb-2.5 border-b border-slate-100">
-              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <Package className="w-5 h-5 text-blue-600" />
+          <div className="bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-white/10 space-y-4 max-h-[90vh] overflow-y-auto relative font-sans">
+            <div className="flex justify-between items-center pb-2.5 border-b border-slate-100 dark:border-white/10">
+              <h3 className="text-base font-bold text-slate-900 dark:text-[#E3E3E3] flex items-center gap-2">
+                <Package className="w-5 h-5 text-blue-600 dark:text-[#A8C7FA]" />
                 <span>{editingDrug ? 'แก้ไขรายการยา/สารน้ำ' : 'เพิ่มรายการยา/สารน้ำใหม่'}</span>
               </h3>
               <button
                 type="button"
                 onClick={() => setShowAddModal(false)}
-                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 transition cursor-pointer"
+                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-[#E3E3E3] transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -771,35 +807,35 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
 
             <form onSubmit={handleSaveDrugForm} className="space-y-3 text-xs">
               {formError && (
-                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold text-xs">
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-[#F28B82] font-bold text-xs">
                   {formError}
                 </div>
               )}
               {!canEditStructure && editingDrug && (
-                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 font-semibold text-[11px]">
+                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-[#FDD663] font-semibold text-[11px]">
                   ล็อกโครงสร้างชื่อยา/หน่วยนับโดย Admin — สามารถอัปเดตจำนวนคงเหลือ, วันหมดอายุ (EXP) และ Lot ได้ตามปกติ
                 </div>
               )}
               <div>
-                <label className="block text-slate-700 font-bold mb-1">ชื่อยา / สารน้ำ <span className="text-rose-500">*</span></label>
+                <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">ชื่อยา / สารน้ำ <span className="text-rose-500">*</span></label>
                 <input
                   type="text"
                   value={formName}
                   disabled={!canEditStructure && Boolean(editingDrug)}
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder="เช่น Atropine 0.6 mg/ml"
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-slate-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100 disabled:cursor-not-allowed"
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] disabled:opacity-60 disabled:cursor-not-allowed"
                   required
                 />
               </div>
 
               <div>
-                <label className="block text-slate-700 font-bold mb-1">หมวดหมู่ยา</label>
+                <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">หมวดหมู่ยา</label>
                 <select
                   value={formCategory}
                   disabled={!canEditStructure && Boolean(editingDrug)}
                   onChange={(e) => setFormCategory(e.target.value as DrugCategory)}
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-slate-900 outline-none focus:border-blue-500 disabled:bg-slate-100 disabled:cursor-not-allowed"
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <option value="monthly">💊 ยาและสารน้ำประจำเดือน</option>
                   <option value="quarterly">🚨 ยาความเสี่ยงสูง/กู้ชีพ (3 เดือน)</option>
@@ -809,40 +845,40 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-slate-700 font-bold mb-1">จำนวนคงเหลือ</label>
+                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">จำนวนคงเหลือ</label>
                   <input
                     type="number"
                     value={formRemaining}
                     onChange={(e) => setFormRemaining(Number(e.target.value))}
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-slate-900 outline-none focus:border-blue-500"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA]"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-bold mb-1">ยอดขั้นต่ำ (Min)</label>
+                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">ยอดขั้นต่ำ (Min)</label>
                   <input
                     type="number"
                     value={formMinStock}
                     disabled={!canEditStructure && Boolean(editingDrug)}
                     onChange={(e) => setFormMinStock(Number(e.target.value))}
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-slate-900 outline-none focus:border-blue-500 disabled:bg-slate-100 disabled:cursor-not-allowed"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] disabled:opacity-60 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
 
               <div className="space-y-3">
                 <div>
-                  <label className="block text-slate-700 font-bold mb-1">หน่วยนับ</label>
+                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">หน่วยนับ</label>
                   <input
                     type="text"
                     value={formUnit}
                     disabled={!canEditStructure && Boolean(editingDrug)}
                     onChange={(e) => setFormUnit(e.target.value)}
                     placeholder="เช่น amp, vial, bottle"
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-slate-900 outline-none focus:border-blue-500 disabled:bg-slate-100 disabled:cursor-not-allowed"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] disabled:opacity-60 disabled:cursor-not-allowed"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-bold mb-1">วันหมดอายุ (EXP)</label>
+                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">วันหมดอายุ (EXP)</label>
                   <MinimalExpiryDatePicker
                     value={normalizeExpDateToIso(formExpDate)}
                     onChange={setFormExpDate}
@@ -855,41 +891,41 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
               {/* Standard Drug Codes & Lot */}
               <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label className="block text-slate-700 font-bold mb-1">รหัส TMT</label>
+                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">รหัส TMT</label>
                   <input
                     type="text"
                     value={formTmtCode}
                     onChange={(e) => setFormTmtCode(e.target.value)}
                     placeholder="TMT-..."
-                    className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 text-slate-900 outline-none focus:border-blue-500 font-mono"
+                    className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] font-mono"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-bold mb-1">รหัส HIS</label>
+                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">รหัส HIS</label>
                   <input
                     type="text"
                     value={formHospitalDrugCode}
                     onChange={(e) => setFormHospitalDrugCode(e.target.value)}
                     placeholder="HOS-..."
-                    className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 text-slate-900 outline-none focus:border-blue-500 font-mono"
+                    className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] font-mono"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-bold mb-1">Lot ปัจจุบัน</label>
+                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">Lot ปัจจุบัน</label>
                   <input
                     type="text"
                     value={formLotNumber}
                     onChange={(e) => setFormLotNumber(e.target.value)}
                     placeholder="LOT-..."
-                    className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 text-slate-900 outline-none focus:border-blue-500 font-mono"
+                    className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] font-mono"
                   />
                 </div>
               </div>
 
               {/* Multi-Lot / Batch FEFO Section */}
-              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#131314] border border-slate-200 dark:border-white/10 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-700">จัดการหลาย Lot (FEFO หมดอายุก่อนตัดก่อน)</span>
+                  <span className="font-bold text-slate-700 dark:text-[#E3E3E3]">จัดการหลาย Lot (FEFO หมดอายุก่อนตัดก่อน)</span>
                   <button
                     type="button"
                     onClick={() =>
@@ -898,13 +934,13 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                         { lotNumber: '', expiryDate: formExpDate || '', quantity: 0, receivedDate: getBangkokTodayIso() },
                       ])
                     }
-                    className="px-2 py-1 rounded-lg bg-blue-600 text-white font-bold text-[11px] cursor-pointer"
+                    className="px-2 py-1 rounded-lg bg-blue-50 dark:bg-[#A8C7FA]/15 text-blue-700 dark:text-[#A8C7FA] border border-blue-200 dark:border-[#A8C7FA]/30 font-bold text-[11px] cursor-pointer"
                   >
                     + เพิ่ม Lot
                   </button>
                 </div>
                 {formLots.length === 0 ? (
-                  <p className="text-[11px] text-slate-400">ยังไม่มี Lot ย่อย (ระบบจะใช้ยอดคงเหลือและ EXP หลักด้านบน)</p>
+                  <p className="text-[11px] text-slate-400 dark:text-[#8E918F]">ยังไม่มี Lot ย่อย (ระบบจะใช้ยอดคงเหลือและ EXP หลักด้านบน)</p>
                 ) : (
                   <div className="space-y-1.5">
                     {formLots.map((lot, lIdx) => (
@@ -916,7 +952,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                             setFormLots((prev) => prev.map((it, i) => (i === lIdx ? { ...it, lotNumber: e.target.value } : it)))
                           }
                           placeholder="Lot No."
-                          className="col-span-4 px-2 py-1 rounded-lg border border-slate-300 bg-white font-mono text-[11px]"
+                          className="col-span-4 px-2 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] font-mono text-[11px]"
                         />
                         <MinimalExpiryDatePicker
                           value={normalizeExpDateToIso(lot.expiryDate)}
@@ -936,12 +972,12 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                             setFormLots((prev) => prev.map((it, i) => (i === lIdx ? { ...it, quantity: Number(e.target.value) } : it)))
                           }
                           placeholder="จำนวน"
-                          className="col-span-2 px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px]"
+                          className="col-span-2 px-2 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] text-[11px]"
                         />
                         <button
                           type="button"
                           onClick={() => setFormLots((prev) => prev.filter((_, i) => i !== lIdx))}
-                          className="col-span-1 text-rose-500 hover:text-rose-700 font-bold text-center cursor-pointer"
+                          className="col-span-1 text-rose-500 dark:text-[#F28B82] hover:text-rose-700 font-bold text-center cursor-pointer"
                         >
                           ✕
                         </button>
@@ -952,27 +988,27 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-slate-700 font-bold mb-1">หมายเหตุเพิ่มเติม</label>
+                <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">หมายเหตุเพิ่มเติม</label>
                 <input
                   type="text"
                   value={formNote}
                   onChange={(e) => setFormNote(e.target.value)}
                   placeholder="เช่น เก็บในตู้เย็น 2-8°C"
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-slate-900 outline-none focus:border-blue-500"
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA]"
                 />
               </div>
 
-              <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
+              <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100 dark:border-white/10">
                 <button
                   type="button"
                   onClick={() => setShowAddModal(false)}
-                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] font-bold transition cursor-pointer"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold transition shadow-xs cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] text-white dark:text-[#131314] font-bold transition shadow-xs cursor-pointer"
                 >
                   บันทึกรายการ
                 </button>
@@ -985,19 +1021,19 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
       {/* Delete Confirmation Modal */}
       {itemToDelete && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-3 border border-slate-200 shadow-2xl font-sans text-xs">
-            <h3 className="text-base font-bold text-rose-600 flex items-center gap-2">
+          <div className="bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-3xl max-w-sm w-full p-5 space-y-3 border border-slate-200 dark:border-white/10 shadow-2xl font-sans text-xs">
+            <h3 className="text-base font-bold text-rose-600 dark:text-[#F28B82] flex items-center gap-2">
               <AlertTriangle className="w-5 h-5" />
               <span>ยืนยันการลบรายการยา</span>
             </h3>
-            <p className="text-slate-700">
+            <p className="text-slate-700 dark:text-[#C4C7C5]">
               คุณต้องการลบรายการยา <b>"{itemToDelete.name}"</b> ออกจากคลังใช่หรือไม่?
             </p>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-white/10">
               <button
                 type="button"
                 onClick={() => setItemToDelete(null)}
-                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition cursor-pointer"
+                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] font-bold transition cursor-pointer"
               >
                 ยกเลิก
               </button>
@@ -1016,21 +1052,21 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
       {/* Bulk Clear Category Confirmation Modal */}
       {showClearCategoryConfirm && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-3 border border-rose-200 shadow-2xl font-sans text-xs">
-            <h3 className="text-base font-bold text-rose-600 flex items-center gap-2">
+          <div className="bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-3xl max-w-sm w-full p-5 space-y-3 border border-rose-200 dark:border-white/10 shadow-2xl font-sans text-xs">
+            <h3 className="text-base font-bold text-rose-600 dark:text-[#F28B82] flex items-center gap-2">
               <AlertTriangle className="w-5 h-5" />
               <span>ยืนยันการลบรายการยาทั้งหมดในหมวด</span>
             </h3>
-            <p className="text-slate-700">
+            <p className="text-slate-700 dark:text-[#C4C7C5]">
               คุณต้องการลบรายการยาทั้งหมดในหมวด{' '}
               <b>"{activeTab === 'monthly' ? 'ประจำเดือน' : activeTab === 'quarterly' ? '3 เดือน' : 'ครั้งคราว'}"</b>{' '}
               ใช่หรือไม่? การกระทำนี้ไม่สามารถย้อนกลับได้
             </p>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-white/10">
               <button
                 type="button"
                 onClick={() => setShowClearCategoryConfirm(false)}
-                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition cursor-pointer"
+                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] font-bold transition cursor-pointer"
               >
                 ยกเลิก
               </button>
@@ -1049,13 +1085,13 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
       {/* Restock Requisition Workflow Modal (Draft -> Pending -> Approved -> Received Transaction) */}
       {showRequisitionsModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto font-sans text-xs">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+          <div className="bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-3xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-white/10 space-y-4 max-h-[90vh] overflow-y-auto font-sans text-xs">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-white/10">
               <div className="flex items-center gap-2">
-                <ClipboardList className="w-5 h-5 text-amber-600" />
+                <ClipboardList className="w-5 h-5 text-amber-600 dark:text-[#FDD663]" />
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">ระบบใบเบิกยาและรับเข้าคลัง (Requisition Workflow)</h3>
-                  <p className="text-[11px] text-slate-500">
+                  <h3 className="text-base font-bold text-slate-900 dark:text-[#E3E3E3]">ระบบใบเบิกยาและรับเข้าคลัง (Requisition Workflow)</h3>
+                  <p className="text-[11px] text-slate-500 dark:text-[#8E918F]">
                     สิทธิ์ปัจจุบัน: {_currentUser?.position || _currentUser?.role || 'เจ้าหน้าที่'} •{' '}
                     {canApprove ? 'สามารถอนุมัติใบเบิกได้' : 'ผู้ขอเบิก/รับของ (การอนุมัติต้องเป็นหัวหน้า/ผู้บริหาร)'}
                   </p>
@@ -1064,7 +1100,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowRequisitionsModal(false)}
-                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 cursor-pointer"
+                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-[#E3E3E3] cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1075,7 +1111,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                 type="button"
                 disabled={isReqBusy}
                 onClick={() => handleCreateLowStockRequisition(false)}
-                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold cursor-pointer disabled:opacity-50"
+                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-800 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 font-bold cursor-pointer disabled:opacity-50"
               >
                 + สร้างฉบับร่าง (จากยาสต็อกต่ำ)
               </button>
@@ -1083,14 +1119,14 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                 type="button"
                 disabled={isReqBusy}
                 onClick={() => handleCreateLowStockRequisition(true)}
-                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] text-white dark:text-[#131314] font-bold cursor-pointer disabled:opacity-50"
               >
                 + ส่งใบเบิกขออนุมัติทันที
               </button>
             </div>
 
             {requisitions.length === 0 ? (
-              <div className="p-8 text-center rounded-2xl border border-dashed border-slate-200 text-slate-400">
+              <div className="p-8 text-center rounded-2xl border border-dashed border-slate-200 dark:border-white/10 text-slate-400 dark:text-[#8E918F]">
                 ยังไม่มีใบเบิกยาในแชนเนลนี้
               </div>
             ) : (
@@ -1098,40 +1134,40 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                 {requisitions.map((req) => {
                   const statusTone =
                     req.status === 'received'
-                      ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                      ? 'bg-emerald-500/12 text-emerald-700 dark:text-[#81C995] border-emerald-500/25'
                       : req.status === 'approved'
-                      ? 'bg-blue-100 text-blue-800 border-blue-200'
+                      ? 'bg-blue-500/12 text-blue-700 dark:text-[#A8C7FA] border-blue-500/25'
                       : req.status === 'rejected'
-                      ? 'bg-rose-100 text-rose-800 border-rose-200'
+                      ? 'bg-rose-500/12 text-rose-700 dark:text-[#F28B82] border-rose-500/25'
                       : req.status === 'pending'
-                      ? 'bg-amber-100 text-amber-800 border-amber-200'
-                      : 'bg-slate-100 text-slate-700 border-slate-200';
+                      ? 'bg-amber-500/12 text-amber-700 dark:text-[#FDD663] border-amber-500/25'
+                      : 'bg-slate-100 dark:bg-[#282A2C] text-slate-700 dark:text-[#C4C7C5] border-slate-200 dark:border-white/10';
 
                   return (
-                    <div key={req.id} className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-2">
+                    <div key={req.id} className="p-3.5 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#131314] space-y-2">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <div>
-                          <span className="font-mono font-bold text-slate-900">{req.id}</span>
-                          <span className="ml-2 text-slate-500">ผู้ขอ: {req.requestedBy}</span>
+                          <span className="font-mono font-bold text-slate-900 dark:text-[#E3E3E3]">{req.id}</span>
+                          <span className="ml-2 text-slate-500 dark:text-[#8E918F]">ผู้ขอ: {req.requestedBy}</span>
                         </div>
                         <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border uppercase ${statusTone}`}>
                           {req.status}
                         </span>
                       </div>
 
-                      {req.notes && <p className="text-[11px] text-slate-600">{req.notes}</p>}
+                      {req.notes && <p className="text-[11px] text-slate-600 dark:text-[#C4C7C5]">{req.notes}</p>}
 
                       <div className="space-y-1">
                         {req.items.slice(0, 6).map((it, i) => (
-                          <div key={i} className="flex items-center justify-between bg-white px-2.5 py-1 rounded-lg border border-slate-100 text-[11px]">
-                            <span className="truncate font-semibold text-slate-800">{it.name}</span>
-                            <span className="font-bold text-blue-700 shrink-0 ml-2">
+                          <div key={i} className="flex items-center justify-between bg-white dark:bg-[#1E1F20] px-2.5 py-1 rounded-lg border border-slate-100 dark:border-white/10 text-[11px]">
+                            <span className="truncate font-semibold text-slate-800 dark:text-[#E3E3E3]">{it.name}</span>
+                            <span className="font-bold text-blue-700 dark:text-[#A8C7FA] shrink-0 ml-2 tabular-nums">
                               {it.neededQty} {it.unit || 'ชิ้น'}
                             </span>
                           </div>
                         ))}
                         {req.items.length > 6 && (
-                          <div className="text-[10px] text-slate-400">และอีก {req.items.length - 6} รายการ...</div>
+                          <div className="text-[10px] text-slate-400 dark:text-[#8E918F]">และอีก {req.items.length - 6} รายการ...</div>
                         )}
                       </div>
 
@@ -1141,7 +1177,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                             type="button"
                             disabled={isReqBusy}
                             onClick={() => handleTransitionReq(req, 'pending')}
-                            className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold cursor-pointer disabled:opacity-50"
+                            className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-[#FDD663] border border-amber-500/30 font-bold cursor-pointer disabled:opacity-50"
                           >
                             ส่งรออนุมัติ
                           </button>
@@ -1154,7 +1190,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                               disabled={isReqBusy || !canApprove}
                               onClick={() => handleTransitionReq(req, 'approved')}
                               title={canApprove ? 'อนุมัติใบเบิก' : 'สงวนสิทธิ์เฉพาะหัวหน้างาน / Admin / ผู้บริหาร'}
-                              className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                              className="px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-[#A8C7FA]/15 hover:bg-blue-100 dark:hover:bg-[#A8C7FA]/25 text-blue-700 dark:text-[#A8C7FA] border border-blue-200 dark:border-[#A8C7FA]/30 font-bold flex items-center gap-1 cursor-pointer disabled:opacity-40"
                             >
                               <ShieldCheck className="w-3.5 h-3.5" />
                               <span>อนุมัติ</span>
@@ -1164,7 +1200,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                               disabled={isReqBusy || !canApprove}
                               onClick={() => handleTransitionReq(req, 'rejected')}
                               title={canApprove ? 'ไม่อนุมัติ' : 'สงวนสิทธิ์เฉพาะหัวหน้างาน / Admin / ผู้บริหาร'}
-                              className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-40"
+                              className="px-3 py-1.5 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 text-rose-700 dark:text-[#F28B82] border border-rose-500/25 font-bold cursor-pointer disabled:opacity-40"
                             >
                               ไม่อนุมัติ
                             </button>
@@ -1176,7 +1212,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                             type="button"
                             disabled={isReqBusy}
                             onClick={() => handleAtomicReceiveReq(req)}
-                            className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            className="px-3.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-[#81C995] border border-emerald-500/30 font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
                             {isReqBusy ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
                             <span>รับเข้าคลัง (Atomic Stock + Audit)</span>

@@ -214,28 +214,32 @@ export const ItemCard: React.FC<GenericItemCardProps> = React.memo(({
   onClick,
   rightSlot,
 }) => {
+  const cardClasses =
+    'bg-white dark:bg-[#1E1F20] border-slate-200 dark:border-white/10 text-slate-900 dark:text-[#E3E3E3] hover:border-slate-300 dark:hover:border-white/25';
+  void cardClasses;
+
   const badgeClasses =
     statusVariant === 'danger'
-      ? 'bg-rose-500/10 text-rose-700 border border-rose-500/20 dark:bg-rose-500/15 dark:text-rose-400 dark:border-rose-500/25'
+      ? 'bg-rose-500/12 text-rose-700 border border-rose-500/25 dark:bg-rose-500/15 dark:text-[#F28B82] dark:border-rose-500/30'
       : statusVariant === 'low'
-      ? 'bg-amber-500/10 text-amber-700 border border-amber-500/20 dark:bg-amber-500/15 dark:text-amber-400 dark:border-amber-500/25'
+      ? 'bg-amber-500/12 text-amber-700 border border-amber-500/25 dark:bg-amber-500/15 dark:text-[#FDD663] dark:border-amber-500/30'
       : statusVariant === 'neutral'
-      ? 'bg-slate-100 text-slate-600 border border-transparent dark:bg-white/5 dark:text-slate-400'
-      : 'bg-emerald-500/10 text-emerald-700 border border-emerald-500/20 dark:bg-emerald-500/15 dark:text-emerald-400 dark:border-emerald-500/25';
+      ? 'bg-slate-100 text-slate-600 border border-slate-200 dark:bg-[#282A2C] dark:text-[#C4C7C5] dark:border-white/10'
+      : 'bg-emerald-500/12 text-emerald-700 border border-emerald-500/25 dark:bg-emerald-500/15 dark:text-[#81C995] dark:border-emerald-500/30';
 
   return (
     <div
       onClick={onClick}
-      className={`p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#181A20] shadow-xs transition-colors duration-150 active:scale-[0.98] active:opacity-80 card-perf flex items-center justify-between gap-3 ${
+      className={`p-3.5 rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#1E1F20] shadow-xs transition-colors duration-150 active:scale-[0.98] active:opacity-80 card-perf flex items-center justify-between gap-3 ${
         onClick ? 'cursor-pointer touch-manipulation' : ''
       }`}
     >
       <div className="min-w-0 flex-1 space-y-0.5">
-        <p className="text-xs sm:text-sm md:text-base font-bold text-slate-900 dark:text-white truncate">
+        <p className="text-xs sm:text-sm md:text-base font-bold text-slate-900 dark:text-[#E3E3E3] truncate">
           {title}
         </p>
         {(subtitle || quantity !== undefined) && (
-          <p className="text-[11px] md:text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
+          <p className="text-[11px] md:text-xs text-slate-500 dark:text-[#8E918F] truncate tabular-nums">
             {quantity !== undefined ? `จำนวน: ${quantity}${unit ? ` ${unit}` : ''}` : ''}
             {quantity !== undefined && subtitle ? ' • ' : ''}
             {subtitle || ''}

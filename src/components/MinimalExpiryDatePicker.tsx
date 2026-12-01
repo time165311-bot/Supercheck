@@ -1,7 +1,8 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { Calendar, ChevronLeft, ChevronRight, X, Check, Clock } from 'lucide-react';
 import { getBangkokTodayIso, normalizeExpDateToIso } from '../utils/dateUtils';
+import { useHistoryLayer } from '../hooks/useNavigationHistory';
 
 export const THAI_SHORT_MONTHS = [
   'ม.ค.',
@@ -89,6 +90,13 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
   disabled = false,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const pickerId = useId();
+  useHistoryLayer({
+    id: `datepicker:${pickerId}`,
+    isOpen,
+    priority: 1,
+    onClose: () => setIsOpen(false),
+  });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
 

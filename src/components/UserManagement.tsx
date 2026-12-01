@@ -2,13 +2,10 @@ import React, { useState } from 'react';
 import {
   ArrowLeft,
   Check,
-  Key,
-  Pause,
-  Play,
+  ShieldCheck,
   Trash2,
-  UserPlus,
+  UserCheck,
   Users as UsersIcon,
-  X,
 } from 'lucide-react';
 import { Role, User } from '../types';
 import { UserAvatarBadge } from './UserAvatarBadge';
@@ -17,45 +14,43 @@ import { logAuditEvent } from '../services/auditLogger';
 interface UserManagementProps {
   currentUser: User;
   users: User[];
+  wardId?: string;
   onBack?: () => void;
   onUsersChange?: (updatedUsers: User[]) => void;
-  onAddUser?: (
-    username: string,
-    name: string,
-    password: string,
-    role: Role
-  ) => Promise<{ success: boolean; message: string }>;
-  onUpdateRole?: (userId: string, role: Role) => void;
-  onToggleActive?: (userId: string) => void;
-  onResetPassword?: (userId: string, newPw: string) => Promise<void>;
-  onDeleteUser?: (userId: string) => void;
+  onUpdateRole?: (userId: string, role: Role, targetUser?: User) => void;
+  onClearOperatorSession?: (operator: User) => void;
+  onClearAllOperatorSessions?: () => void;
   darkSurface?: boolean;
+}
+
+function formatOperatorLastSeen(iso?: string): string {
+  if (!iso) return 'บันทึกจากการใช้งานในวอร์ด';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('th-TH', {
+    day: '2-digit',
+    month: '2-digit',
+    year: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 export const UserManagement: React.FC<UserManagementProps> = ({
   currentUser,
   users,
+  wardId,
   onBack,
   onUsersChange,
-  onAddUser,
   onUpdateRole,
-  onToggleActive,
-  onResetPassword,
-  onDeleteUser,
+  onClearOperatorSession,
+  onClearAllOperatorSessions,
   darkSurface = false,
 }) => {
-  const [username, setUsername] = useState('');
-  const [name, setName] = useState('');
-  const [password, setPassword] = useState('');
-  const [role, setRole] = useState<Role>('user');
-  const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-
-  // Inline temporary password reset modal state (no native window.prompt/window.alert)
-  const [resettingUserId, setResettingUserId] = useState<string | null>(null);
-  const [tempPwInput, setTempPwInput] = useState('');
-  const [resetError, setResetError] = useState('');
+  const [confirmClearId, setConfirmClearId] = useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [clearingIds, setClearingIds] = useState<string[]>([]);
 
   const cardBg = darkSurface
     ? 'bg-[#1E1F20] border-white/10 text-[#E3E3E3]'
@@ -66,66 +61,50 @@ export const UserManagement: React.FC<UserManagementProps> = ({
   const mutedText = darkSurface ? 'text-zinc-400' : 'text-[#65676b] dark:text-[#b0b3b8]';
   const headingText = darkSurface ? 'text-[#E3E3E3]' : 'text-[#050505] dark:text-[#e4e6eb]';
 
-  const handleAdd = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setSuccess('');
-
-    if (!username.trim() || !name.trim() || !password) {
-      setError('กรุณากรอกข้อมูลให้ครบทุกช่อง');
+  const handleClearSingle = (u: User) => {
+    if (confirmClearId !== u.id) {
+      setConfirmClearId(u.id);
+      window.setTimeout(() => setConfirmClearId((prev) => (prev === u.id ? null : prev)), 3000);
       return;
     }
 
-    if (onAddUser) {
-      const res = await onAddUser(username.trim(), name.trim(), password, role);
-      if (res.success) {
-        setUsername('');
-        setName('');
-        setPassword('');
-        setRole('user');
-        setSuccess('เพิ่มผู้ใช้งานสำเร็จ');
-        setTimeout(() => setSuccess(''), 2500);
-      } else {
-        setError(res.message);
+    setClearingIds((prev) => (prev.includes(u.id) ? prev : [...prev, u.id]));
+    setConfirmClearId(null);
+
+    window.setTimeout(() => {
+      if (onClearOperatorSession) {
+        onClearOperatorSession(u);
+      } else if (onUsersChange) {
+        onUsersChange(users.filter((x) => x.id !== u.id));
       }
-    } else {
-      const newUser: User = {
-        id: `user_${Date.now()}`,
-        username: username.trim(),
-        name: name.trim(),
-        role,
-        active: true,
-        must: false,
-        created: new Date().toISOString(),
-        last: '',
-      };
-      const next = [...users, newUser];
-      if (onUsersChange) onUsersChange(next);
-      setUsername('');
-      setName('');
-      setPassword('');
-      setSuccess('เพิ่มผู้ใช้งานสำเร็จ');
-      setTimeout(() => setSuccess(''), 2500);
-    }
+      setClearingIds((prev) => prev.filter((id) => id !== u.id));
+      setSuccess(`ล้าง Session ของ ${u.name} เรียบร้อยแล้ว`);
+      window.setTimeout(() => setSuccess(''), 3000);
+    }, 320);
   };
 
-  const handleConfirmInlineReset = async (user: User) => {
-    setResetError('');
-    const pw = tempPwInput.trim();
-    if (pw.length < 6) {
-      setResetError('รหัสผ่านชั่วคราวต้องมีอย่างน้อย 6 ตัวอักษร');
+  const handleClearAllClick = () => {
+    if (!confirmClearAll) {
+      setConfirmClearAll(true);
+      window.setTimeout(() => setConfirmClearAll(false), 3000);
       return;
     }
-    if (onResetPassword) {
-      await onResetPassword(user.id, pw);
-    } else {
-      const next = users.map((u) => (u.id === user.id ? { ...u, must: true } : u));
-      if (onUsersChange) onUsersChange(next);
-    }
-    setResettingUserId(null);
-    setTempPwInput('');
-    setSuccess(`รีเซ็ตรหัสผ่านของ ${user.name} สำเร็จแล้ว`);
-    setTimeout(() => setSuccess(''), 2500);
+    const otherUserIds = users
+      .filter(
+        (x) =>
+          x.id !== currentUser.id &&
+          x.name?.trim().toLowerCase() !== currentUser.name?.trim().toLowerCase()
+      )
+      .map((x) => x.id);
+    setClearingIds(otherUserIds);
+    setConfirmClearAll(false);
+
+    window.setTimeout(() => {
+      onClearAllOperatorSessions?.();
+      setClearingIds([]);
+      setSuccess('ล้าง Session ผู้ปฏิบัติงานอื่นในห้องวอร์ดเรียบร้อยแล้ว');
+      window.setTimeout(() => setSuccess(''), 3000);
+    }, 320);
   };
 
   return (
@@ -146,30 +125,53 @@ export const UserManagement: React.FC<UserManagementProps> = ({
       )}
 
       {/* Header Card */}
-      <div className={`p-4 sm:p-5 rounded-2xl border shadow-2xs flex items-center justify-between gap-3 ${cardBg}`}>
-        <div className="flex items-center gap-3">
+      <div
+        className={`p-4 sm:p-5 rounded-2xl border shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${cardBg}`}
+      >
+        <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-full bg-indigo-500/15 text-indigo-400 flex items-center justify-center shrink-0">
             <UsersIcon className="w-5 h-5" />
           </div>
-          <div>
+          <div className="min-w-0">
             <h2 className={`text-sm sm:text-base font-bold ${headingText}`}>
-              รายชื่อเจ้าหน้าที่ & กำหนดสิทธิ์วอร์ด
+              รายชื่อผู้ปฏิบัติงานที่เคยเข้าใช้งานในห้องวอร์ด (Active Operators)
             </h2>
-            <p className={`text-xs ${mutedText}`}>
-              เพิ่มบัญชีเจ้าหน้าที่ กำหนดสิทธิ์ Admin/User ระงับ หรือรีเซ็ตรหัสผ่าน
+            <p className={`text-xs mt-0.5 ${mutedText}`}>
+              กำหนดสิทธิ์ Staff / Admin และล้าง Session ของผู้ปฏิบัติงานในห้อง{wardId ? ` ${wardId}` : 'วอร์ด'}
             </p>
           </div>
         </div>
-        <span
-          className={`text-xs px-3 py-1 rounded-lg font-bold shrink-0 ${
-            darkSurface ? 'bg-white/10 text-zinc-200' : 'bg-[#f0f2f5] dark:bg-[#3a3b3c] text-[#050505] dark:text-[#e4e6eb]'
-          }`}
-        >
-          {users.length} บัญชี
-        </span>
+
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <span
+            className={`text-xs px-3 py-1.5 rounded-lg font-bold whitespace-nowrap ${
+              darkSurface
+                ? 'bg-white/10 text-zinc-200'
+                : 'bg-[#f0f2f5] dark:bg-[#3a3b3c] text-[#050505] dark:text-[#e4e6eb]'
+            }`}
+          >
+            {users.length} รายชื่อ
+          </span>
+          {onClearAllOperatorSessions && users.length > 1 && (
+            <button
+              type="button"
+              onClick={handleClearAllClick}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
+                confirmClearAll
+                  ? 'bg-rose-600 border-rose-500 text-white'
+                  : darkSurface
+                  ? 'bg-white/5 hover:bg-rose-500/15 text-zinc-300 hover:text-rose-300 border-white/10'
+                  : 'bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-600 border-slate-200'
+              }`}
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span>{confirmClearAll ? 'ยืนยันล้างทั้งหมด?' : 'ล้าง Session ทั้งหมด'}</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Global feedback banner */}
+      {/* Feedback Banner */}
       {success && (
         <div className="px-4 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-semibold flex items-center gap-2">
           <Check className="w-4 h-4 shrink-0" />
@@ -177,275 +179,120 @@ export const UserManagement: React.FC<UserManagementProps> = ({
         </div>
       )}
 
-      {/* Add User Card */}
-      <div className={`p-4 sm:p-5 rounded-2xl border shadow-2xs text-xs ${cardBg}`}>
-        <h3 className={`text-sm font-bold mb-3.5 flex items-center gap-2 ${headingText}`}>
-          <UserPlus className="w-4 h-4 text-indigo-400" />
-          <span>เพิ่มผู้ใช้งานใหม่</span>
-        </h3>
-
-        <form onSubmit={handleAdd} className="space-y-3.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className={`block text-xs font-semibold mb-1 ${headingText}`}>
-                ชื่อผู้ใช้ (Username ภาษาอังกฤษ/ตัวเลข)
-              </label>
-              <input
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value.toLowerCase())}
-                placeholder="เช่น nurse_somjai"
-                className={`w-full px-3.5 py-2.5 rounded-xl border outline-none focus:ring-2 focus:ring-indigo-500 ${inputBg}`}
-              />
-            </div>
-
-            <div>
-              <label className={`block text-xs font-semibold mb-1 ${headingText}`}>
-                ชื่อที่แสดง / ผู้ตรวจเช็ค
-              </label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="เช่น พย.สมใจ ใจดี"
-                className={`w-full px-3.5 py-2.5 rounded-xl border outline-none focus:ring-2 focus:ring-indigo-500 ${inputBg}`}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className={`block text-xs font-semibold mb-1 ${headingText}`}>
-                รหัสผ่านเริ่มต้น (อย่างน้อย 6 ตัวอักษร)
-              </label>
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="ผู้ใช้จะต้องเปลี่ยนรหัสเมื่อเข้าสู่ระบบ"
-                className={`w-full px-3.5 py-2.5 rounded-xl border outline-none focus:ring-2 focus:ring-indigo-500 ${inputBg}`}
-              />
-            </div>
-
-            <div>
-              <label className={`block text-xs font-semibold mb-1 ${headingText}`}>
-                ระดับสิทธิ์
-              </label>
-              <select
-                value={role}
-                onChange={(e) => setRole(e.target.value as Role)}
-                className={`w-full px-3.5 py-2.5 rounded-xl border outline-none focus:ring-2 focus:ring-indigo-500 font-semibold ${inputBg}`}
+      {/* Active Operators List */}
+      {users.length === 0 ? (
+        <div className={`p-6 rounded-2xl border text-center text-xs ${cardBg} ${mutedText}`}>
+          ยังไม่มีรายชื่อผู้ปฏิบัติงานในห้องวอร์ดนี้
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {users.map((u) => {
+            const isMe =
+              u.id === currentUser.id ||
+              (Boolean(u.name) &&
+                Boolean(currentUser.name) &&
+                u.name.trim().toLowerCase() === currentUser.name.trim().toLowerCase());
+            const isClearing = clearingIds.includes(u.id);
+            return (
+              <div
+                key={u.id}
+                className={`border shadow-2xs text-xs transition-all duration-300 ease-out ${cardBg} ${
+                  isClearing
+                    ? 'opacity-0 max-h-0 -my-1 py-0 px-4 scale-95 overflow-hidden border-transparent pointer-events-none'
+                    : 'max-h-96 p-4 rounded-2xl'
+                }`}
               >
-                <option value="user">เจ้าหน้าที่ (Staff / Nurse)</option>
-                <option value="admin">ผู้ดูแลระบบ (Admin / MD)</option>
-              </select>
-            </div>
-          </div>
-
-          {error && <p className="text-red-400 font-semibold">{error}</p>}
-
-          <div className="pt-1">
-            <button
-              type="submit"
-              className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold transition shadow-xs cursor-pointer active:scale-95"
-            >
-              + บันทึกเพิ่มผู้ใช้
-            </button>
-          </div>
-        </form>
-      </div>
-
-      {/* Users List */}
-      <div className="space-y-2.5">
-        <h3 className={`text-xs font-bold uppercase tracking-wider px-1 ${mutedText}`}>
-          รายชื่อผู้ใช้งานทั้งหมด ({users.length})
-        </h3>
-
-        {users.map((u) => {
-          const isMe = u.id === currentUser.id;
-          const isResetting = resettingUserId === u.id;
-          return (
-            <div
-              key={u.id}
-              className={`p-4 rounded-2xl border shadow-2xs text-xs space-y-3 ${cardBg} ${
-                !u.active ? 'opacity-60' : ''
-              }`}
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
-                <div className="flex items-center gap-3.5">
-                  <UserAvatarBadge user={u} size="md" showBadge={true} />
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className={`font-extrabold text-sm ${headingText}`}>{u.name}</span>
-                      {isMe && (
-                        <span className="px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-300 font-bold text-[10px]">
-                          คุณ
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <UserAvatarBadge user={u} size="md" showBadge={true} />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className={`font-extrabold text-sm truncate ${headingText}`}>
+                          {u.name || 'เจ้าหน้าที่'}
                         </span>
-                      )}
-                      <span
-                        className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${
-                          u.role === 'admin'
-                            ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                            : darkSurface
-                            ? 'bg-white/10 text-zinc-300'
-                            : 'bg-[#f0f2f5] text-[#050505] dark:bg-[#3a3b3c] dark:text-[#e4e6eb]'
-                        }`}
-                      >
-                        {u.role === 'admin' ? 'ผู้ดูแลระบบ' : 'เจ้าหน้าที่'}
-                      </span>
-                      {!u.active && (
-                        <span className="px-2 py-0.5 rounded-md bg-red-500/15 text-red-400 font-bold text-[10px]">
-                          ระงับการใช้งาน
+                        {isMe && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-300 font-bold text-[10px] whitespace-nowrap">
+                            <UserCheck className="w-3 h-3" />
+                            <span>กำลังใช้งาน</span>
+                          </span>
+                        )}
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-[10px] whitespace-nowrap ${
+                            u.role === 'admin'
+                              ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                              : darkSurface
+                              ? 'bg-white/10 text-zinc-300'
+                              : 'bg-[#f0f2f5] text-[#050505] dark:bg-[#3a3b3c] dark:text-[#e4e6eb]'
+                          }`}
+                        >
+                          {u.role === 'admin' && <ShieldCheck className="w-3 h-3" />}
+                          <span>{u.role === 'admin' ? 'Admin' : 'Staff'}</span>
                         </span>
-                      )}
-                      {u.must && (
-                        <span className="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-300 font-bold text-[10px]">
-                          ต้องเปลี่ยนรหัส
-                        </span>
-                      )}
-                    </div>
+                      </div>
 
-                    <div className={`text-[11px] mt-0.5 ${mutedText}`}>
-                      @{u.username} · เข้าใช้งานล่าสุด: {u.last || 'ยังไม่เคยเข้า'}
+                      <div className={`text-[11px] mt-0.5 truncate ${mutedText}`}>
+                        {u.position || 'พยาบาลวิสัญญี'} · เข้าใช้งานล่าสุด: {formatOperatorLastSeen(u.last)}
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                {/* Action Buttons */}
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <select
-                    value={u.role}
-                    onChange={(e) => {
-                      const newRole = e.target.value as Role;
-                      void logAuditEvent({
-                        action: 'ROLE_CHANGE',
-                        targetCollection: 'users',
-                        targetId: u.id,
-                        itemName: u.name,
-                        category: 'สิทธิ์ผู้ใช้',
-                        oldValue: u.role,
-                        newValue: newRole,
-                        details: {
-                          userName: u.name,
-                          targetUsername: u.username,
-                          oldRole: u.role,
-                          newRole,
-                        },
-                        currentUser,
-                      });
-                      if (onUpdateRole) {
-                        onUpdateRole(u.id, newRole);
-                      } else if (onUsersChange) {
-                        onUsersChange(users.map((x) => (x.id === u.id ? { ...x, role: newRole } : x)));
-                      }
-                    }}
-                    className={`px-2.5 py-1.5 rounded-xl border font-semibold text-xs outline-none cursor-pointer ${inputBg}`}
-                  >
-                    <option value="user">เจ้าหน้าที่</option>
-                    <option value="admin">ผู้ดูแลระบบ</option>
-                  </select>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (onToggleActive) {
-                        onToggleActive(u.id);
-                      } else if (onUsersChange) {
-                        onUsersChange(users.map((x) => (x.id === u.id ? { ...x, active: !x.active } : x)));
-                      }
-                    }}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold transition cursor-pointer ${
-                      darkSurface
-                        ? 'bg-white/10 hover:bg-white/15 text-zinc-200'
-                        : 'bg-[#f0f2f5] dark:bg-[#3a3b3c] hover:bg-[#e4e6eb] text-[#050505] dark:text-[#e4e6eb]'
-                    }`}
-                  >
-                    {u.active ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                    <span>{u.active ? 'ระงับ' : 'เปิดใช้งาน'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setResettingUserId(isResetting ? null : u.id);
-                      setTempPwInput('');
-                      setResetError('');
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 transition font-bold cursor-pointer active:scale-95"
-                  >
-                    <Key className="w-3.5 h-3.5" />
-                    <span>รีเซ็ตรหัส</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (confirmDeleteId === u.id) {
-                        if (onDeleteUser) {
-                          onDeleteUser(u.id);
+                  {/* Operator Role & Clear Session Controls */}
+                  <div className="flex items-center gap-2 flex-wrap shrink-0">
+                    <select
+                      aria-label={`กำหนดสิทธิ์ของ ${u.name}`}
+                      value={u.role}
+                      onChange={(e) => {
+                        const newRole = e.target.value as Role;
+                        void logAuditEvent({
+                          action: 'ROLE_CHANGE',
+                          targetCollection: 'users',
+                          targetId: u.id,
+                          itemName: u.name,
+                          category: 'สิทธิ์ผู้ปฏิบัติงาน',
+                          oldValue: u.role,
+                          newValue: newRole,
+                          details: {
+                            userName: u.name,
+                            oldRole: u.role,
+                            newRole,
+                          },
+                          currentUser,
+                        });
+                        if (onUpdateRole) {
+                          onUpdateRole(u.id, newRole, u);
                         } else if (onUsersChange) {
-                          onUsersChange(users.filter((x) => x.id !== u.id));
+                          onUsersChange(users.map((x) => (x.id === u.id ? { ...x, role: newRole } : x)));
                         }
-                        setConfirmDeleteId(null);
-                      } else {
-                        setConfirmDeleteId(u.id);
-                        setTimeout(() => setConfirmDeleteId(null), 3000);
-                      }
-                    }}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl transition font-bold cursor-pointer ${
-                      confirmDeleteId === u.id
-                        ? 'bg-red-600 text-white'
-                        : 'text-red-400 hover:bg-red-500/15'
-                    }`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>{confirmDeleteId === u.id ? 'ยืนยันลบ?' : 'ลบ'}</span>
-                  </button>
+                        setSuccess(`อัปเดตสิทธิ์ของ ${u.name} เป็น ${newRole === 'admin' ? 'Admin' : 'Staff'} แล้ว`);
+                        window.setTimeout(() => setSuccess(''), 2500);
+                      }}
+                      className={`px-3 py-2 min-h-[38px] rounded-xl border font-semibold text-xs outline-none cursor-pointer ${inputBg}`}
+                    >
+                      <option value="user">เจ้าหน้าที่ (Staff)</option>
+                      <option value="admin">ผู้ดูแลระบบ (Admin)</option>
+                    </select>
+
+                    <button
+                      type="button"
+                      onClick={() => handleClearSingle(u)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl border transition font-bold cursor-pointer whitespace-nowrap ${
+                        confirmClearId === u.id
+                          ? 'bg-rose-600 border-rose-500 text-white'
+                          : darkSurface
+                          ? 'bg-white/5 hover:bg-rose-500/15 text-rose-300 border-white/10'
+                          : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{confirmClearId === u.id ? 'ยืนยันล้าง Session?' : 'ล้าง Session'}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
-
-              {/* Inline temporary password reset row (replaces window.prompt/alert) */}
-              {isResetting && (
-                <div className="pt-2.5 border-t border-white/10 flex flex-col sm:flex-row sm:items-center gap-2">
-                  <input
-                    type="password"
-                    value={tempPwInput}
-                    onChange={(e) => {
-                      setTempPwInput(e.target.value);
-                      setResetError('');
-                    }}
-                    placeholder={`ตั้งรหัสชั่วคราวใหม่ให้ ${u.name} (อย่างน้อย 6 ตัวอักษร)`}
-                    className={`flex-1 px-3 py-2 rounded-xl border text-xs outline-none focus:ring-2 focus:ring-indigo-500 ${inputBg}`}
-                  />
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleConfirmInlineReset(u)}
-                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>ยืนยัน</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setResettingUserId(null);
-                        setTempPwInput('');
-                        setResetError('');
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-zinc-300 font-bold text-xs cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                      <span>ยกเลิก</span>
-                    </button>
-                  </div>
-                  {resetError && <p className="text-red-400 text-[11px] font-semibold sm:w-full">{resetError}</p>}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

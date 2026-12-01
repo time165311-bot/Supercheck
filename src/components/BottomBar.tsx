@@ -49,7 +49,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
       <div
         className={`${isVisible ? 'pointer-events-auto' : 'pointer-events-none'} w-full max-w-md shadow-lg rounded-3xl px-2 py-2 flex items-center justify-between border transition-colors duration-200 ${
           isDark
-            ? 'bg-[#181A20] border-slate-800 text-white'
+            ? 'bg-[#1E1F20] border-white/10 text-[#E3E3E3]'
             : 'bg-white border-slate-200 text-slate-800'
         }`}
       >

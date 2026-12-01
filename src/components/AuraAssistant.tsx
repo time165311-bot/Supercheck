@@ -39,6 +39,7 @@ import {
   matchMedicalItemName,
   findBestMedicalMatches,
   findFuzzyDrugOrItemMatches,
+  findMatchingSubItemIndex,
   extractSignificantNumbers,
   sanitizeItemName,
 } from '../utils/itemUtils';
@@ -186,6 +187,7 @@ interface AuraAssistantProps {
   onAddNewItem?: (arg: {
     category: 'equipment' | 'drug' | 'bag' | 'cart' | 'ambulance';
     name: string;
+    subItemLabel?: string;
     groupOrRoom?: string;
     qty?: string;
     unit?: string;
@@ -536,10 +538,13 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
     setScanProgress(null);
   };
 
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+
   useEffect(() => {
     isOpenRef.current = isOpen;
-    if (onOpenChange) onOpenChange(isOpen);
-  }, [isOpen, onOpenChange]);
+    if (onOpenChangeRef.current) onOpenChangeRef.current(isOpen);
+  }, [isOpen]);
 
   const [isAnimating, setIsAnimating] = useState(false);
   const [viewportMetrics, setViewportMetrics] = useState<{ height: number; offsetTop: number } | null>(null);
@@ -1491,6 +1496,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       locationLabel: string;
       status?: string;
       codes?: string[];
+      subItems?: string[];
       subExps?: Array<{ label?: string; exp?: string; hasNoExp?: boolean }>;
     }> = [];
 
@@ -1534,6 +1540,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             locationLabel: `${catLabel} (${gName})`,
             status: chk.result || 'รอตรวจ',
             codes: [it.code, it.id, it.no ? String(it.no) : ''].filter(Boolean),
+            subItems: Array.isArray(it.subItems) ? it.subItems : undefined,
             subExps: Array.isArray(it.subExps) ? it.subExps : undefined,
           });
         });
@@ -2153,6 +2160,12 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             spec: String(it.spec || ''),
             qty: String(it.unitText || it.qty || '1'),
             exp: String(chk.exp || it.exp || '-'),
+            ...(Array.isArray(it.subItems) && it.subItems.length > 0 ? { subItems: it.subItems } : {}),
+            ...(Array.isArray(it.subExps) && it.subExps.length > 0
+              ? {
+                  subExps: it.subExps.map((se: any) => `${se.label || ''}:${se.exp || '-'}`),
+                }
+              : {}),
             location: `${catLabel} (${gName})`,
             groupName: gName,
             status: String(chk.result || 'รอตรวจ'),
@@ -3614,29 +3627,59 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           };
         };
 
-        const normalizeSubAlias = (v: string) =>
-          v
-            .toLowerCase()
-            .replace(/ทรีเวย์|three[\s_-]*way|3[\s_-]*way/g, 'tway')
-            .replace(/t[\s_-]*way/g, 'tway')
-            .replace(/[^a-z0-9ก-๙]+/g, '');
-
         const inferSubItemLabel = (
-          item: { subExps?: Array<{ label?: string; exp?: string; hasNoExp?: boolean }> },
+          item: {
+            name?: string;
+            subItems?: string[];
+            subExps?: Array<{ label?: string; exp?: string; hasNoExp?: boolean }>;
+          },
           rawQuery: string,
           explicitSub?: string
         ): string | undefined => {
           const cleanExplicit = explicitSub?.trim();
-          if (cleanExplicit) return cleanExplicit;
-          if (!Array.isArray(item.subExps) || item.subExps.length === 0) return undefined;
-          const normQuery = normalizeSubAlias(rawQuery);
-          if (!normQuery) return undefined;
-          const hit = item.subExps.find((se) => {
-            const lbl = String(se.label || '').trim();
-            const normLbl = normalizeSubAlias(lbl);
-            return Boolean(normLbl && (normQuery.includes(normLbl) || normLbl.includes(normQuery)));
-          });
-          return hit?.label ? String(hit.label).trim() : undefined;
+          const labels: string[] = [];
+          if (Array.isArray(item.subExps)) {
+            item.subExps.forEach((se) => {
+              const l = String(se?.label || '').trim();
+              if (l && !labels.includes(l)) labels.push(l);
+            });
+          }
+          if (Array.isArray(item.subItems)) {
+            item.subItems.forEach((l) => {
+              const clean = String(l || '').trim();
+              if (clean && !labels.includes(clean)) labels.push(clean);
+            });
+          }
+
+          if (cleanExplicit) {
+            const idx = findMatchingSubItemIndex(labels, cleanExplicit);
+            return idx >= 0 ? labels[idx] : cleanExplicit;
+          }
+          if (labels.length === 0) return undefined;
+
+          const explicitTokenMatch = rawQuery.match(
+            /(?:เบอร์|ขนาด|ไซส์|ไซด์|no\.?)\s*([0-9]+(?:\.[0-9]+)?|[a-zก-๙0-9.-]+)/i
+          );
+          if (explicitTokenMatch?.[1]) {
+            const idx = findMatchingSubItemIndex(labels, explicitTokenMatch[1]);
+            if (idx >= 0) return labels[idx];
+            return explicitTokenMatch[1].trim();
+          }
+
+          const idxDirect = findMatchingSubItemIndex(labels, rawQuery);
+          if (idxDirect >= 0) return labels[idxDirect];
+
+          const queryTokens = rawQuery.trim().split(/[\s,]+/).filter(Boolean);
+          for (const tok of queryTokens) {
+            const idx = findMatchingSubItemIndex(labels, tok);
+            if (idx >= 0) return labels[idx];
+          }
+
+          const trailingNum = rawQuery.match(/\b(\d+(?:\.\d+)?)\b\s*$/);
+          if (trailingNum?.[1] && item.name && !item.name.includes(trailingNum[1])) {
+            return trailingNum[1];
+          }
+          return undefined;
         };
 
         const memoryCalls = returnedCalls.filter((c) => c.name === 'save_ward_memory');
@@ -3818,19 +3861,18 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               }).map((r) => r.item);
             }
             if (matched.length === 0) {
-              const normRawSub = normalizeSubAlias(rawCombined);
-              const normExpandedSub = normalizeSubAlias(memoryExpandedName);
-              const subHits = candidatePool.filter((c) =>
-                Array.isArray(c.subExps) &&
-                c.subExps.some((se) => {
-                  const normLbl = normalizeSubAlias(String(se.label || ''));
-                  return Boolean(
-                    normLbl &&
-                      ((normRawSub && (normRawSub.includes(normLbl) || normLbl.includes(normRawSub))) ||
-                        (normExpandedSub && (normExpandedSub.includes(normLbl) || normLbl.includes(normExpandedSub))))
-                  );
-                })
-              );
+              const subHits = candidatePool.filter((c) => {
+                const labels = [
+                  ...(Array.isArray(c.subExps) ? c.subExps.map((se) => String(se.label || '')) : []),
+                  ...(Array.isArray(c.subItems) ? c.subItems.map((s) => String(s || '')) : []),
+                ].filter(Boolean);
+                if (labels.length === 0) return false;
+                return (
+                  findMatchingSubItemIndex(labels, rawCombined) >= 0 ||
+                  findMatchingSubItemIndex(labels, memoryExpandedName) >= 0 ||
+                  (reqItem.subItemLabel ? findMatchingSubItemIndex(labels, reqItem.subItemLabel) >= 0 : false)
+                );
+              });
               if (subHits.length > 0) matched = subHits;
             }
 
@@ -4169,6 +4211,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                 const addRes = await onAddNewItem({
                   category: resolvedCat,
                   name: itemName,
+                  subItemLabel: args?.subItemLabel ? String(args.subItemLabel).trim() : undefined,
                   groupOrRoom: args?.groupOrRoom,
                   qty: args?.qty,
                   unit: args?.unit,
@@ -4443,7 +4486,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       isOpenRef.current = true;
       setIsOpen(true);
       setTimeout(() => setIsAnimating(true), 10);
-      if (onOpenChange) onOpenChange(true);
+      if (onOpenChangeRef.current) onOpenChangeRef.current(true);
       setPendingScanMode(requestedMode);
       if (requestedMode === 'audit-paper') {
         setInputMessage((prev) => prev.trim() ? prev : 'ช่วยสแกนใบตรวจเช็กยอดจากรูปนี้ให้หน่อย');
@@ -4456,7 +4499,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
     };
     window.addEventListener('open_aura_scan', onOpenAuraScan);
     return () => window.removeEventListener('open_aura_scan', onOpenAuraScan);
-  }, [onOpenChange]);
+  }, []);
 
   // Stop speech and reset state immediately when chat is closed
   const handleClose = () => {
@@ -4490,11 +4533,11 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
     return (
       <div
         className={`px-3 py-2 border-t transition-colors ${
-          isDarkMode ? 'bg-[#131314] border-[#222327]' : 'bg-slate-50/90 border-slate-100'
+          isDarkMode ? 'bg-[#131314] border-white/10' : 'bg-slate-50 border-slate-200'
         }`}
       >
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-          {/* 📸 ใส่รูปครุภัณฑ์ตามเลขในภาพ */}
+          {/* 1. ใส่รูปตามเลข */}
           <button
             type="button"
             disabled={isLoading || Boolean(dbActionStatus)}
@@ -4505,15 +4548,15 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             }}
             className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold whitespace-nowrap transition active:scale-95 cursor-pointer disabled:opacity-50 ${
               isDarkMode
-                ? 'bg-blue-950/40 border-blue-500/40 text-blue-300 hover:bg-blue-900/50'
-                : 'bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100'
+                ? 'bg-[#1E1F20] border-white/10 text-[#A8C7FA] hover:bg-[#282A2C]'
+                : 'bg-white border-slate-200 text-blue-700 hover:bg-blue-50'
             }`}
           >
-            <Camera size={13} className="text-blue-500 shrink-0" />
-            <span>📸 ใส่รูปครุตามเลขในภาพ</span>
+            <Camera size={13} className="shrink-0" />
+            <span>ใส่รูปตามเลข</span>
           </button>
 
-          {/* 📄 สแกนใบตารางครุภัณฑ์ */}
+          {/* 2. สแกนตาราง */}
           <button
             type="button"
             disabled={isLoading || Boolean(dbActionStatus)}
@@ -4524,57 +4567,27 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             }}
             className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold whitespace-nowrap transition active:scale-95 cursor-pointer disabled:opacity-50 ${
               isDarkMode
-                ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/50'
-                : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                ? 'bg-[#1E1F20] border-white/10 text-[#81C995] hover:bg-[#282A2C]'
+                : 'bg-white border-slate-200 text-emerald-700 hover:bg-emerald-50'
             }`}
           >
-            <FileText size={13} className="text-emerald-500 shrink-0" />
-            <span>📄 สแกนตารางครุภัณฑ์</span>
+            <FileText size={13} className="shrink-0" />
+            <span>สแกนตาราง</span>
           </button>
 
-          {/* 🔍 เช็กครุภัณฑ์ที่ยังขาดรูป */}
-          <button
-            type="button"
-            disabled={isLoading || Boolean(dbActionStatus)}
-            onClick={handleCheckMissingEquipmentImages}
-            className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold whitespace-nowrap transition active:scale-95 cursor-pointer disabled:opacity-50 ${
-              isDarkMode
-                ? 'bg-indigo-950/40 border-indigo-500/40 text-indigo-300 hover:bg-indigo-900/50'
-                : 'bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100'
-            }`}
-          >
-            <Sparkles size={13} className="text-indigo-400 shrink-0" />
-            <span>🔍 เช็กครุภัณฑ์ที่ยังขาดรูป</span>
-          </button>
-
-          {/* ⚠️ เช็กของใกล้หมดอายุ */}
+          {/* 3. เช็กของใกล้หมดอายุ */}
           <button
             type="button"
             disabled={isLoading || Boolean(dbActionStatus)}
             onClick={() => handleQuickChip('เช็กยาและเวชภัณฑ์ใกล้หมดอายุและของเหลือน้อย')}
             className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold whitespace-nowrap transition active:scale-95 cursor-pointer disabled:opacity-50 ${
               isDarkMode
-                ? 'bg-amber-950/40 border-amber-500/40 text-amber-300 hover:bg-amber-900/50'
-                : 'bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100'
+                ? 'bg-[#1E1F20] border-white/10 text-[#FDD663] hover:bg-[#282A2C]'
+                : 'bg-white border-slate-200 text-amber-700 hover:bg-amber-50'
             }`}
           >
-            <AlertTriangle size={13} className="text-amber-500 shrink-0" />
-            <span>⚠️ เช็กของใกล้หมด</span>
-          </button>
-
-          {/* 📋 สรุปส่งเวร */}
-          <button
-            type="button"
-            disabled={isLoading || Boolean(dbActionStatus)}
-            onClick={handleGenerateShiftHandover}
-            className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold whitespace-nowrap transition active:scale-95 cursor-pointer disabled:opacity-50 ${
-              isDarkMode
-                ? 'bg-[#1E1F20] border-[#2F3136] text-[#E3E3E3] hover:bg-[#282A2C]'
-                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <Compass size={13} className={isDarkMode ? 'text-[#A8C7FA]' : 'text-blue-600'} />
-            <span>สรุปส่งเวร</span>
+            <AlertTriangle size={13} className="shrink-0" />
+            <span>เช็กของใกล้หมดอายุ</span>
           </button>
         </div>
       </div>

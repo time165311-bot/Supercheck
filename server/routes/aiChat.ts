@@ -129,6 +129,8 @@ export function extractEmergencyCatalog(rawContext: any, key: 'bags' | 'carts' |
       };
       if (it.no) entry.no = String(it.no);
       if (it.groupName) entry.grp = String(it.groupName);
+      if (Array.isArray(it.subItems) && it.subItems.length > 0) entry.subItems = it.subItems;
+      if (Array.isArray(it.subExps) && it.subExps.length > 0) entry.subExps = it.subExps;
       if (loc && loc !== defaultLoc) entry.loc = loc;
       if (status && status !== 'รอตรวจ') entry.st = status;
       if (spec) entry.spec = spec;
@@ -673,8 +675,10 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
   * Angiocath = Jelco = IV Catheter (เข็มเปิดเส้น)
   * BVM = Ambu bag (ลูกบีบช่วยหายใจ)
 
-[กฎเหล็กการตรวจสอบขนาด/ไซส์ (Strict Size & Gauge Verification)]
-- ทุกครั้งที่มีตัวเลขขนาด ไซส์ เกจ หรือความจุ (เช่น No. 7.0, 7.5, 8.0, 18G, 20G, 22G, 3 ml, 10 ml, 500 ml, 1000 ml) ต้องตรวจสอบให้ตรงกัน 100% ห้ามจับคู่หรือแก้ไขข้ามขนาดเด็ดขาด!
+[กฎเหล็กการตรวจสอบขนาด/ไซส์ และรายการย่อย (Strict Size & Sub-Item Intelligence)]
+- ทุกครั้งที่มีตัวเลขขนาด ไซส์ เกจ หรือความจุ (เช่น No.6.5, 7.0, 7.5, 8.0, 18G, 20G, 22G, 3 ml, 10 ml, 500 ml, 1000 ml) ต้องตรวจสอบให้ตรงกัน 100% ห้ามจับคู่หรือแก้ไขข้ามขนาดเด็ดขาด (เช่น เบอร์ 6 กับ 6.5 คือคนละขนาด!)
+- รองรับคำเรียกยืดหยุ่นของ subItems (เช่น "6.5", "No.6.5", "เบอร์ 6.5" ตรงกับ "No.6.5"; "Three-way" ตรงกับ "T-way") และให้ใส่ค่า subItemLabel ลงใน batch_update_items / update_item_expiry / add_new_item เสมอเมื่อผู้ใช้ระบุขนาดหรือชิ้นย่อยของรายการหลัก (เช่น Endotracheal tube, Blade Laryngoscope, Ambu bag, Extension tube)
+- หากผู้ใช้สั่งแก้ไขหรือเพิ่มขนาด/รายการย่อยที่ยังไม่มีใน subItems ของรายการหลัก (เช่น "เพิ่ม ET tube เบอร์ 6.5 EXP 01/01/2028" หรือ "แก้ ET tube เบอร์ 6.5") ให้เรียกใช้ batch_update_items หรือ add_new_item โดยระบุชื่อรายการหลักและ subItemLabel เพื่อแทรกเข้าไปใน subItems และ subExps ของรายการหลักนั้นทันที (ไม่ต้องสร้างการ์ดซ้ำ!)
 - หากผู้ใช้สั่งแก้ไขรายการที่มีหลายขนาดโดยไม่ได้ระบุขนาดชัดเจน ห้ามเดาขนาด ให้ถามยืนยันขนาดก่อนเสมอ
 
 [เจตนาและ Function Calling — เรียกใช้ Universal Action Tools เฉพาะเมื่อผู้ใช้สั่งดำเนินการจริงเท่านั้น]
@@ -683,7 +687,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
   * สั่งแก้ไข/เปลี่ยน/อัปเดตวันหมดอายุ (EXP) รายการเดียว -> ใช้ batch_update_items หรือ update_item_expiry ทันที! ห้ามตอบข้อความยืนยันโดยไม่เรียก Tool เด็ดขาด!
   * สั่งลบเฉพาะรายการ (เช่น "ลบ 11. T-piece / Tube ในเป๋า", "ลบ Laryngoscope ในรถพยาบาล", "ลบเครื่อง suction ห้อง OR1", "ลบยา Morphine") -> เรียกใช้ delete_specific_items ทันที! (ห้ามเรียก delete_all_items เด็ดขาด!)
   * สั่งแก้ไขข้อมูล เปลี่ยนจำนวน เปลี่ยนชื่อ แจ้งชำรุด ปรับสถานะ หรือย้ายห้อง/หมวดหมู่ -> เรียกใช้ batch_update_items หรือ update_specific_item ทันที!
-  * สั่งเพิ่มรายการใหม่เข้าคลังยา, กระเป๋าฉุกเฉิน, รถฉุกเฉิน, รถพยาบาล หรือครุภัณฑ์ห้อง OR -> เรียกใช้ add_new_item ทันที!
+  * สั่งเพิ่มรายการใหม่ หรือเพิ่มขนาดย่อย (subItemLabel) เข้าคลังยา, กระเป๋าฉุกเฉิน, รถฉุกเฉิน, รถพยาบาล หรือครุภัณฑ์ห้อง OR -> เรียกใช้ add_new_item ทันที!
   * สั่งเปลี่ยนหน้าจอ เปิดห้อง เปิดรายงาน PDF หรือเปิดเมนู Google Sheets -> เรียกใช้ navigate_or_export ทันที!
   * สั่งลบทั้งหมดทั้งหมวดหมู่ (เช่น "ลบของในครุออกให้หมด", "ลบกระเป๋าทั้งหมด", "ล้างคลังยาทั้งหมด") -> เรียกใช้ delete_all_items เท่านั้น!
   * สั่งล้างตารางผลตรวจเช็กรายสัปดาห์ (เช่น "ล้างตาราง", "เริ่มตรวจเช็คใหม่") -> เรียกใช้ resetChecklist
@@ -856,7 +860,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
         {
           name: 'add_new_item',
           description:
-            'เพิ่มรายการใหม่เข้าคลังยา, กระเป๋าฉุกเฉิน, รถฉุกเฉิน, รถพยาบาลฉุกเฉิน หรือครุภัณฑ์ห้องผ่าตัด',
+            'เพิ่มรายการใหม่ หรือเพิ่มขนาด/ชิ้นย่อยใหม่เข้าไปในรายการหลักที่มีหลายขนาด (เช่น เพิ่ม ET tube เบอร์ 6.5) เข้าคลังยา, กระเป๋าฉุกเฉิน, รถฉุกเฉิน, รถพยาบาลฉุกเฉิน หรือครุภัณฑ์ห้องผ่าตัด',
           parameters: {
             type: Type.OBJECT,
             properties: {
@@ -864,7 +868,11 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
                 type: Type.STRING,
                 description: 'หมวดเป้าหมาย: equipment, drug, bag, cart, ambulance',
               },
-              name: { type: Type.STRING, description: 'ชื่อรายการยา/อุปกรณ์/ครุภัณฑ์ที่ต้องการเพิ่ม' },
+              name: { type: Type.STRING, description: 'ชื่อรายการหลัก ยา/อุปกรณ์/ครุภัณฑ์ที่ต้องการเพิ่ม' },
+              subItemLabel: {
+                type: Type.STRING,
+                description: 'ชื่อชิ้นย่อยหรือเบอร์กรณีเพิ่มขนาดย่อยเข้าไปในรายการหลักเดิม (เช่น "No.6.5", "6.5", "เด็ก")',
+              },
               groupOrRoom: {
                 type: Type.STRING,
                 description: 'ชื่อห้อง OR (เช่น or1, or2, pacu) หรือกลุ่มอุปกรณ์ (เช่น Airway, ยาฉุกเฉิน)',

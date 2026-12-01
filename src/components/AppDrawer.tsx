@@ -207,7 +207,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                     </div>
                   </div>
                   <span className="px-2.5 py-1 rounded-xl bg-[#1877f2] text-white font-bold text-[11px] shrink-0 hover:bg-[#166fe5] transition shadow-2xs">
-                    ดูโปรไฟล์
+                    แก้ไขโปรไฟล์
                   </span>
                 </div>
               )}

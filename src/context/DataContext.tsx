@@ -51,13 +51,18 @@ import {
   KNOWN_WARDS_STORAGE_KEY,
   generatePinSalt,
   getActiveWardIdFromStorage,
+  getKnownWardsForUid,
   hashPinWithSalt,
   isDefaultWard,
+  isPersonalScopeId,
   isValidFourDigitPin,
+  isValidScopeId,
   isValidWardCodeInput,
   isWardSessionUnlocked,
   resolveWardId,
   saveActiveWardIdToStorage,
+  saveKnownWardsForUid,
+  saveLastWorkspaceForUid,
   setWardSessionUnlocked,
   verifyPinHash,
 } from '../utils/wardUtils';
@@ -389,6 +394,10 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // 100% Real-Time Firestore Listener on `wards/{wardId}` (Desktop, Mobile & Incognito)
   useEffect(() => {
     const wardId = resolveWardId(activeChannelId);
+    if (!wardId) {
+      setWardSyncReady(false);
+      return;
+    }
     const isMaster = isDefaultWard(wardId);
     let cancelled = false;
     let unsubscribe: (() => void) | undefined;
@@ -652,6 +661,14 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const activeChannel = React.useMemo(() => {
     const resolved = resolveWardId(activeChannelId);
+    if (isPersonalScopeId(resolved)) {
+      return {
+        id: resolved,
+        name: 'พื้นที่ส่วนตัว (Personal)',
+        isDefault: false,
+        createdAt: new Date().toISOString(),
+      };
+    }
     const found = channels.find((c) => resolveWardId(c.id) === resolved);
     if (found) return found;
     return {
@@ -666,20 +683,22 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const resolved = saveActiveWardIdToStorage(id);
     setActiveChannelIdState(resolved);
 
-    setChannels((prev) => {
-      if (prev.some((c) => resolveWardId(c.id) === resolved)) return prev;
-      const next = ensureMasterWardIncluded([
-        ...prev,
-        {
-          id: resolved,
-          name: resolved === DEFAULT_WARD_ID ? DEFAULT_CHANNELS[0].name : `ห้องวอร์ด ${resolved}`,
-          isDefault: resolved === DEFAULT_WARD_ID,
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-      persistKnownWards(next);
-      return next;
-    });
+    if (resolved && !isPersonalScopeId(resolved)) {
+      setChannels((prev) => {
+        if (prev.some((c) => resolveWardId(c.id) === resolved)) return prev;
+        const next = ensureMasterWardIncluded([
+          ...prev,
+          {
+            id: resolved,
+            name: resolved === DEFAULT_WARD_ID ? DEFAULT_CHANNELS[0].name : `ห้องวอร์ด ${resolved}`,
+            isDefault: resolved === DEFAULT_WARD_ID,
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+        persistKnownWards(next);
+        return next;
+      });
+    }
 
     if (typeof window !== 'undefined') {
       const key = getChannelDbKey(resolved);
@@ -707,7 +726,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (!rawTrimmed) {
         return { ok: false, wardId: activeChannelId, error: 'กรุณาระบุรหัสห้องวอร์ด' };
       }
-      if (!isValidWardCodeInput(rawTrimmed)) {
+      if (!isValidScopeId(rawTrimmed)) {
         return {
           ok: false,
           wardId: activeChannelId,
@@ -716,12 +735,17 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }
 
       const targetWardId = resolveWardId(rawTrimmed);
+      const isPersonal = isPersonalScopeId(targetWardId);
       const existingRemote = await fetchChannelDataFromFirebase(targetWardId).catch(() => null);
 
       let displayName =
         options?.name?.trim() ||
         existingRemote?.name ||
-        (targetWardId === DEFAULT_WARD_ID ? DEFAULT_CHANNELS[0].name : `ห้องวอร์ด ${targetWardId}`);
+        (isPersonal
+          ? 'พื้นที่ส่วนตัว (Personal)'
+          : targetWardId === DEFAULT_WARD_ID
+          ? DEFAULT_CHANNELS[0].name
+          : `ห้องวอร์ด ${targetWardId}`);
 
       if (!existingRemote) {
         const masterData = getStored<ChannelData | null>(getChannelDbKey(DEFAULT_WARD_ID), null);
@@ -739,22 +763,39 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         });
       }
 
-      setChannels((prev) => {
-        const hasWard = prev.some((c) => resolveWardId(c.id) === targetWardId);
-        const next = hasWard
-          ? prev.map((c) => (resolveWardId(c.id) === targetWardId ? { ...c, name: displayName } : c))
-          : ensureMasterWardIncluded([
-              ...prev,
-              {
-                id: targetWardId,
-                name: displayName,
-                isDefault: targetWardId === DEFAULT_WARD_ID,
-                createdAt: new Date().toISOString(),
-              },
-            ]);
-        persistKnownWards(next);
-        return next;
-      });
+      if (!isPersonal) {
+        setChannels((prev) => {
+          const hasWard = prev.some((c) => resolveWardId(c.id) === targetWardId);
+          const next = hasWard
+            ? prev.map((c) => (resolveWardId(c.id) === targetWardId ? { ...c, name: displayName } : c))
+            : ensureMasterWardIncluded([
+                ...prev,
+                {
+                  id: targetWardId,
+                  name: displayName,
+                  isDefault: targetWardId === DEFAULT_WARD_ID,
+                  createdAt: new Date().toISOString(),
+                },
+              ]);
+          persistKnownWards(next);
+          if (auth.currentUser?.uid) {
+            const uidKnown = getKnownWardsForUid(auth.currentUser.uid);
+            const mergedUidWards = ensureMasterWardIncluded([...uidKnown, ...next]);
+            saveKnownWardsForUid(auth.currentUser.uid, mergedUidWards);
+          }
+          return next;
+        });
+      }
+
+      if (auth.currentUser?.uid) {
+        saveLastWorkspaceForUid(auth.currentUser.uid, {
+          mode: isPersonal ? 'personal' : 'ward',
+          scopeId: targetWardId,
+          wardCode: isPersonal ? undefined : targetWardId,
+          label: displayName,
+          updatedAt: new Date().toISOString(),
+        });
+      }
 
       setActiveChannelId(targetWardId);
       return { ok: true, wardId: targetWardId };
@@ -1217,6 +1258,11 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const wardId = resolveWardId(activeChannelId);
     firestoreLocksRef.current = null;
     serverLocksRef.current = null;
+    if (!wardId) {
+      setWardPermissionLocks(DEFAULT_WARD_PERMISSION_LOCKS);
+      setTrashItems([]);
+      return;
+    }
 
     let active = true;
     const unsubLocks = subscribeWardAdminLocks(wardId, (locks) => {

@@ -7,7 +7,7 @@ import { resolveWardId } from './wardUtils';
  * never mixes drugs, equipment, checklists, or chat histories across wards.
  */
 export function getChannelStorageKeys(channelId: string) {
-  const safeId = resolveWardId(channelId);
+  const safeId = resolveWardId(channelId) || 'unselected';
   return {
     LISTS: `anesthesia_lists_${safeId}`,
     CHECKS: `anesthesia_checks_${safeId}`,

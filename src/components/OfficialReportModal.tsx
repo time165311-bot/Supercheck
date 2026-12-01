@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Printer,
   X,
@@ -402,9 +402,6 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
-  const [modalContentWidth, setModalContentWidth] = useState<number>(
-    typeof window !== 'undefined' ? window.innerWidth : 1120
-  );
 
   // Mouse Drag-to-Scroll (Pan) states & handlers for desktop A4 paper
   const [isMouseDragging, setIsMouseDragging] = useState(false);
@@ -439,64 +436,17 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     }
   }, [initialCategory, initialDrugSubCategory, initialWeek, initialWeekDates, initialRoundId, isOpen]);
 
-  // Reset scroll position to top-left corner whenever switching to 100% actual size
+  // Reset scroll position to top-left corner whenever toggling paper width
   useEffect(() => {
-    if (!isFitToScreen && scrollContainerRef.current) {
+    if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
       scrollContainerRef.current.scrollLeft = 0;
     }
   }, [isFitToScreen]);
 
   const handleToggleFitToScreen = () => {
-    setIsFitToScreen((prev) => {
-      const next = !prev;
-      if (!next && scrollContainerRef.current) {
-        scrollContainerRef.current.scrollTop = 0;
-        scrollContainerRef.current.scrollLeft = 0;
-      }
-      return next;
-    });
+    setIsFitToScreen((prev) => !prev);
   };
-
-  // Lightweight viewport width measurement for responsive paper zoom (no height ResizeObserver needed in normal flow)
-  useLayoutEffect(() => {
-    if (!isOpen) return;
-
-    let rafId: number | null = null;
-    const measureWidth = () => {
-      if (scrollContainerRef.current) {
-        const cw = scrollContainerRef.current.clientWidth;
-        if (cw > 0) {
-          setModalContentWidth((prev) => (Math.abs(prev - cw) > 1 ? cw : prev));
-        }
-      }
-    };
-
-    const scheduleMeasure = () => {
-      if (rafId !== null) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        measureWidth();
-      });
-    };
-
-    measureWidth();
-    const timer = setTimeout(measureWidth, 60);
-
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined' && scrollContainerRef.current) {
-      ro = new ResizeObserver(scheduleMeasure);
-      ro.observe(scrollContainerRef.current);
-    }
-
-    window.addEventListener('resize', scheduleMeasure);
-    return () => {
-      if (rafId !== null) cancelAnimationFrame(rafId);
-      clearTimeout(timer);
-      if (ro) ro.disconnect();
-      window.removeEventListener('resize', scheduleMeasure);
-    };
-  }, [isOpen, selectedCategory, isFitToScreen]);
 
   const resolvedDrugs: DrugItem[] = useMemo(() => {
     if (propDrugs && propDrugs.length > 0) return propDrugs;
@@ -714,11 +664,6 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   }, [currentUser]);
 
   if (!isOpen) return null;
-
-  // Base Paper Width for clean A4 printing without font reflow
-  const basePaperWidth = 1120;
-  const availableContentWidth = Math.max(280, modalContentWidth - 16);
-  const scaleFactor = isFitToScreen ? Math.min(1, availableContentWidth / basePaperWidth) : 1;
 
   const handlePrintPdf = () => {
     setIsPrinting(true);
@@ -1439,7 +1384,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                   }`}
                 >
                   <Scaling className="w-3.5 h-3.5" />
-                  <span>{isFitToScreen ? 'พอดีความกว้างจอ' : 'ขนาดจริง 100%'}</span>
+                  <span>{isFitToScreen ? 'กระดาษ A4 มาตรฐาน' : 'กระดาษแนวนอนกว้าง'}</span>
                 </button>
 
                 {(selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance') && (
@@ -1474,55 +1419,43 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           </div>
         )}
 
-        {/* Full-Height Smooth Document Viewer Area */}
+        {/* Full-Height Native Pinch-to-Zoom & Natural Scroll Document Viewer */}
         <div
           ref={scrollContainerRef}
           onMouseDown={handleMouseDown}
-          className="paper-viewport-area paper-scroll-viewport report-viewport-area w-full flex-1 bg-slate-200/80 dark:bg-slate-950 p-2 sm:p-4"
+          className="paper-viewport-area paper-scroll-viewport report-viewport-area w-full flex-1 overflow-auto touch-pan-x touch-pan-y bg-slate-100 dark:bg-slate-900 p-2 sm:p-4"
           style={{
             flex: 1,
-            overflowX: 'auto',
-            overflowY: 'auto',
             overscrollBehavior: 'contain',
             position: 'relative',
             width: '100%',
             height: '100%',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: isFitToScreen ? 'center' : 'flex-start',
-            justifyContent: 'flex-start',
             boxSizing: 'border-box',
             paddingBottom: 'calc(88px + env(safe-area-inset-bottom, 0px))',
             touchAction: 'pan-x pan-y pinch-zoom',
-            cursor: isFitToScreen ? 'default' : (isMouseDragging ? 'grabbing' : 'grab'),
+            cursor: isMouseDragging ? 'grabbing' : 'grab',
             userSelect: isMouseDragging ? 'none' : 'auto',
           }}
         >
-          {/* Normal-Flow A4 Paper Holder (Uses CSS zoom instead of transform:scale + position:absolute to eliminate mobile white cutouts and scroll lag) */}
+          {/* Normal-Flow Standard A4 Paper Holder (No transform:scale or CSS zoom -> zero mobile GPU freeze/flicker) */}
           <div
-            className="a4-paper-holder w-full"
+            className="a4-paper-holder mx-auto w-fit sm:w-full"
             style={{
-              width: '100%',
-              display: 'flex',
-              justifyContent: isFitToScreen ? 'center' : 'flex-start',
-              alignItems: 'flex-start',
               position: 'relative',
               boxSizing: 'border-box',
-              overflow: 'visible',
-              flexShrink: 0,
             }}
           >
             <div
               id="printable-report"
               ref={sheetRef}
-              className="a4-paper-sheet a4-paper-wrapper bg-white text-gray-900 rounded-xl space-y-6"
+              className={`a4-paper-sheet a4-paper-wrapper bg-white text-gray-900 rounded-xl space-y-6 mx-auto ${
+                isFitToScreen
+                  ? 'w-[210mm] min-w-[800px] lg:w-full lg:max-w-[1120px]'
+                  : 'w-[297mm] min-w-[1120px]'
+              }`}
               style={{
-                width: isFitToScreen && scaleFactor >= 1 ? '100%' : '1120px',
-                minWidth: isFitToScreen && scaleFactor >= 1 ? '100%' : '1120px',
-                maxWidth: isFitToScreen && scaleFactor >= 1 ? '100%' : 'none',
-                zoom: isFitToScreen && scaleFactor < 1 ? scaleFactor : 1,
                 background: '#ffffff',
-                border: '1px solid #e2e8f0',
+                border: '1px solid #cbd5e1',
                 boxShadow: 'none',
                 borderRadius: '12px',
                 boxSizing: 'border-box',
@@ -1615,19 +1548,19 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
             paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))',
           }}
         >
-          <div className="pointer-events-auto flex items-center gap-2 p-1.5 rounded-2xl bg-white/95 dark:bg-[#181A20]/95 border border-slate-200 dark:border-slate-700 shadow-xl max-w-full">
+          <div className="pointer-events-auto flex items-center gap-2 p-1.5 rounded-2xl bg-white dark:bg-[#181A20] border border-slate-200 dark:border-slate-700 shadow-sm max-w-full">
             <button
               type="button"
               onClick={handleToggleFitToScreen}
               className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-bold border transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
                 isFitToScreen
                   ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-                  : 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
+                  : 'bg-indigo-600 text-white border-indigo-700'
               }`}
-              title={isFitToScreen ? 'สลับเป็นขนาดจริง 100% (เลื่อนดูซ้าย-ขวาได้)' : 'สลับเป็นพอดีความกว้างจอ'}
+              title={isFitToScreen ? 'ขยายความกว้างกระดาษเต็มแนวนอน' : 'ปรับความกว้างเป็นขนาด A4 มาตรฐาน'}
             >
               {isFitToScreen ? <Maximize2 className="w-4 h-4 shrink-0" /> : <Minimize2 className="w-4 h-4 shrink-0" />}
-              <span>{isFitToScreen ? 'ขนาด 100%' : 'พอดีจอ'}</span>
+              <span>{isFitToScreen ? 'ขยายกว้าง' : 'ขนาด A4'}</span>
             </button>
 
             <button
@@ -1797,8 +1730,14 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           max-width: 100% !important;
         }
 
+        .report-perf-row {
+          content-visibility: auto;
+          contain-intrinsic-size: 40px;
+        }
+
         @media print {
           .no-print, button, select, header, footer { display: none !important; }
+          .report-perf-row, #printable-report tr { content-visibility: visible !important; }
           body, html { background: #fff !important; margin: 0 !important; padding: 0 !important; }
         }
       `}</style>

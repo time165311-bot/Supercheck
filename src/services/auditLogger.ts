@@ -57,8 +57,10 @@ export async function logAuditEvent(params: {
     const resolvedWard = resolveWardId(
       params.wardId || (params.details?.channelId as string) || getActiveWardIdFromStorage()
     );
+    if (!resolvedWard) return null;
     const resolvedUserId =
       params.userId ||
+      user?.uid ||
       user?.id ||
       (typeof window !== 'undefined' ? localStorage.getItem('user_id_default') : null) ||
       'usr_ward_staff';
@@ -121,7 +123,7 @@ export async function logAuditEvent(params: {
 }
 
 /**
- * Archives a full deleted item snapshot to `wards/{wardId}/trash` for Admin Restore
+ * Archives a full deleted item snapshot to `wards/{wardId}/trash` or personal trash for Admin Restore
  */
 export async function archiveDeletedItemToTrash(params: {
   wardId?: string;
@@ -136,6 +138,7 @@ export async function archiveDeletedItemToTrash(params: {
 }): Promise<string | null> {
   try {
     const resolvedWard = resolveWardId(params.wardId || getActiveWardIdFromStorage());
+    if (!resolvedWard) return null;
     const trashId = `trash_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const record: TrashItemRecord = {
       id: trashId,

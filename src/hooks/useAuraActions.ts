@@ -15,6 +15,9 @@ import {
   clearChannelEquipmentInFirebase,
   deleteChannelDrugItemInFirebase,
   deleteChannelEquipmentItemInFirebase,
+  fetchChannelDataFromFirebase,
+  fetchChannelDrugsFromFirebase,
+  fetchChannelEquipmentFromFirebase,
   saveBatchWardUpdatesToFirebase,
   saveChannelBatchDrugsToFirebase,
   saveChannelBatchEquipmentToFirebase,
@@ -35,6 +38,7 @@ import {
   getDeletedItemIds,
   makeItemTombstoneTokens,
   removeDeletedItemIds,
+  setDeletedItemIds,
   setStored,
   STORAGE_KEYS,
 } from '../services/storage';
@@ -43,7 +47,13 @@ import { getLocalClearedFlags, persistClearedFlags } from './useChannelSync';
 import { clearChannelCategory } from '../services/aiEngine';
 import { archiveDeletedItemToTrash, logAuditEvent } from '../services/auditLogger';
 import { sendInspectionToGas, buildReportSyncKey } from '../services/api';
-import { matchMedicalItemName, parseExpDateObj, getRealTargetCheckValue, sortItemsNaturally } from '../utils/itemUtils';
+import {
+  matchMedicalItemName,
+  parseExpDateObj,
+  getRealTargetCheckValue,
+  sortItemsNaturally,
+  upsertSubItemExpiryOnEquipmentItem,
+} from '../utils/itemUtils';
 import { normalizeExpDateToIso } from '../utils/dateUtils';
 import { getWednesdaysInfoForMonth, getWednesdaysIsoDates } from '../utils/wednesdayUtils';
 import { isDefaultWard, resolveWardId } from '../utils/wardUtils';
@@ -191,6 +201,94 @@ export function useAuraActions(params: UseAuraActionsParams) {
   equipmentRef.current = equipment;
   const globalChecksRef = useRef(globalChecks);
   globalChecksRef.current = globalChecks;
+
+  const fetchFreshWardSnapshotFromFirestore = useCallback(
+    async (channelId: string) => {
+      const fallbackEq: Record<string, EquipmentItem[]> = {};
+      Object.entries(equipmentRef.current || {}).forEach(([rId, arr]) => {
+        fallbackEq[rId] = [...(arr || [])];
+      });
+      const fallbackLists: Record<string, ListConfig> = { ...lists };
+      const fallbackGlobal: Record<string, Record<string, CheckItemState>> = {
+        ...(globalChecksRef.current || {}),
+      };
+      let freshDrugs = [...drugs];
+
+      try {
+        const [remoteWardDoc, remoteDrugs, remoteEq] = await Promise.all([
+          fetchChannelDataFromFirebase(channelId).catch(() => null),
+          fetchChannelDrugsFromFirebase(channelId).catch(() => null),
+          fetchChannelEquipmentFromFirebase(channelId).catch(() => null),
+        ]);
+
+        let freshTombstones = getDeletedItemIds(channelId);
+        if (Array.isArray(remoteWardDoc?.deletedItemIds)) {
+          freshTombstones = setDeletedItemIds(channelId, remoteWardDoc.deletedItemIds);
+        }
+        const tombstoneSet = new Set(freshTombstones);
+
+        const freshLists: Record<string, ListConfig> = { ...fallbackLists };
+        if (remoteWardDoc?.lists && typeof remoteWardDoc.lists === 'object') {
+          Object.entries(remoteWardDoc.lists as Record<string, ListConfig>).forEach(([catKey, cfg]) => {
+            if (cfg && typeof cfg === 'object' && cfg.groups && Object.keys(cfg.groups).length > 0) {
+              freshLists[catKey] = cfg;
+            }
+          });
+        }
+
+        const freshGlobal: Record<string, Record<string, CheckItemState>> = { ...fallbackGlobal };
+        if (remoteWardDoc?.globalChecks && typeof remoteWardDoc.globalChecks === 'object') {
+          Object.entries(remoteWardDoc.globalChecks as Record<string, Record<string, CheckItemState>>).forEach(
+            ([k, val]) => {
+              if (val && typeof val === 'object') {
+                freshGlobal[k] = val;
+              }
+            }
+          );
+        }
+
+        if (Array.isArray(remoteDrugs) && remoteDrugs.length > 0) {
+          freshDrugs = remoteDrugs.filter((d) => !tombstoneSet.has(d.id));
+        }
+
+        const freshEq: Record<string, EquipmentItem[]> = { ...fallbackEq };
+        if (Array.isArray(remoteEq) && remoteEq.length > 0) {
+          const roomItems = remoteEq.filter((it) => {
+            const t = String(it.type || 'room').toLowerCase();
+            return t !== 'bag' && t !== 'cart' && t !== 'ambulance' && (!it.id || !tombstoneSet.has(it.id));
+          });
+          if (roomItems.length > 0) {
+            const grouped: Record<string, EquipmentItem[]> = {};
+            roomItems.forEach((it) => {
+              const rId = String(it.roomId || 'anes').trim() || 'anes';
+              if (!grouped[rId]) grouped[rId] = [];
+              grouped[rId].push(it);
+            });
+            Object.entries(grouped).forEach(([rId, arr]) => {
+              freshEq[rId] = arr;
+            });
+          }
+        }
+
+        return {
+          freshDrugs,
+          freshEq,
+          freshLists,
+          freshGlobal,
+          freshTombstones,
+        };
+      } catch {
+        return {
+          freshDrugs,
+          freshEq: fallbackEq,
+          freshLists: fallbackLists,
+          freshGlobal: fallbackGlobal,
+          freshTombstones: getDeletedItemIds(channelId),
+        };
+      }
+    },
+    [drugs, lists]
+  );
 
   // Aura Smart Bulk Auto-Check Engine (100% Pass with true sub-item quantities & auto-calculated Wednesdays)
   const handleAuraBulkAutoCheck = useCallback(
@@ -687,12 +785,15 @@ export function useAuraActions(params: UseAuraActionsParams) {
         return normalizeExpDateToIso(raw) || raw;
       })();
 
+      const { freshDrugs, freshEq, freshLists, freshGlobal, freshTombstones } =
+        await fetchFreshWardSnapshotFromFirestore(channelId);
+
       if (arg.targetType === 'drug') {
         let updatedName = '';
         let prevSummary = '';
         let nextSummary = '';
         let updatedDrugItem: DrugItem | null = null;
-        const nextDrugs = drugs.map((d) => {
+        const nextDrugs = freshDrugs.map((d) => {
           if (d.id !== arg.itemId) return d;
           updatedName = cleanNewName || d.name;
           prevSummary = `คงเหลือ ${d.remaining}, EXP ${d.expDate || d.exp || '-'}`;
@@ -739,7 +840,9 @@ export function useAuraActions(params: UseAuraActionsParams) {
         setDrugs(nextDrugs);
         setStored(chKeys.DRUGS, nextDrugs);
         if (isMaster) setStored(STORAGE_KEYS.DRUGS, nextDrugs);
-        const dbSaved = await saveChannelDrugItemToFirebase(channelId, updatedDrugItem).catch(() => false);
+        const batchRes = await saveBatchWardUpdatesToFirebase(channelId, {
+          drugsToSave: [updatedDrugItem],
+        });
         void logAuditEvent({
           action: 'AURA_ACTION',
           targetCollection: 'drugs',
@@ -754,7 +857,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
             newExp: normalizedExp,
             lotNumber: arg.lotNumber,
             newQty: safeNewQty,
-            dbSaved,
+            dbSaved: batchRes.ok,
             source: 'AuraAssistant',
           },
           currentUser,
@@ -762,14 +865,14 @@ export function useAuraActions(params: UseAuraActionsParams) {
         return {
           success: true,
           updatedName,
-          dbSaved: Boolean(dbSaved),
-          ...(dbSaved ? {} : { error: 'ไม่สามารถบันทึกข้อมูลลง Firestore ได้ในขณะนี้' }),
+          dbSaved: batchRes.ok,
+          ...(batchRes.ok ? {} : { error: batchRes.error || 'ไม่สามารถบันทึกข้อมูลลง Firestore ได้ในขณะนี้' }),
         };
       }
 
       if (arg.targetType === 'bag' || arg.targetType === 'cart' || arg.targetType === 'ambulance') {
         const cat = arg.targetType;
-        const currentList = lists[cat];
+        const currentList = freshLists[cat];
         if (!currentList?.groups) return { success: false, updatedName: '', dbSaved: false };
 
         let updatedName = '';
@@ -785,7 +888,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
           const remainingInGroup: EquipmentItem[] = [];
           (gItems || []).forEach((it, idx) => {
             const itemKey = it.id || `${cat}_${gName}_${idx}`;
-            if (itemKey === arg.itemId || it.id === arg.itemId) {
+            if (!updatedEquipItem && (itemKey === arg.itemId || it.id === arg.itemId)) {
               updatedName = cleanNewName || it.name;
               matchedItemKey = itemKey;
               sourceGroup = gName;
@@ -797,58 +900,31 @@ export function useAuraActions(params: UseAuraActionsParams) {
                 : it.note;
               const targetGroup = safeMoveTo?.trim() || gName;
 
-              let updatedSubExps = it.subExps;
-              if (normalizedExp && Array.isArray(it.subExps) && it.subExps.length > 0) {
-                const subQuery = (arg.subItemLabel || '').trim().toLowerCase();
-                if (subQuery) {
-                  const normalizeSubTok = (v: string) =>
-                    v
-                      .toLowerCase()
-                      .replace(/ทรีเวย์|three[\s_-]*way|3[\s_-]*way/g, 'tway')
-                      .replace(/t[\s_-]*way/g, 'tway')
-                      .replace(/[^a-z0-9ก-๙]+/g, '');
-                  const normSubQuery = normalizeSubTok(subQuery);
-                  let matchedAnySub = false;
-                  updatedSubExps = it.subExps.map((se) => {
-                    const lbl = String(se.label || '').trim().toLowerCase();
-                    const normLbl = normalizeSubTok(lbl);
-                    if (
-                      lbl &&
-                      (lbl === subQuery ||
-                        lbl.includes(subQuery) ||
-                        subQuery.includes(lbl) ||
-                        (normLbl && normSubQuery && (normLbl === normSubQuery || normLbl.includes(normSubQuery) || normSubQuery.includes(normLbl))))
-                    ) {
-                      matchedAnySub = true;
-                      return { ...se, exp: normalizedExp, hasNoExp: normalizedExp === '-' };
-                    }
-                    return se;
-                  });
-                  if (matchedAnySub) {
-                    resolvedNextExp = updatedSubExps
-                      .map((se) => `${se.label || 'ชิ้น'}: ${se.exp || '-'}`)
-                      .join(', ');
-                  }
-                } else if (it.subExps.length === 1) {
-                  updatedSubExps = it.subExps.map((se) => ({
-                    ...se,
-                    exp: normalizedExp,
-                    hasNoExp: normalizedExp === '-',
-                  }));
-                  resolvedNextExp = normalizedExp;
-                }
+              let baseForUpdate: EquipmentItem = it;
+              const subQtyNum =
+                safeNewQty !== undefined && String(safeNewQty).trim() !== '' && !isNaN(Number(safeNewQty))
+                  ? Number(safeNewQty)
+                  : undefined;
+
+              if (normalizedExp !== undefined || arg.subItemLabel) {
+                const subRes = upsertSubItemExpiryOnEquipmentItem(it, {
+                  subItemLabel: arg.subItemLabel,
+                  exp: normalizedExp,
+                  qty: arg.subItemLabel ? subQtyNum : undefined,
+                  hasNoExp: normalizedExp === '-',
+                });
+                baseForUpdate = subRes.updatedItem;
+                resolvedNextExp = subRes.resolvedExpString;
               }
 
               updatedEquipItem = {
-                ...it,
-                id: it.id || itemKey,
+                ...baseForUpdate,
+                id: baseForUpdate.id || itemKey,
                 type: cat,
                 category: targetGroup,
                 location: targetGroup,
                 ...(cleanNewName ? { name: cleanNewName } : {}),
-                ...(resolvedNextExp ? { exp: resolvedNextExp } : {}),
-                ...(updatedSubExps ? { subExps: updatedSubExps } : {}),
-                ...(safeNewQty !== undefined && String(safeNewQty).trim() !== ''
+                ...(!arg.subItemLabel && safeNewQty !== undefined && String(safeNewQty).trim() !== ''
                   ? { qty: String(safeNewQty), unitText: String(safeNewQty) }
                   : {}),
                 ...(mergedNote ? { note: mergedNote.slice(0, 950) } : {}),
@@ -870,17 +946,16 @@ export function useAuraActions(params: UseAuraActionsParams) {
           nextGroups[destGroup] = sortItemsNaturally([...(nextGroups[destGroup] || []), updatedEquipItem]);
         }
 
-        const updatedLists = { ...lists, [cat]: { ...currentList, groups: nextGroups } };
+        const updatedLists = { ...freshLists, [cat]: { ...currentList, groups: nextGroups } };
         setLists(updatedLists);
         setStored(getChannelListsKey(channelId), updatedLists);
         if (isMaster) {
           setStored(STORAGE_KEYS.CUSTOM_LISTS, updatedLists);
         }
-        const docSaved = await saveChannelEquipmentItemToFirebase(channelId, updatedEquipItem).catch(() => null);
 
-        let nextGlobal = globalChecks;
+        let nextGlobal = freshGlobal;
         if (resolvedNextExp || normalizedStatus || extraNote) {
-          const catChecks = { ...(globalChecks[cat] || {}) };
+          const catChecks = { ...(freshGlobal[cat] || {}) };
           const existingCheck = catChecks[matchedItemKey] || { result: '', weekVals: {} };
           catChecks[matchedItemKey] = {
             ...existingCheck,
@@ -888,7 +963,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
             ...(resolvedNextExp ? { exp: resolvedNextExp } : {}),
             ...(extraNote ? { note: extraNote.slice(0, 950) } : {}),
           };
-          nextGlobal = { ...globalChecks, [cat]: catChecks };
+          nextGlobal = { ...freshGlobal, [cat]: catChecks };
           setGlobalChecks(nextGlobal);
           setStored(getChannelChecksKey(channelId), nextGlobal);
         }
@@ -897,11 +972,13 @@ export function useAuraActions(params: UseAuraActionsParams) {
           lists: updatedLists,
           globalChecks: nextGlobal,
           emergencyWeekDates,
-          deletedItemIds: getDeletedItemIds(channelId),
+          deletedItemIds: freshTombstones,
         };
         setStored(getChannelDbKey(channelId), channelPayload);
-        const channelSaved = await saveChannelDataToFirebase(channelId, channelPayload).catch(() => false);
-        const dbSaved = Boolean(docSaved) && Boolean(channelSaved);
+        const batchRes = await saveBatchWardUpdatesToFirebase(channelId, {
+          equipmentToSave: [updatedEquipItem],
+          wardPatch: channelPayload,
+        });
         reRenderData();
 
         void logAuditEvent({
@@ -920,7 +997,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
             newQty: safeNewQty,
             newStatus: normalizedStatus,
             moveToRoomOrGroup: destGroup,
-            dbSaved,
+            dbSaved: batchRes.ok,
             source: 'AuraAssistant',
           },
           currentUser,
@@ -929,18 +1006,18 @@ export function useAuraActions(params: UseAuraActionsParams) {
         return {
           success: true,
           updatedName,
-          dbSaved,
-          ...(dbSaved ? {} : { error: 'ไม่สามารถบันทึกข้อมูลลง Firestore ได้ในขณะนี้' }),
+          dbSaved: batchRes.ok,
+          ...(batchRes.ok ? {} : { error: batchRes.error || 'ไม่สามารถบันทึกข้อมูลลง Firestore ได้ในขณะนี้' }),
         };
       }
 
       if (arg.targetType === 'room') {
         const targetRoomId =
           arg.roomId ||
-          Object.keys(equipment).find((rId) =>
-            (equipment[rId] || []).some((it, idx) => it.id === arg.itemId || `${rId}_${idx}` === arg.itemId)
+          Object.keys(freshEq).find((rId) =>
+            (freshEq[rId] || []).some((it, idx) => it.id === arg.itemId || `${rId}_${idx}` === arg.itemId)
           );
-        if (!targetRoomId || !equipment[targetRoomId]) return { success: false, updatedName: '', dbSaved: false };
+        if (!targetRoomId || !freshEq[targetRoomId]) return { success: false, updatedName: '', dbSaved: false };
 
         let updatedName = '';
         let prevSummary = '';
@@ -952,11 +1029,11 @@ export function useAuraActions(params: UseAuraActionsParams) {
             ? resolveRoomIdFromLocation(safeMoveTo, arg.newStatus, arg.note)
             : targetRoomId;
 
-        const nextEq: Record<string, EquipmentItem[]> = { ...equipment };
+        const nextEq: Record<string, EquipmentItem[]> = { ...freshEq };
         const remainingSource: EquipmentItem[] = [];
-        (equipment[targetRoomId] || []).forEach((it, idx) => {
+        (freshEq[targetRoomId] || []).forEach((it, idx) => {
           const fbKey = `${targetRoomId}_${idx}`;
-          if (it.id === arg.itemId || fbKey === arg.itemId) {
+          if (!updatedRoomItem && (it.id === arg.itemId || fbKey === arg.itemId)) {
             matchedKey = it.id || fbKey;
             updatedName = cleanNewName || it.name;
             prevSummary = `ห้อง ${targetRoomId.toUpperCase()}, สถานะ ${it.status || 'ปกติ'}, EXP ${it.exp || '-'}`;
@@ -999,13 +1076,12 @@ export function useAuraActions(params: UseAuraActionsParams) {
         setEquipment(nextEq);
         setStored(chKeys.EQ, nextEq);
         if (isMaster) setStored(STORAGE_KEYS.EQ, nextEq);
-        const docSaved = await saveChannelEquipmentItemToFirebase(channelId, updatedRoomItem).catch(() => null);
 
-        let channelSaved = true;
+        let wardPatch: Record<string, any> | undefined;
         if (normalizedStatus || normalizedExp || extraNote) {
-          const destChecks = { ...(globalChecks[resolvedDestRoom] || {}) };
+          const destChecks = { ...(freshGlobal[resolvedDestRoom] || {}) };
           const existingCheck =
-            (globalChecks[targetRoomId] || {})[matchedKey] ||
+            (freshGlobal[targetRoomId] || {})[matchedKey] ||
             destChecks[matchedKey] || { result: '', weekVals: {} };
           destChecks[matchedKey] = {
             ...existingCheck,
@@ -1013,18 +1089,21 @@ export function useAuraActions(params: UseAuraActionsParams) {
             ...(normalizedExp ? { exp: normalizedExp } : {}),
             ...(extraNote ? { note: extraNote.slice(0, 950) } : {}),
           };
-          const nextGlobal = { ...globalChecks, [resolvedDestRoom]: destChecks };
+          const nextGlobal = { ...freshGlobal, [resolvedDestRoom]: destChecks };
           setGlobalChecks(nextGlobal);
           setStored(getChannelChecksKey(channelId), nextGlobal);
-          channelSaved = await saveChannelDataToFirebase(channelId, {
-            lists,
+          wardPatch = {
+            lists: freshLists,
             globalChecks: nextGlobal,
             emergencyWeekDates,
-            deletedItemIds: getDeletedItemIds(channelId),
-          }).catch(() => false);
+            deletedItemIds: freshTombstones,
+          };
         }
 
-        const dbSaved = Boolean(docSaved) && Boolean(channelSaved);
+        const batchRes = await saveBatchWardUpdatesToFirebase(channelId, {
+          equipmentToSave: [updatedRoomItem],
+          wardPatch,
+        });
 
         void logAuditEvent({
           action: 'AURA_ACTION',
@@ -1042,7 +1121,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
             newQty: safeNewQty,
             newStatus: normalizedStatus,
             moveToRoomOrGroup: resolvedDestRoom !== targetRoomId ? resolvedDestRoom : undefined,
-            dbSaved,
+            dbSaved: batchRes.ok,
             source: 'AuraAssistant',
           },
           currentUser,
@@ -1051,8 +1130,8 @@ export function useAuraActions(params: UseAuraActionsParams) {
         return {
           success: true,
           updatedName,
-          dbSaved,
-          ...(dbSaved ? {} : { error: 'ไม่สามารถบันทึกข้อมูลลง Firestore ได้ในขณะนี้' }),
+          dbSaved: batchRes.ok,
+          ...(batchRes.ok ? {} : { error: batchRes.error || 'ไม่สามารถบันทึกข้อมูลลง Firestore ได้ในขณะนี้' }),
         };
       }
 
@@ -1062,11 +1141,8 @@ export function useAuraActions(params: UseAuraActionsParams) {
       activeChannelId,
       canEditStructure,
       currentUser,
-      drugs,
       emergencyWeekDates,
-      equipment,
-      globalChecks,
-      lists,
+      fetchFreshWardSnapshotFromFirestore,
       reRenderData,
       setDrugs,
       setEquipment,
@@ -1125,13 +1201,13 @@ export function useAuraActions(params: UseAuraActionsParams) {
         };
       }
 
-      let nextDrugs = [...drugs];
-      const nextEq: Record<string, EquipmentItem[]> = {};
-      Object.entries(equipmentRef.current || {}).forEach(([rId, arr]) => {
-        nextEq[rId] = [...(arr || [])];
-      });
-      const nextLists: Record<string, ListConfig> = { ...lists };
-      const nextGlobal: Record<string, Record<string, CheckItemState>> = { ...globalChecks };
+      const { freshDrugs, freshEq, freshLists, freshGlobal, freshTombstones } =
+        await fetchFreshWardSnapshotFromFirestore(channelId);
+
+      let nextDrugs = [...freshDrugs];
+      const nextEq: Record<string, EquipmentItem[]> = { ...freshEq };
+      const nextLists: Record<string, ListConfig> = { ...freshLists };
+      const nextGlobal: Record<string, Record<string, CheckItemState>> = { ...freshGlobal };
 
       let drugsChanged = false;
       let eqChanged = false;
@@ -1259,6 +1335,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
           let updatedEquipItem: EquipmentItem | null = null;
           let sourceGroup = '';
           let resolvedNextExp = normalizedExp;
+          let resolvedSubLabel = arg.subItemLabel;
           const nextGroups: Record<string, EquipmentItem[]> = {};
 
           Object.entries(currentList.groups).forEach(([gName, gItems]) => {
@@ -1276,58 +1353,37 @@ export function useAuraActions(params: UseAuraActionsParams) {
                   : it.note;
                 const targetGroup = safeMoveTo?.trim() || gName;
 
-                let updatedSubExps = it.subExps;
-                if (normalizedExp && Array.isArray(it.subExps) && it.subExps.length > 0) {
-                  const subQuery = (arg.subItemLabel || '').trim().toLowerCase();
-                  if (subQuery) {
-                    const normalizeSubTok = (v: string) =>
-                      v
-                        .toLowerCase()
-                        .replace(/ทรีเวย์|three[\s_-]*way|3[\s_-]*way/g, 'tway')
-                        .replace(/t[\s_-]*way/g, 'tway')
-                        .replace(/[^a-z0-9ก-๙]+/g, '');
-                    const normSubQuery = normalizeSubTok(subQuery);
-                    let matchedAnySub = false;
-                    updatedSubExps = it.subExps.map((se) => {
-                      const lbl = String(se.label || '').trim().toLowerCase();
-                      const normLbl = normalizeSubTok(lbl);
-                      if (
-                        lbl &&
-                        (lbl === subQuery ||
-                          lbl.includes(subQuery) ||
-                          subQuery.includes(lbl) ||
-                          (normLbl && normSubQuery && (normLbl === normSubQuery || normLbl.includes(normSubQuery) || normSubQuery.includes(normLbl))))
-                      ) {
-                        matchedAnySub = true;
-                        return { ...se, exp: normalizedExp, hasNoExp: normalizedExp === '-' };
-                      }
-                      return se;
-                    });
-                    if (matchedAnySub) {
-                      resolvedNextExp = updatedSubExps
-                        .map((se) => `${se.label || 'ชิ้น'}: ${se.exp || '-'}`)
-                        .join(', ');
-                    }
-                  } else if (it.subExps.length === 1) {
-                    updatedSubExps = it.subExps.map((se) => ({
-                      ...se,
-                      exp: normalizedExp,
-                      hasNoExp: normalizedExp === '-',
-                    }));
-                    resolvedNextExp = normalizedExp;
+                let baseForUpdate: EquipmentItem = it;
+                const subQtyNum =
+                  safeNewQty !== undefined && String(safeNewQty).trim() !== '' && !isNaN(Number(safeNewQty))
+                    ? Number(safeNewQty)
+                    : undefined;
+
+                if (normalizedExp !== undefined || arg.subItemLabel) {
+                  const subRes = upsertSubItemExpiryOnEquipmentItem(it, {
+                    subItemLabel: arg.subItemLabel,
+                    exp: normalizedExp,
+                    qty: arg.subItemLabel ? subQtyNum : undefined,
+                    hasNoExp: normalizedExp === '-',
+                  });
+                  baseForUpdate = subRes.updatedItem;
+                  resolvedNextExp = subRes.resolvedExpString;
+                  if (subRes.matchedLabel) {
+                    resolvedSubLabel = subRes.matchedLabel;
+                  }
+                  if (subRes.insertedNewSubItem) {
+                    changesSummary.push(`เพิ่มชิ้นย่อยอัตโนมัติ: ${subRes.matchedLabel}`);
                   }
                 }
 
                 updatedEquipItem = {
-                  ...it,
-                  id: it.id || itemKey,
+                  ...baseForUpdate,
+                  id: baseForUpdate.id || itemKey,
                   type: cat,
                   category: targetGroup,
                   location: targetGroup,
                   ...(cleanNewName ? { name: cleanNewName } : {}),
-                  ...(resolvedNextExp ? { exp: resolvedNextExp } : {}),
-                  ...(updatedSubExps ? { subExps: updatedSubExps } : {}),
-                  ...(safeNewQty !== undefined && String(safeNewQty).trim() !== ''
+                  ...(!arg.subItemLabel && safeNewQty !== undefined && String(safeNewQty).trim() !== ''
                     ? { qty: String(safeNewQty), unitText: String(safeNewQty) }
                     : {}),
                   ...(mergedNote ? { note: mergedNote.slice(0, 950) } : {}),
@@ -1386,7 +1442,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
             updatedName,
             locationLabel: arg.locationLabel || fallbackCatLabel,
             newExp: normalizedExp,
-            subItemLabel: arg.subItemLabel,
+            subItemLabel: resolvedSubLabel,
             changesSummary,
           });
           continue;
@@ -1534,7 +1590,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
               lists: nextLists,
               globalChecks: nextGlobal,
               emergencyWeekDates,
-              deletedItemIds: getDeletedItemIds(channelId),
+              deletedItemIds: freshTombstones,
             }
           : undefined;
       if (wardPatch) {
@@ -1589,10 +1645,8 @@ export function useAuraActions(params: UseAuraActionsParams) {
       canEditStructure,
       createAuraSnapshot,
       currentUser,
-      drugs,
       emergencyWeekDates,
-      globalChecks,
-      lists,
+      fetchFreshWardSnapshotFromFirestore,
       reRenderData,
       setDrugs,
       setEquipment,
@@ -1921,11 +1975,12 @@ export function useAuraActions(params: UseAuraActionsParams) {
     ]
   );
 
-  // ➕ Universal Add New Item across all 5 categories
+  // ➕ Universal Add New Item across all 5 categories (with live Firestore state + smart sub-item insertion)
   const handleAuraAddNewItem = useCallback(
     async (arg: {
       category: 'equipment' | 'drug' | 'bag' | 'cart' | 'ambulance';
       name: string;
+      subItemLabel?: string;
       groupOrRoom?: string;
       qty?: string;
       unit?: string;
@@ -1956,6 +2011,15 @@ export function useAuraActions(params: UseAuraActionsParams) {
         return { success: false, addedLabel: '', categoryLabel: '', snapshot };
       }
 
+      const { freshDrugs, freshEq, freshLists, freshGlobal } =
+        await fetchFreshWardSnapshotFromFirestore(channelId);
+
+      const normalizedExpArg = (() => {
+        const raw = String(arg.expDate || '').trim();
+        if (!raw || raw === '-' || /no\s*exp|ไม่มี/i.test(raw)) return '-';
+        return normalizeExpDateToIso(raw) || raw;
+      })();
+
       if (arg.category === 'drug') {
         const qtyNum = Math.max(1, parseInt(String(arg.qty || '1').replace(/\D/g, ''), 10) || 1);
         const groupText = String(arg.groupOrRoom || '').toLowerCase();
@@ -1976,26 +2040,32 @@ export function useAuraActions(params: UseAuraActionsParams) {
           receivedQty: qtyNum,
           minStock: Math.max(1, Math.min(5, Math.floor(qtyNum / 2) || 1)),
           batchRequest: '1',
-          expDate: String(arg.expDate || '-').trim() || '-',
-          exp: String(arg.expDate || '-').trim() || '-',
+          expDate: normalizedExpArg,
+          exp: normalizedExpArg,
           spec: String(arg.spec || '').trim(),
           note: String(arg.note || arg.groupOrRoom || '').trim(),
           category: drugCategory,
           channelId,
         };
-        removeDeletedItemIds(channelId, makeItemTombstoneTokens('drug', newDrug as any, newDrug.id));
-        const nextDrugs = [...drugs, newDrug];
+        const nextTombstones = removeDeletedItemIds(
+          channelId,
+          makeItemTombstoneTokens('drug', newDrug as any, newDrug.id)
+        );
+        const nextDrugs = [...freshDrugs, newDrug];
         setDrugs(nextDrugs);
         setStored(chKeys.DRUGS, nextDrugs);
         if (isMaster) setStored(STORAGE_KEYS.DRUGS, nextDrugs);
         await persistClearedFlags({ drugsCleared: false }, channelId).catch(() => {});
-        await saveChannelDrugItemToFirebase(channelId, newDrug).catch(() => {});
-        await saveChannelDataToFirebase(channelId, {
-          lists,
-          globalChecks,
-          emergencyWeekDates,
-          deletedItemIds: getDeletedItemIds(channelId),
-        }).catch(() => {});
+        await saveBatchWardUpdatesToFirebase(channelId, {
+          drugsToSave: [newDrug],
+          wardPatch: {
+            lists: freshLists,
+            globalChecks: freshGlobal,
+            emergencyWeekDates,
+            deletedItemIds: nextTombstones,
+            drugsCleared: false,
+          },
+        });
         void logAuditEvent({
           action: 'AURA_ACTION',
           targetCollection: 'drugs',
@@ -2011,28 +2081,155 @@ export function useAuraActions(params: UseAuraActionsParams) {
 
       if (arg.category === 'bag' || arg.category === 'cart' || arg.category === 'ambulance') {
         const cat = arg.category;
-        const currentList = lists[cat] || {
-          title: cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน',
+        const catLabel =
+          cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+        const currentList = freshLists[cat] || {
+          title: catLabel,
           sheet: cat === 'bag' ? 'กระเป๋า Emergency' : cat === 'ambulance' ? 'รถ Ambulance' : 'รถ Emergency',
           groups: {},
         };
+
+        // Detect whether user is adding a new sub-item/size to an existing parent item (e.g., ET tube No. 6.5)
+        let explicitSubLabel = String(arg.subItemLabel || '').trim();
+        let parentSearchName = cleanName;
+        if (!explicitSubLabel) {
+          const embeddedSubMatch = cleanName.match(
+            /^(.*?)\s+(?:เบอร์|ขนาด|ไซส์|No\.?)\s*([A-Za-z0-9.ก-๙-]+)$/i
+          );
+          if (embeddedSubMatch && embeddedSubMatch[1].trim() && embeddedSubMatch[2].trim()) {
+            parentSearchName = embeddedSubMatch[1].trim();
+            explicitSubLabel = embeddedSubMatch[2].trim();
+          } else {
+            const trailingNumMatch = cleanName.match(/^(.*?)\s+(\d+(?:\.\d+)?)$/);
+            if (trailingNumMatch && trailingNumMatch[1].trim()) {
+              parentSearchName = trailingNumMatch[1].trim();
+              explicitSubLabel = trailingNumMatch[2].trim();
+            }
+          }
+        }
+
+        let matchedParentGroup = '';
+        let matchedParentKey = '';
+        let updatedParentItem: EquipmentItem | null = null;
+        let resolvedAddedSubLabel = explicitSubLabel;
+        const nextGroups: Record<string, EquipmentItem[]> = {};
+
+        Object.entries(currentList.groups || {}).forEach(([gName, gItems]) => {
+          const mappedItems = (gItems || []).map((it, idx) => {
+            if (updatedParentItem) return it;
+            const isMultiParent =
+              it.checkType === 'sub_items' ||
+              (Array.isArray(it.subItems) && it.subItems.length > 0) ||
+              (Array.isArray(it.subExps) && it.subExps.length > 0);
+            const matchesParent =
+              Boolean(explicitSubLabel) &&
+              isMultiParent &&
+              (matchMedicalItemName(it.name, parentSearchName) ||
+                matchMedicalItemName(it.name, cleanName));
+            if (matchesParent) {
+              matchedParentGroup = gName;
+              matchedParentKey = it.id || `${cat}_${gName}_${idx}`;
+              const parsedQty = parseInt(String(arg.qty || '').replace(/\D/g, ''), 10);
+              const subRes = upsertSubItemExpiryOnEquipmentItem(it, {
+                subItemLabel: explicitSubLabel,
+                exp: normalizedExpArg,
+                qty: Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : undefined,
+                hasNoExp: normalizedExpArg === '-',
+              });
+              updatedParentItem = {
+                ...subRes.updatedItem,
+                id: subRes.updatedItem.id || matchedParentKey,
+                type: cat,
+                category: it.category || gName,
+                location: it.location || gName,
+              };
+              resolvedAddedSubLabel = subRes.matchedLabel || explicitSubLabel;
+              return updatedParentItem;
+            }
+            return it;
+          });
+          nextGroups[gName] = mappedItems;
+        });
+
+        if (updatedParentItem) {
+          const nextLists = { ...freshLists, [cat]: { ...currentList, groups: nextGroups } };
+          setLists(nextLists);
+          setStored(getChannelListsKey(channelId), nextLists);
+          if (isMaster) setStored(STORAGE_KEYS.CUSTOM_LISTS, nextLists);
+          const nextTombstones = removeDeletedItemIds(
+            channelId,
+            makeItemTombstoneTokens(cat, updatedParentItem, matchedParentKey)
+          );
+          const catChecks = { ...(freshGlobal[cat] || {}) };
+          if ((updatedParentItem as EquipmentItem).exp) {
+            catChecks[matchedParentKey] = {
+              ...(catChecks[matchedParentKey] || { result: '', weekVals: {} }),
+              exp: (updatedParentItem as EquipmentItem).exp,
+            };
+          }
+          const nextGlobal = { ...freshGlobal, [cat]: catChecks };
+          setGlobalChecks(nextGlobal);
+          setStored(getChannelChecksKey(channelId), nextGlobal);
+
+          const payload = {
+            lists: nextLists,
+            globalChecks: nextGlobal,
+            emergencyWeekDates,
+            deletedItemIds: nextTombstones,
+            ...(cat === 'bag'
+              ? { bagCleared: false }
+              : cat === 'ambulance'
+              ? { ambulanceCleared: false }
+              : { cartCleared: false }),
+          };
+          setStored(getChannelDbKey(channelId), payload);
+          await persistClearedFlags(
+            cat === 'bag' ? { bagCleared: false } : cat === 'ambulance' ? { ambulanceCleared: false } : { cartCleared: false },
+            channelId
+          ).catch(() => {});
+          await saveBatchWardUpdatesToFirebase(channelId, {
+            equipmentToSave: [updatedParentItem],
+            wardPatch: payload,
+          });
+          reRenderData();
+          void logAuditEvent({
+            action: 'AURA_ACTION',
+            targetCollection: cat,
+            targetId: matchedParentKey,
+            itemName: `${(updatedParentItem as EquipmentItem).name} (${resolvedAddedSubLabel})`,
+            category: `${catLabel} · ${matchedParentGroup}`,
+            newValue: `เพิ่มชิ้นย่อย ${resolvedAddedSubLabel}, EXP ${normalizedExpArg}`,
+            details: { channelId, groupName: matchedParentGroup, subItemLabel: resolvedAddedSubLabel, source: 'AuraAssistant' },
+            currentUser,
+          });
+          return {
+            success: true,
+            addedLabel: `${(updatedParentItem as EquipmentItem).name} [${resolvedAddedSubLabel}] (${matchedParentGroup})`,
+            categoryLabel: catLabel,
+            snapshot,
+          };
+        }
+
         const groupName = String(arg.groupOrRoom || Object.keys(currentList.groups || {})[0] || 'ทั่วไป').trim();
         const newItem: EquipmentItem = {
           id: `${cat}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
           name: cleanName,
           qty: String(arg.qty || '1').trim() || '1',
           unitText: String(arg.qty || '1').trim() || '1',
-          exp: String(arg.expDate || '-').trim() || '-',
+          exp: normalizedExpArg,
           spec: String(arg.spec || '').trim(),
           note: String(arg.note || '').trim(),
           category: groupName,
           location: groupName,
           type: cat,
+          checkType: 'single',
         };
-        removeDeletedItemIds(channelId, makeItemTombstoneTokens(cat, newItem, newItem.id));
-        const nextGroups = { ...(currentList.groups || {}) };
+        const nextTombstones = removeDeletedItemIds(
+          channelId,
+          makeItemTombstoneTokens(cat, newItem, newItem.id)
+        );
         nextGroups[groupName] = sortItemsNaturally([...(nextGroups[groupName] || []), newItem]);
-        const nextLists = { ...lists, [cat]: { ...currentList, groups: nextGroups } };
+        const nextLists = { ...freshLists, [cat]: { ...currentList, groups: nextGroups } };
         setLists(nextLists);
         setStored(getChannelListsKey(channelId), nextLists);
         if (isMaster) setStored(STORAGE_KEYS.CUSTOM_LISTS, nextLists);
@@ -2040,17 +2237,23 @@ export function useAuraActions(params: UseAuraActionsParams) {
           cat === 'bag' ? { bagCleared: false } : cat === 'ambulance' ? { ambulanceCleared: false } : { cartCleared: false },
           channelId
         ).catch(() => {});
-        await saveChannelEquipmentItemToFirebase(channelId, newItem).catch(() => {});
         const payload = {
           lists: nextLists,
-          globalChecks,
+          globalChecks: freshGlobal,
           emergencyWeekDates,
-          deletedItemIds: getDeletedItemIds(channelId),
+          deletedItemIds: nextTombstones,
+          ...(cat === 'bag'
+            ? { bagCleared: false }
+            : cat === 'ambulance'
+            ? { ambulanceCleared: false }
+            : { cartCleared: false }),
         };
         setStored(getChannelDbKey(channelId), payload);
-        await saveChannelDataToFirebase(channelId, payload).catch(() => {});
+        await saveBatchWardUpdatesToFirebase(channelId, {
+          equipmentToSave: [newItem],
+          wardPatch: payload,
+        });
         reRenderData();
-        const catLabel = cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
         void logAuditEvent({
           action: 'AURA_ACTION',
           targetCollection: cat,
@@ -2066,7 +2269,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
 
       // Equipment room item
       const roomId = arg.groupOrRoom ? resolveRoomIdFromLocation(arg.groupOrRoom, arg.status, arg.note) : 'anes';
-      const existingRoomItems = equipmentRef.current?.[roomId] || [];
+      const existingRoomItems = freshEq?.[roomId] || [];
       const newEqItem: EquipmentItem = {
         id: `eq_${roomId}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         no: String(existingRoomItems.length + 1),
@@ -2078,22 +2281,28 @@ export function useAuraActions(params: UseAuraActionsParams) {
         type: 'room',
         status: String(arg.status || 'ปกติ').trim(),
         note: String(arg.note || '').trim(),
-        exp: String(arg.expDate || '-').trim() || '-',
+        exp: normalizedExpArg,
       };
-      removeDeletedItemIds(channelId, makeItemTombstoneTokens(roomId, { ...newEqItem, category: roomId }, newEqItem.id));
-      const nextEq = { ...(equipmentRef.current || {}), [roomId]: [...existingRoomItems, newEqItem] };
+      const nextTombstones = removeDeletedItemIds(
+        channelId,
+        makeItemTombstoneTokens(roomId, { ...newEqItem, category: roomId }, newEqItem.id)
+      );
+      const nextEq = { ...freshEq, [roomId]: [...existingRoomItems, newEqItem] };
       equipmentRef.current = nextEq;
       setEquipment(nextEq);
       setStored(chKeys.EQ, nextEq);
       if (isMaster) setStored(STORAGE_KEYS.EQ, nextEq);
       await persistClearedFlags({ equipmentCleared: false }, channelId).catch(() => {});
-      await saveChannelEquipmentItemToFirebase(channelId, newEqItem).catch(() => {});
-      await saveChannelDataToFirebase(channelId, {
-        lists,
-        globalChecks,
-        emergencyWeekDates,
-        deletedItemIds: getDeletedItemIds(channelId),
-      }).catch(() => {});
+      await saveBatchWardUpdatesToFirebase(channelId, {
+        equipmentToSave: [newEqItem],
+        wardPatch: {
+          lists: freshLists,
+          globalChecks: freshGlobal,
+          emergencyWeekDates,
+          deletedItemIds: nextTombstones,
+          equipmentCleared: false,
+        },
+      });
       reRenderData();
       void logAuditEvent({
         action: 'AURA_ACTION',
@@ -2112,13 +2321,12 @@ export function useAuraActions(params: UseAuraActionsParams) {
       canEditStructure,
       createAuraSnapshot,
       currentUser,
-      drugs,
       emergencyWeekDates,
-      globalChecks,
-      lists,
+      fetchFreshWardSnapshotFromFirestore,
       reRenderData,
       setDrugs,
       setEquipment,
+      setGlobalChecks,
       setLists,
     ]
   );

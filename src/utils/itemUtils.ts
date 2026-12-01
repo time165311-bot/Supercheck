@@ -497,7 +497,7 @@ export function sanitizeItemName(name: string): string {
     .replace(/par\s*level/gi, '')
     .replace(/ยอดยกมา/gi, '')
     .replace(/รวมสัปดาห์[^\n]*/gi, '')
-    .replace(/^(?:\d+(?:\.\d+)*\.(?!\d|%)(?:\s+|(?=[A-Za-zก-๙]))|\d+\s*[\)\:]\s*|\d+\s+\-\s+)/, '')
+    .replace(/^(?:[1-9]\d*(?:\.\d+)*\.(?!\d|%)(?:\s+|(?=[A-Za-zก-๙]))|[1-9]\d*\s*[\)\:]\s*|[1-9]\d*\s+\-\s+)/, '')
     .trim();
   return cleaned || name.trim();
 }
@@ -978,4 +978,240 @@ export function findFuzzyDrugOrItemMatches<T>(
 
   return results.sort((a, b) => b.score - a.score);
 }
+
+/**
+ * Normalizes a sub-item label / size query for flexible matching:
+ * e.g., "6.5", "No.6.5", "เบอร์ 6.5", "no. 6.5" -> "6.5"
+ *       "T-way", "Three-way", "ทรีเวย์" -> "tway"
+ *       "3 cc", "3cc", "3 ml" -> "3cc"
+ */
+export function normalizeSubItemMatchKey(raw?: string): string {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  return s
+    .replace(/ทรีเวย์|three[\s_-]*way|3[\s_-]*way/g, 'tway')
+    .replace(/t[\s_-]*way/g, 'tway')
+    .replace(/\b(?:no\.?|num|size)\s*/gi, '')
+    .replace(/(?:เบอร์|ขนาด|ไซส์|ไซด์)\s*/g, '')
+    .replace(/ml\b/g, 'cc')
+    .replace(/[#:\s_-]+/g, '')
+    .replace(/[^a-z0-9ก-๙.]+/g, '');
+}
+
+/**
+ * Finds the matching index inside a sub-item label array.
+ * Strictly guards numeric sizes so "6" never collides with "6.5", while
+ * matching aliases like "No.6.5" <-> "6.5" <-> "เบอร์ 6.5" and "T-way" <-> "Three-way".
+ */
+export function findMatchingSubItemIndex(labels: string[], query?: string): number {
+  const cleanQuery = String(query || '').trim();
+  if (!cleanQuery || !Array.isArray(labels) || labels.length === 0) return -1;
+
+  const qLower = cleanQuery.toLowerCase();
+  const qNorm = normalizeSubItemMatchKey(cleanQuery);
+  const qIsPureNum = /^\d+(?:\.\d+)?$/.test(qNorm);
+
+  // 1. Exact lowercase or normalized exact match
+  for (let i = 0; i < labels.length; i++) {
+    const lbl = String(labels[i] || '').trim();
+    if (!lbl) continue;
+    const lblLower = lbl.toLowerCase();
+    const lblNorm = normalizeSubItemMatchKey(lbl);
+    if (lblLower === qLower || (qNorm && lblNorm === qNorm)) {
+      return i;
+    }
+    if (qIsPureNum && /^\d+(?:\.\d+)?$/.test(lblNorm) && parseFloat(lblNorm) === parseFloat(qNorm)) {
+      return i;
+    }
+  }
+
+  // 2. Partial match only for non-numeric descriptive labels (e.g., "ผู้ใหญ่", "tway", "สำลีแห้ง")
+  if (!qIsPureNum && qNorm.length >= 2) {
+    for (let i = 0; i < labels.length; i++) {
+      const lbl = String(labels[i] || '').trim();
+      const lblNorm = normalizeSubItemMatchKey(lbl);
+      if (!lblNorm || /^\d+(?:\.\d+)?$/.test(lblNorm)) continue;
+      if (lblNorm.includes(qNorm) || qNorm.includes(lblNorm)) {
+        return i;
+      }
+    }
+  }
+
+  return -1;
+}
+
+/**
+ * Updates an existing sub-item's expiry (or auto-inserts a missing sub-item into subItems + subExps
+ * + subItemQuantities) and rebuilds the synchronized composite `exp` string on an EquipmentItem.
+ */
+export function upsertSubItemExpiryOnEquipmentItem(
+  item: EquipmentItem,
+  options: {
+    subItemLabel?: string;
+    exp?: string;
+    qty?: number;
+    hasNoExp?: boolean;
+  }
+): {
+  updatedItem: EquipmentItem;
+  resolvedExpString: string;
+  matchedLabel: string;
+  insertedNewSubItem: boolean;
+} {
+  const rawExp = options.exp !== undefined ? String(options.exp).trim() : undefined;
+  const normalizedExp =
+    rawExp === undefined
+      ? undefined
+      : rawExp === '' || rawExp === '-' || /no\s*exp|ไม่มี/i.test(rawExp)
+      ? '-'
+      : normalizeExpDateToIso(rawExp) || rawExp;
+  const isNoExp = Boolean(options.hasNoExp || normalizedExp === '-');
+  const subLabelInput = String(options.subItemLabel || '').trim();
+
+  // Build canonical working list of sub-items from subExps / subItems / exp
+  const parsedInfo = getItemSubItemsInfo(item);
+  const hasExistingMulti =
+    item.checkType === 'sub_items' ||
+    parsedInfo.isMulti ||
+    (Array.isArray(item.subExps) && item.subExps.length > 0) ||
+    (Array.isArray(item.subItems) && item.subItems.length > 1);
+
+  if (!subLabelInput && !hasExistingMulti) {
+    // Simple single item update
+    const nextExp = normalizedExp === '-' ? '' : (normalizedExp ?? item.exp ?? '');
+    return {
+      updatedItem: {
+        ...item,
+        exp: nextExp,
+      },
+      resolvedExpString: normalizedExp || item.exp || '-',
+      matchedLabel: '',
+      insertedNewSubItem: false,
+    };
+  }
+
+  // Hydrate full subExps array preserving order & quantities
+  let workingSubs: Array<{ label: string; exp: string; qty: number; hasNoExp: boolean }> = [];
+  if (Array.isArray(item.subExps) && item.subExps.length > 0) {
+    workingSubs = item.subExps.map((se, idx) => {
+      const expStr = String(se.exp || '').trim();
+      const noExpFlag = Boolean(se.hasNoExp ?? (!expStr || expStr === '-' || /no\s*exp/i.test(expStr)));
+      return {
+        label: String(se.label || item.subItems?.[idx] || `ชิ้นที่ ${idx + 1}`).trim(),
+        exp: noExpFlag ? '-' : expStr,
+        qty: se.qty || item.subItemQuantities?.[idx] || 1,
+        hasNoExp: noExpFlag,
+      };
+    });
+  } else if (parsedInfo.subItems.length > 0 && (parsedInfo.isMulti || item.subItems?.length)) {
+    workingSubs = parsedInfo.subItems.map((si, idx) => ({
+      label: si.label || item.subItems?.[idx] || `ชิ้นที่ ${idx + 1}`,
+      exp: si.hasNoExp ? '-' : (si.date || '-'),
+      qty: si.qty || item.subItemQuantities?.[idx] || 1,
+      hasNoExp: Boolean(si.hasNoExp || !si.date || si.date === '-'),
+    }));
+  }
+
+  // Ensure any subItems missing from subExps are included cleanly
+  if (Array.isArray(item.subItems)) {
+    item.subItems.forEach((lbl, idx) => {
+      const cleanLbl = String(lbl || '').trim();
+      if (!cleanLbl) return;
+      if (findMatchingSubItemIndex(workingSubs.map((s) => s.label), cleanLbl) === -1) {
+        workingSubs.push({
+          label: cleanLbl,
+          exp: '-',
+          qty: item.subItemQuantities?.[idx] || 1,
+          hasNoExp: true,
+        });
+      }
+    });
+  }
+
+  let matchedLabel = subLabelInput;
+  let insertedNewSubItem = false;
+
+  if (subLabelInput) {
+    // Normalize purely numeric query to "No.X" if siblings follow "No." convention
+    const siblingUsesNoPrefix = workingSubs.some((s) => /^No\./i.test(s.label));
+    const formattedSubLabel =
+      /^\d+(?:\.\d+)?$/.test(subLabelInput) && siblingUsesNoPrefix
+        ? `No.${subLabelInput}`
+        : subLabelInput;
+
+    const matchIdx = findMatchingSubItemIndex(
+      workingSubs.map((s) => s.label),
+      subLabelInput
+    );
+
+    if (matchIdx >= 0) {
+      matchedLabel = workingSubs[matchIdx].label;
+      workingSubs[matchIdx] = {
+        ...workingSubs[matchIdx],
+        ...(normalizedExp !== undefined ? { exp: normalizedExp, hasNoExp: isNoExp } : {}),
+        ...(options.qty !== undefined && options.qty > 0 ? { qty: options.qty } : {}),
+      };
+    } else {
+      // Auto-insert missing sub-item cleanly into subItems & subExps
+      insertedNewSubItem = true;
+      matchedLabel = formattedSubLabel;
+      workingSubs.push({
+        label: formattedSubLabel,
+        exp: normalizedExp ?? '-',
+        qty: options.qty && options.qty > 0 ? options.qty : workingSubs[0]?.qty || 1,
+        hasNoExp: normalizedExp === undefined ? true : isNoExp,
+      });
+
+      // Keep numeric sizes sorted naturally when all labels follow No.X / numeric sizes
+      const allNumericSized = workingSubs.every((s) => /^(?:No\.|เบอร์\s*)?\d+(?:\.\d+)?$/i.test(s.label.trim()));
+      if (allNumericSized) {
+        workingSubs.sort((a, b) => {
+          const na = parseFloat(a.label.replace(/[^\d.]/g, '')) || 0;
+          const nb = parseFloat(b.label.replace(/[^\d.]/g, '')) || 0;
+          return na - nb;
+        });
+      }
+    }
+  } else if (workingSubs.length === 1 && normalizedExp !== undefined) {
+    matchedLabel = workingSubs[0].label;
+    workingSubs[0] = {
+      ...workingSubs[0],
+      exp: normalizedExp,
+      hasNoExp: isNoExp,
+    };
+  } else if (workingSubs.length > 1 && normalizedExp !== undefined) {
+    workingSubs = workingSubs.map((s) => ({
+      ...s,
+      exp: normalizedExp,
+      hasNoExp: isNoExp,
+    }));
+  }
+
+  const nextSubExps = workingSubs.map((s) => ({
+    label: s.label,
+    exp: s.hasNoExp ? '-' : s.exp,
+    qty: s.qty,
+    hasNoExp: s.hasNoExp,
+  }));
+  const nextSubItems = workingSubs.map((s) => s.label);
+  const nextSubQtys = workingSubs.map((s) => s.qty);
+  const resolvedExpString = nextSubExps.every((s) => s.hasNoExp || !s.exp || s.exp === '-')
+    ? ''
+    : nextSubExps.map((s) => `${s.label}: ${s.hasNoExp || !s.exp ? '-' : s.exp}`).join(', ');
+
+  return {
+    updatedItem: {
+      ...item,
+      checkType: workingSubs.length > 1 ? 'sub_items' : item.checkType,
+      subItems: nextSubItems,
+      subItemQuantities: nextSubQtys,
+      subExps: nextSubExps,
+      exp: resolvedExpString,
+    },
+    resolvedExpString: resolvedExpString || '-',
+    matchedLabel,
+    insertedNewSubItem,
+  };
+}
+
 

@@ -127,7 +127,7 @@ const EmergencyPreviewItemRow = React.memo<EmergencyPreviewItemRowProps>(({
   const realCheckVal = formatRealQuantity(item.qty, item.name, item.spec, item.exp, (item as any).subItemQuantities);
 
   return (
-    <tr>
+    <tr className="report-perf-row" style={{ contentVisibility: 'auto', containIntrinsicSize: '40px' }}>
       <td
         className="border border-slate-300"
         style={{ textAlign: 'left', paddingLeft: '10px', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
@@ -560,7 +560,7 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
         className="border-collapse border border-slate-400"
         style={{
           width: '100%',
-          minWidth: '880px',
+          minWidth: '760px',
           tableLayout: 'fixed',
           borderCollapse: 'collapse',
           fontSize: '12px',

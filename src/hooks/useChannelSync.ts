@@ -150,6 +150,10 @@ export function useChannelSync(params: UseChannelSyncParams) {
   useEffect(() => {
     let cancelled = false;
     const wardId = resolveWardId(activeChannelId);
+    if (!wardId) {
+      setIsLoadingData(false);
+      return;
+    }
     const isMaster = isDefaultWard(wardId);
     const chKeys = getChannelStorageKeys(wardId);
 

@@ -7,8 +7,11 @@ import {
   Check,
   CheckCircle2,
   Cloud,
+  Code2,
+  Copy,
   Database,
   Download,
+  ExternalLink,
   FileJson,
   FileSpreadsheet,
   History,
@@ -48,6 +51,7 @@ import {
   type FirestoreUsageClientResult,
 } from '../services/firebase';
 import { testGasConnection } from '../services/api';
+import { GAS_SCRIPT_V5 } from '../constants/initialData';
 import { AdminPasscodeActionResult } from '../hooks/useAuth';
 import { PinProtectionState } from '../context/DataContext';
 import { UserManagement } from './UserManagement';
@@ -80,7 +84,7 @@ interface AdminCenterModalProps {
   onSetupPasscode: (passcode: string) => Promise<AdminPasscodeActionResult>;
   onChangePasscode: (newPasscode: string, currentPasscode?: string) => Promise<AdminPasscodeActionResult>;
   onLockSuperAdmin: () => void;
-  onGoogleSignIn: () => Promise<User | null>;
+  onGoogleSignIn: () => Promise<unknown>;
   authLoading?: boolean;
   authError?: string | null;
   wardPermissionLocks: WardPermissionLocks;
@@ -109,17 +113,11 @@ interface AdminCenterModalProps {
   globalChecks: Record<string, Record<string, CheckItemState>>;
   emergencyWeekDates: Record<string, Record<number, string>>;
   onImportBackupJson: (payload: WardBackupPayload) => Promise<{ ok: boolean; message: string }>;
+  onResetBagToStandard22?: () => Promise<{ ok: boolean; error?: string; deletedCount?: number; writtenCount?: number }>;
   onUsersChange?: (updatedUsers: User[]) => void;
-  onAddUser?: (
-    username: string,
-    name: string,
-    password: string,
-    role: Role
-  ) => Promise<{ success: boolean; message: string }>;
-  onUpdateRole?: (userId: string, role: Role) => void;
-  onToggleActive?: (userId: string) => void;
-  onResetPassword?: (userId: string, newPw: string) => Promise<void>;
-  onDeleteUser?: (userId: string) => void;
+  onUpdateRole?: (userId: string, role: Role, targetUser?: User) => void;
+  onClearOperatorSession?: (operator: User) => void;
+  onClearAllOperatorSessions?: () => void;
 }
 
 type AdminTab = 'permissions' | 'audit' | 'system';
@@ -288,12 +286,11 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   globalChecks,
   emergencyWeekDates,
   onImportBackupJson,
+  onResetBagToStandard22,
   onUsersChange,
-  onAddUser,
   onUpdateRole,
-  onToggleActive,
-  onResetPassword,
-  onDeleteUser,
+  onClearOperatorSession,
+  onClearAllOperatorSessions,
 }) => {
   const isDark = theme === 'dark';
   const [activeTab, setActiveTab] = useState<AdminTab>('permissions');
@@ -342,11 +339,61 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   const [passcodeBusy, setPasscodeBusy] = useState(false);
   const [passcodeFeedback, setPasscodeFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [systemBanner, setSystemBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [showGasCode, setShowGasCode] = useState(false);
+  const [copiedGasCode, setCopiedGasCode] = useState(false);
+  const [testingGas, setTestingGas] = useState(false);
+  const [gasTestResult, setGasTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  const handleTestGasEndpoint = async () => {
+    if (!editApiUrl.trim()) return;
+    setTestingGas(true);
+    setGasTestResult(null);
+    try {
+      const ok = await testGasConnection(editApiUrl.trim());
+      setGasTestResult(ok ? { ok: true, msg: 'เชื่อมต่อสำเร็จ' } : { ok: false, msg: 'เชื่อมต่อไม่สำเร็จ' });
+    } catch {
+      setGasTestResult({ ok: false, msg: 'เชื่อมต่อไม่สำเร็จ' });
+    } finally {
+      setTestingGas(false);
+    }
+  };
+
+  const handleCopyGasCode = () => {
+    navigator.clipboard.writeText(GAS_SCRIPT_V5);
+    setCopiedGasCode(true);
+    window.setTimeout(() => setCopiedGasCode(false), 2000);
+  };
 
   const [pendingImportPayload, setPendingImportPayload] = useState<WardBackupPayload | null>(null);
   const [importFileName, setImportFileName] = useState('');
   const [importingBackup, setImportingBackup] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [showResetBagConfirm, setShowResetBagConfirm] = useState(false);
+  const [resettingBag, setResettingBag] = useState(false);
+
+  const handleConfirmResetBag22 = async () => {
+    if (!onResetBagToStandard22 || resettingBag) return;
+    setResettingBag(true);
+    setSystemBanner(null);
+    try {
+      const res = await onResetBagToStandard22();
+      if (res.ok) {
+        setShowResetBagConfirm(false);
+        setSystemBanner({
+          type: 'ok',
+          text: `รีเซ็ตกระเป๋าฉุกเฉินเป็นชุดมาตรฐาน 22 รายการเรียบร้อยแล้ว (ลบชุดเก่า ${res.deletedCount ?? 0} รายการ)`,
+        });
+      } else {
+        setSystemBanner({
+          type: 'err',
+          text: res.error || 'ไม่สามารถรีเซ็ตกระเป๋าฉุกเฉินได้',
+        });
+      }
+    } finally {
+      setResettingBag(false);
+    }
+  };
 
   // Sync Sheets inputs when props change
   useEffect(() => {
@@ -422,6 +469,60 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
       return haystack.includes(q);
     });
   }, [auditLogs, auditFilter, auditSearch]);
+
+  // Combine persisted operators with unique operator names discovered in this ward's audit logs
+  const activeOperators = useMemo<User[]>(() => {
+    const map = new Map<string, User>();
+    const upsert = (u: User) => {
+      const cleanName = (u?.name || '').trim();
+      if (!cleanName) return;
+      const key = cleanName.toLowerCase();
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, u);
+        return;
+      }
+      const existingTs = existing.last ? new Date(existing.last).getTime() : 0;
+      const nextTs = u.last ? new Date(u.last).getTime() : 0;
+      map.set(key, {
+        ...existing,
+        ...u,
+        id: existing.id && !existing.id.startsWith('audit_') ? existing.id : u.id,
+        role: existing.role === 'admin' || u.role === 'admin' ? 'admin' : 'user',
+        position:
+          existing.position && existing.position !== 'ผู้ปฏิบัติงานในวอร์ด'
+            ? existing.position
+            : u.position || 'พยาบาลวิสัญญี',
+        last: nextTs >= existingTs ? u.last : existing.last,
+      });
+    };
+
+    (allUsers || []).forEach(upsert);
+    if (currentUser?.name?.trim()) {
+      upsert(currentUser);
+    }
+    (auditLogs || []).forEach((log) => {
+      const opName = (log.operatorName || log.userName || '').trim();
+      if (!opName || opName === 'ระบบ') return;
+      upsert({
+        id: `audit_${opName.toLowerCase()}`,
+        username: 'staff',
+        name: opName,
+        role: 'user',
+        position: 'ผู้ปฏิบัติงานในวอร์ด',
+        active: true,
+        must: false,
+        created: log.timestamp || new Date().toISOString(),
+        last: log.timestamp || '',
+      });
+    });
+
+    return Array.from(map.values()).sort((a, b) => {
+      const tA = a.last ? new Date(a.last).getTime() : 0;
+      const tB = b.last ? new Date(b.last).getTime() : 0;
+      return tB - tA;
+    });
+  }, [allUsers, auditLogs, currentUser]);
 
   if (!isOpen) return null;
 
@@ -1160,7 +1261,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           ควบคุมสิทธิ์การทำงานของเจ้าหน้าที่ในวอร์ด {wardId}
                         </h3>
                         <p className={`text-xs mt-0.5 ${mutedCls}`}>
-                          โหมด Super Admin จะยังคงสิทธิ์เต็มเสมอ การล็อกมีผลเฉพาะเครื่องเจ้าหน้าที่ทั่วไปแบบ Real-time
+                          มีผลบังคับใช้ทันทีกับผู้ปฏิบัติงานทุกคนในวอร์ด
                         </p>
                       </div>
                       {wardPermissionLocks.updatedAt && (
@@ -1288,18 +1389,116 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                     </form>
                   </section>
 
-                  {/* User Management */}
+                  {/* Active Operators Management */}
                   <UserManagement
                     darkSurface={isDark}
                     currentUser={currentUser}
-                    users={allUsers}
+                    users={activeOperators}
+                    wardId={wardId}
                     onUsersChange={onUsersChange}
-                    onAddUser={onAddUser}
                     onUpdateRole={onUpdateRole}
-                    onToggleActive={onToggleActive}
-                    onResetPassword={onResetPassword}
-                    onDeleteUser={onDeleteUser}
+                    onClearOperatorSession={onClearOperatorSession}
+                    onClearAllOperatorSessions={onClearAllOperatorSessions}
                   />
+
+                  {/* Change Master 6-digit Passcode */}
+                  <form
+                    onSubmit={handleChangeMasterPasscodeSubmit}
+                    className={`border rounded-xl p-5 space-y-3.5 ${cardCls}`}
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2">
+                        <KeyRound className={`w-4 h-4 ${mutedCls}`} />
+                        <h3 className={`text-sm font-semibold ${titleCls}`}>
+                          {adminPasscodeConfigured === false
+                            ? 'ตั้งรหัส Master Admin 6 หลัก'
+                            : 'เปลี่ยนรหัส Master Admin 6 หลัก'}
+                        </h3>
+                      </div>
+                      <span className={`text-[11px] ${subtleCls}`}>
+                        {adminPasscodeConfigured === false ? 'ยังไม่ได้ตั้งค่ารหัส' : 'เปิดใช้งานแล้ว'}
+                      </span>
+                    </div>
+
+                    {passcodeFeedback && (
+                      <div
+                        className={`px-3.5 py-2 rounded-lg text-xs border ${
+                          passcodeFeedback.type === 'ok'
+                            ? isDark
+                              ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                              : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                            : isDark
+                            ? 'bg-rose-500/10 border-rose-500/25 text-rose-300'
+                            : 'bg-rose-50 border-rose-200 text-rose-700'
+                        }`}
+                      >
+                        {passcodeFeedback.text}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {!isSuperAdminUnlocked && isAdmin && adminPasscodeConfigured !== false && (
+                        <div>
+                          <label className={`block text-xs mb-1 ${mutedCls}`}>
+                            รหัสเดิม 6 หลัก (ถ้ามี)
+                          </label>
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            maxLength={6}
+                            value={currentMasterInput}
+                            onChange={(e) =>
+                              setCurrentMasterInput(e.target.value.replace(/\D/g, '').slice(0, 6))
+                            }
+                            placeholder="••••••"
+                            className={`w-full px-3 py-2 rounded-lg border text-xs font-mono outline-none focus:border-blue-500 ${inputCls}`}
+                          />
+                        </div>
+                      )}
+                      <div>
+                        <label className={`block text-xs mb-1 ${mutedCls}`}>รหัสใหม่ 6 หลัก</label>
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={newMasterInput}
+                          onChange={(e) => setNewMasterInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="••••••"
+                          className={`w-full px-3 py-2 rounded-lg border text-xs font-mono outline-none focus:border-blue-500 ${inputCls}`}
+                        />
+                      </div>
+                      <div>
+                        <label className={`block text-xs mb-1 ${mutedCls}`}>ยืนยันรหัสใหม่ 6 หลัก</label>
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={confirmMasterInput}
+                          onChange={(e) =>
+                            setConfirmMasterInput(e.target.value.replace(/\D/g, '').slice(0, 6))
+                          }
+                          placeholder="••••••"
+                          className={`w-full px-3 py-2 rounded-lg border text-xs font-mono outline-none focus:border-blue-500 ${inputCls}`}
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="submit"
+                        disabled={passcodeBusy}
+                        className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>
+                          {passcodeBusy
+                            ? 'กำลังบันทึก...'
+                            : adminPasscodeConfigured === false
+                            ? 'ตั้งรหัส Master 6 หลัก'
+                            : 'เปลี่ยนรหัส Master Admin 6 หลัก'}
+                        </span>
+                      </button>
+                    </div>
+                  </form>
                 </div>
               )}
 
@@ -1689,6 +1888,35 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                     )}
                   </section>
 
+                  {/* Standard 22-item Emergency Bag Reset */}
+                  {onResetBagToStandard22 && (
+                    <section className={`border rounded-xl p-5 space-y-3 ${cardCls}`}>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <h3 className={`text-sm font-semibold ${titleCls}`}>
+                            จัดการข้อมูลมาตรฐานกระเป๋าฉุกเฉิน (วอร์ด {wardId})
+                          </h3>
+                          <p className={`text-xs mt-0.5 ${mutedCls}`}>
+                            ล้างรายการกระเป๋าฉุกเฉินชุดเก่า/ซ้ำซ้อนบน Cloud และเขียนทับด้วยชุดมาตรฐาน 22 รายการตรงตามตารางจริง (ไม่กระทบรถฉุกเฉิน รถพยาบาล ครุภัณฑ์ และคลังยา)
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={resettingBag}
+                          onClick={() => setShowResetBagConfirm(true)}
+                          className={`flex items-center gap-2 px-4 py-2 rounded-lg border text-xs font-semibold transition cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                            isDark
+                              ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-500/35'
+                              : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+                          }`}
+                        >
+                          <RotateCcw className={`w-3.5 h-3.5 ${resettingBag ? 'animate-spin' : ''}`} />
+                          <span>รีเซ็ตกระเป๋าฉุกเฉินให้ตรงตามตารางจริง (22 รายการ)</span>
+                        </button>
+                      </div>
+                    </section>
+                  )}
+
                   {/* Backup & Restore */}
                   <section className={`border rounded-xl p-5 space-y-4 ${cardCls}`}>
                     <div>
@@ -1785,11 +2013,36 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       onSubmit={handleSaveSheetsSettings}
                       className={`border rounded-xl p-5 space-y-3.5 ${cardCls}`}
                     >
-                      <h3 className={`text-sm font-semibold ${titleCls}`}>
-                        ตั้งค่าการเชื่อมต่อ Google Sheets & GAS
-                      </h3>
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className={`text-sm font-semibold ${titleCls}`}>
+                          ตั้งค่าการเชื่อมต่อ Google Sheets & GAS
+                        </h3>
+                        <a
+                          href="https://console.firebase.google.com/project/exemplary-scion-7wh4c/firestore/databases/ai-studio-anesthesiacare-980ed80f-6020-4ed3-a9ce-1f56075434f1/data"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-xs font-medium text-blue-500 hover:underline inline-flex items-center gap-1"
+                        >
+                          <span>Firebase Console</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+
                       <div>
-                        <label className={`block text-xs mb-1 ${mutedCls}`}>Google Sheets URL</label>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className={`block text-xs ${mutedCls}`}>Google Sheets URL</label>
+                          {editSheetUrl && (
+                            <a
+                              href={editSheetUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-xs text-blue-500 hover:underline inline-flex items-center gap-1"
+                            >
+                              <span>เปิดชีต</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
                         <input
                           type="url"
                           value={editSheetUrl}
@@ -1798,8 +2051,39 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           className={`w-full px-3 py-2 rounded-lg border text-xs outline-none focus:border-blue-500 ${inputCls}`}
                         />
                       </div>
+
                       <div>
-                        <label className={`block text-xs mb-1 ${mutedCls}`}>Apps Script Web App URL</label>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className={`block text-xs ${mutedCls}`}>Apps Script Web App URL</label>
+                          <div className="flex items-center gap-2">
+                            {gasTestResult && (
+                              <span
+                                className={`text-[11px] font-medium ${
+                                  gasTestResult.ok ? 'text-emerald-500' : 'text-amber-500'
+                                }`}
+                              >
+                                {gasTestResult.msg}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={handleTestGasEndpoint}
+                              disabled={testingGas || !editApiUrl.trim()}
+                              className="text-xs text-blue-500 hover:underline disabled:opacity-40 cursor-pointer"
+                            >
+                              {testingGas ? 'กำลังทดสอบ...' : 'ทดสอบ'}
+                            </button>
+                            <span className="text-zinc-300 dark:text-white/10">|</span>
+                            <button
+                              type="button"
+                              onClick={() => setShowGasCode((prev) => !prev)}
+                              className="text-xs text-slate-500 dark:text-zinc-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Code2 className="w-3 h-3" />
+                              <span>{showGasCode ? 'ซ่อนโค้ด GAS' : 'โค้ด GAS'}</span>
+                            </button>
+                          </div>
+                        </div>
                         <input
                           type="url"
                           value={editApiUrl}
@@ -1808,6 +2092,26 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           className={`w-full px-3 py-2 rounded-lg border text-xs outline-none focus:border-blue-500 ${inputCls}`}
                         />
                       </div>
+
+                      {showGasCode && (
+                        <div className="p-3 rounded-lg bg-slate-900 text-slate-200 text-[10px] font-mono space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-400">Google Apps Script (V5)</span>
+                            <button
+                              type="button"
+                              onClick={handleCopyGasCode}
+                              className="inline-flex items-center gap-1 text-blue-400 hover:underline cursor-pointer"
+                            >
+                              <Copy className="w-3 h-3" />
+                              <span>{copiedGasCode ? 'คัดลอกแล้ว' : 'คัดลอกโค้ด'}</span>
+                            </button>
+                          </div>
+                          <pre className="max-h-36 overflow-x-auto whitespace-pre">
+                            {GAS_SCRIPT_V5}
+                          </pre>
+                        </div>
+                      )}
+
                       <button
                         type="submit"
                         className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition cursor-pointer"
@@ -1854,109 +2158,63 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       </button>
                     </form>
                   </div>
-
-                  {/* Change Master 6-digit Passcode */}
-                  <form
-                    onSubmit={handleChangeMasterPasscodeSubmit}
-                    className={`border rounded-xl p-5 space-y-3.5 ${cardCls}`}
-                  >
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2">
-                        <KeyRound className={`w-4 h-4 ${mutedCls}`} />
-                        <h3 className={`text-sm font-semibold ${titleCls}`}>
-                          {adminPasscodeConfigured === false
-                            ? 'ตั้งรหัสผ่าน Master Admin (6 หลัก)'
-                            : 'เปลี่ยนรหัสผ่าน Master Admin (6 หลัก)'}
-                        </h3>
-                      </div>
-                      <span className={`text-[11px] ${subtleCls}`}>
-                        {adminPasscodeConfigured === false ? 'ยังไม่ได้ตั้งค่ารหัส' : 'เปิดใช้งานแล้ว'}
-                      </span>
-                    </div>
-
-                    {passcodeFeedback && (
-                      <div
-                        className={`px-3.5 py-2 rounded-lg text-xs border ${
-                          passcodeFeedback.type === 'ok'
-                            ? isDark
-                              ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
-                              : 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                            : isDark
-                            ? 'bg-rose-500/10 border-rose-500/25 text-rose-300'
-                            : 'bg-rose-50 border-rose-200 text-rose-700'
-                        }`}
-                      >
-                        {passcodeFeedback.text}
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      {!isSuperAdminUnlocked && isAdmin && adminPasscodeConfigured !== false && (
-                        <div>
-                          <label className={`block text-xs mb-1 ${mutedCls}`}>
-                            รหัสเดิม 6 หลัก (ถ้ามี)
-                          </label>
-                          <input
-                            type="password"
-                            inputMode="numeric"
-                            maxLength={6}
-                            value={currentMasterInput}
-                            onChange={(e) =>
-                              setCurrentMasterInput(e.target.value.replace(/\D/g, '').slice(0, 6))
-                            }
-                            placeholder="••••••"
-                            className={`w-full px-3 py-2 rounded-lg border text-xs font-mono outline-none focus:border-blue-500 ${inputCls}`}
-                          />
-                        </div>
-                      )}
-                      <div>
-                        <label className={`block text-xs mb-1 ${mutedCls}`}>รหัสใหม่ 6 หลัก</label>
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          maxLength={6}
-                          value={newMasterInput}
-                          onChange={(e) => setNewMasterInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                          placeholder="••••••"
-                          className={`w-full px-3 py-2 rounded-lg border text-xs font-mono outline-none focus:border-blue-500 ${inputCls}`}
-                        />
-                      </div>
-                      <div>
-                        <label className={`block text-xs mb-1 ${mutedCls}`}>ยืนยันรหัสใหม่ 6 หลัก</label>
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          maxLength={6}
-                          value={confirmMasterInput}
-                          onChange={(e) =>
-                            setConfirmMasterInput(e.target.value.replace(/\D/g, '').slice(0, 6))
-                          }
-                          placeholder="••••••"
-                          className={`w-full px-3 py-2 rounded-lg border text-xs font-mono outline-none focus:border-blue-500 ${inputCls}`}
-                        />
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 pt-1">
-                      <button
-                        type="submit"
-                        disabled={passcodeBusy}
-                        className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition cursor-pointer disabled:opacity-50"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>
-                          {passcodeBusy
-                            ? 'กำลังบันทึก...'
-                            : adminPasscodeConfigured === false
-                            ? 'ตั้งรหัส Master 6 หลัก'
-                            : 'อัปเดตรหัส Master 6 หลัก'}
-                        </span>
-                      </button>
-                    </div>
-                  </form>
                 </div>
               )}
             </div>
           </>
+        )}
+
+        {/* Styled Confirmation Modal for 22-item Emergency Bag Reset */}
+        {showResetBagConfirm && (
+          <div
+            className="fixed inset-0 z-[12500] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in"
+            onClick={() => !resettingBag && setShowResetBagConfirm(false)}
+          >
+            <div
+              className={`rounded-2xl p-5 sm:p-6 max-w-md w-full shadow-2xl border space-y-4 ${
+                isDark ? 'bg-[#1E1F20] border-white/15 text-[#E3E3E3]' : 'bg-white border-slate-200 text-slate-900'
+              }`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                    isDark ? 'bg-amber-500/15 text-amber-300' : 'bg-amber-50 text-amber-600'
+                  }`}
+                >
+                  <RotateCcw className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-base font-bold">
+                    ยืนยันรีเซ็ตกระเป๋าฉุกเฉิน (22 รายการ)?
+                  </h4>
+                  <p className={`text-xs mt-1 leading-relaxed ${mutedCls}`}>
+                    ระบบจะลบรายการกระเป๋าฉุกเฉินชุดเก่าที่ซ้ำซ้อนในห้อง {wardId} บน Firestore และเขียนทับด้วยชุดมาตรฐาน 22 รายการตรงตามตารางตรวจเช็กจริง โดยไม่กระทบรถฉุกเฉิน รถพยาบาล ครุภัณฑ์ และคลังยา
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={resettingBag}
+                  onClick={() => setShowResetBagConfirm(false)}
+                  className={`flex-1 py-2.5 rounded-xl text-xs font-bold border transition cursor-pointer disabled:opacity-50 ${ghostBtnCls}`}
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  disabled={resettingBag}
+                  onClick={() => void handleConfirmResetBag22()}
+                  className="flex-1 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5"
+                >
+                  {resettingBag && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{resettingBag ? 'กำลังเขียนข้อมูล 22 รายการ...' : 'ยืนยันรีเซ็ต 22 รายการ'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
     </div>

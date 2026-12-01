@@ -2,18 +2,10 @@ import React, { useState, useRef, useEffect } from 'react';
 import {
   Camera,
   Check,
-  CheckCircle2,
-  Crop,
-  Download,
   Eraser,
   Key,
-  Lock,
-  LogOut,
-  PenTool,
   RotateCw,
   ShieldCheck,
-  Sparkles,
-  Stethoscope,
   Trash2,
   Upload,
   User as UserIcon,
@@ -22,44 +14,49 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { InspectionHistoryRecord, User } from '../types';
-import { UserAvatarBadge } from './UserAvatarBadge';
-import { AvatarRingKey, getEffectiveAvatarRing, RING_CONFIGS } from '../utils/avatarRings';
 import { saveUserToFirebase } from '../services/firebase';
 import { compressImageForFirestore } from '../utils/helpers';
 
 const PRESET_AVATARS = [
   {
-    label: 'แพทย์ / วิสัญญีแพทย์ (Doctor)',
+    label: 'แพทย์',
     url: 'https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&w=200&q=80',
   },
   {
-    label: 'พยาบาลวิสัญญี (Nurse)',
+    label: 'พยาบาล',
     url: 'https://images.unsplash.com/photo-1576765608535-5f04d1e3f289?auto=format&fit=crop&w=200&q=80',
   },
   {
-    label: 'เจ้าหน้าที่ผ่าตัด (Surgeon)',
+    label: 'ผ่าตัด',
     url: 'https://images.unsplash.com/photo-1551076805-e1869033e561?auto=format&fit=crop&w=200&q=80',
   },
   {
-    label: 'สเตทโทสโคป (Stethoscope)',
+    label: 'สเตทโทสโคป',
     url: 'https://images.unsplash.com/photo-1584982751601-97dcc096659c?auto=format&fit=crop&w=200&q=80',
   },
   {
-    label: 'พยาบาลหญิง (Female Nurse)',
+    label: 'พยาบาลหญิง',
     url: 'https://images.unsplash.com/photo-1559839734-2b71ea197ec2?auto=format&fit=crop&w=200&q=80',
   },
   {
-    label: 'เครื่องมือผ่าตัด (Surgical Tools)',
+    label: 'เครื่องมือ',
     url: 'https://images.unsplash.com/photo-1583912267670-6575ad472688?auto=format&fit=crop&w=200&q=80',
   },
   {
-    label: 'เครื่องมือดมยา (Anesthesia Equipment)',
+    label: 'ดมยา',
     url: 'https://images.unsplash.com/photo-1516549655169-df83a0774514?auto=format&fit=crop&w=200&q=80',
   },
   {
-    label: 'ไซริงค์ฉีดยา (Syringe)',
+    label: 'ไซริงค์',
     url: 'https://images.unsplash.com/photo-1584017911766-d451b3d0e843?auto=format&fit=crop&w=200&q=80',
   },
+];
+
+const POSITION_OPTIONS = [
+  'พยาบาลวิสัญญี',
+  'หัวหน้าพยาบาลวิสัญญี',
+  'วิสัญญีแพทย์',
+  'เจ้าหน้าที่ทั่วไป',
 ];
 
 interface ProfileModalProps {
@@ -80,36 +77,21 @@ interface ProfileModalProps {
 export const ProfileModal: React.FC<ProfileModalProps> = ({
   isOpen,
   currentUser,
-  historyRecords: _historyRecords = [],
   onClose,
   onUpdateAvatar,
   onUpdateUser,
   onUpdateSignature,
   onUpdatePosition,
-  onOpenPasswordModal,
   onLogout,
   hasAdminAccess = false,
   onOpenAdminCenter,
 }) => {
-  const [name, setName] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('user_display_name') || localStorage.getItem('user_name_default') || currentUser?.name || 'สาธิต';
-    }
-    return currentUser?.name || 'สาธิต';
-  });
-  const [position, setPosition] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('user_display_position') || localStorage.getItem('user_position_default') || currentUser?.position || 'พยาบาลวิสัญญี';
-    }
-    return currentUser?.position || 'พยาบาลวิสัญญี';
-  });
-
-  // Controlled component input states
-  const [tempName, setTempName] = useState<string>(name);
-  const [tempPosition, setTempPosition] = useState<string>(position);
-  const [profileSaved, setProfileSaved] = useState(false);
-  const [avatar, setAvatar] = useState<string>(currentUser?.avatar || '');
-  const [avatarSaved, setAvatarSaved] = useState(false);
+  const [tempName, setTempName] = useState<string>('');
+  const [tempPosition, setTempPosition] = useState<string>('พยาบาลวิสัญญี');
+  const [avatar, setAvatar] = useState<string>('');
+  const [showAvatarPicker, setShowAvatarPicker] = useState<boolean>(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
 
   // Cropper states
   const [rawImageForCrop, setRawImageForCrop] = useState<string | null>(null);
@@ -122,131 +104,93 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const loadedImageRef = useRef<HTMLImageElement | null>(null);
 
   // Digital Signature Pad States
-  const [signature, setSignature] = useState<string>(() => {
-    if (currentUser?.signature) return currentUser.signature;
-    if (currentUser?.id) {
-      return localStorage.getItem(`user_signature_${currentUser.id}`) || localStorage.getItem('user_signature_default') || '';
-    }
-    return '';
-  });
-  const [signatureSaved, setSignatureSaved] = useState(false);
-  const [penColor, setPenColor] = useState<string>('#002B49'); // Classic medical blue/black
+  const [signature, setSignature] = useState<string>('');
+  const [penColor, setPenColor] = useState<string>('#000000');
   const [isDrawing, setIsDrawing] = useState<boolean>(false);
+  const hasDrawnStrokeRef = useRef<boolean>(false);
+  const signatureClearedRef = useRef<boolean>(false);
   const signCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const signFileRef = useRef<HTMLInputElement | null>(null);
 
-  // Active section tab: 'overview' | 'signature' | 'avatar'
-  const [activeTab, setActiveTab] = useState<'overview' | 'signature' | 'avatar'>('overview');
-
-  // Avatar Ring Color State
-  const [selectedRingColor, setSelectedRingColor] = useState<AvatarRingKey>(() => {
-    return getEffectiveAvatarRing(currentUser);
-  });
-  const [profileNotice, setProfileNotice] = useState<string | null>(null);
-
-  // Load user data on open
-  useEffect(() => {
-    if (isOpen) {
-      const activeName =
-        (typeof window !== 'undefined' ? localStorage.getItem('user_display_name') : null) ||
-        currentUser?.name ||
-        'สาธิต';
-      const activePos =
-        (typeof window !== 'undefined' ? localStorage.getItem('user_display_position') : null) ||
-        currentUser?.position ||
-        'พยาบาลวิสัญญี';
-      setName(activeName);
-      setTempName(activeName);
-      setPosition(activePos);
-      setTempPosition(activePos);
-      setAvatar(currentUser?.avatar || '');
-      setProfileSaved(false);
-      setAvatarSaved(false);
-      setProfileNotice(null);
-      setRawImageForCrop(null);
-      setSelectedRingColor(getEffectiveAvatarRing({ ...(currentUser || {}), position: activePos } as any));
-
-      const savedSig =
-        currentUser?.signature ||
-        (currentUser?.id ? localStorage.getItem(`user_signature_${currentUser.id}`) : null) ||
-        localStorage.getItem('user_signature_default') ||
-        '';
-      setSignature(savedSig);
-      setSignatureSaved(false);
-    }
-  }, [isOpen, currentUser]);
-
-  const handleSaveProfile = async () => {
-    const trimmedName = tempName.trim();
-    if (!trimmedName) {
-      setProfileNotice('กรุณากรอกชื่อ-นามสกุล ผู้ใช้งาน');
-      return;
-    }
-    setProfileNotice(null);
-    const trimmedPos = tempPosition.trim() || 'พยาบาลวิสัญญี';
-
-    // 1. Save to localStorage immediately
-    localStorage.setItem('user_display_name', trimmedName);
-    localStorage.setItem('user_display_position', trimmedPos);
-    localStorage.setItem('user_name_default', trimmedName);
-    localStorage.setItem('user_position_default', trimmedPos);
-    if (currentUser?.id) {
-      localStorage.setItem(`user_name_${currentUser.id}`, trimmedName);
-      localStorage.setItem(`user_position_${currentUser.id}`, trimmedPos);
-    }
-
-    const updatedUser: User = {
-      ...(currentUser || {
-        id: 'usr_admin',
-        username: 'admin',
-        role: 'admin',
-        active: true,
-        must: false,
-        created: new Date().toISOString(),
-        last: new Date().toISOString(),
-      }),
-      name: trimmedName,
-      position: trimmedPos,
-      avatar: avatar || currentUser?.avatar || '',
-      signature: signature || currentUser?.signature || '',
+  const drawSignatureOnCanvas = (sigDataUrl: string) => {
+    const canvas = signCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!sigDataUrl) return;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const ratio = Math.min(canvas.width / img.width, canvas.height / img.height, 1);
+      const drawW = img.width * ratio;
+      const drawH = img.height * ratio;
+      const offsetX = (canvas.width - drawW) / 2;
+      const offsetY = (canvas.height - drawH) / 2;
+      ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
     };
-
-    // 2. Sync to anesthesia_session
-    try {
-      const sessionRaw = localStorage.getItem('anesthesia_session');
-      const sessionObj = sessionRaw ? JSON.parse(sessionRaw) : {};
-      localStorage.setItem('anesthesia_session', JSON.stringify({ ...sessionObj, ...updatedUser }));
-    } catch (e) {
-      console.warn('Session sync warning', e);
-    }
-
-    // 3. Save to Firebase Database
-    try {
-      await saveUserToFirebase(updatedUser);
-    } catch (err) {
-      console.warn('Firebase user sync skipped or offline:', err);
-    }
-
-    // 4. Update parent states immediately
-    if (onUpdateUser) {
-      onUpdateUser(updatedUser);
-    }
-    if (onUpdatePosition) {
-      onUpdatePosition(trimmedPos);
-    }
-
-    setName(trimmedName);
-    setPosition(trimmedPos);
-
-    // 5. Broadcast global events for instant reactive re-rendering across Header, Dashboard, Drawer, and Reports
-    window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: updatedUser }));
-    window.dispatchEvent(new CustomEvent('user_avatar_ring_updated'));
-    window.dispatchEvent(new Event('storage'));
-
-    setProfileSaved(true);
-    setTimeout(() => setProfileSaved(false), 3000);
+    img.src = sigDataUrl;
   };
 
+  // Sync state when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    const activeName =
+      (typeof window !== 'undefined' ? localStorage.getItem('user_display_name') : null) ||
+      currentUser?.name ||
+      '';
+    const activePos =
+      (typeof window !== 'undefined' ? localStorage.getItem('user_display_position') : null) ||
+      currentUser?.position ||
+      'พยาบาลวิสัญญี';
+    const savedSig =
+      currentUser?.signature ||
+      (currentUser?.id ? localStorage.getItem(`user_signature_${currentUser.id}`) : null) ||
+      localStorage.getItem('user_signature_default') ||
+      '';
+
+    setTempName(activeName);
+    setTempPosition(POSITION_OPTIONS.includes(activePos) ? activePos : 'พยาบาลวิสัญญี');
+    setAvatar(currentUser?.avatar || '');
+    setSignature(savedSig);
+    setShowAvatarPicker(false);
+    setRawImageForCrop(null);
+    setNotice(null);
+    hasDrawnStrokeRef.current = false;
+    signatureClearedRef.current = false;
+
+    const timer = window.setTimeout(() => {
+      const canvas = signCanvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.strokeStyle = penColor;
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+      }
+      if (savedSig) {
+        drawSignatureOnCanvas(savedSig);
+      } else {
+        ctx?.clearRect(0, 0, canvas.width, canvas.height);
+      }
+    }, 40);
+
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, currentUser]);
+
+  // Update stroke style when ink color changes
+  useEffect(() => {
+    const canvas = signCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.strokeStyle = penColor;
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+  }, [penColor]);
 
   // Image cropper effect
   useEffect(() => {
@@ -279,7 +223,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-
     const size = canvas.width;
     ctx.clearRect(0, 0, size, size);
     ctx.save();
@@ -287,57 +230,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     ctx.rotate((rotation * Math.PI) / 180);
     ctx.scale(zoom, zoom);
     ctx.translate(pan.x, pan.y);
-
     const aspect = img.width / img.height;
-    let drawW = size;
-    let drawH = size;
-    if (aspect > 1) {
-      drawW = size * aspect;
-    } else {
-      drawH = size / aspect;
-    }
+    const drawW = aspect > 1 ? size * aspect : size;
+    const drawH = aspect > 1 ? size : size / aspect;
     ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
     ctx.restore();
-  };
-
-  const handleStartDrag = (clientX: number, clientY: number) => {
-    setIsDragging(true);
-    dragStartRef.current = { x: clientX - cropPan.x, y: clientY - cropPan.y };
-  };
-
-  const handleMoveDrag = (clientX: number, clientY: number) => {
-    if (!isDragging) return;
-    setCropPan({
-      x: clientX - dragStartRef.current.x,
-      y: clientY - dragStartRef.current.y,
-    });
-  };
-
-  const handleEndDrag = () => {
-    setIsDragging(false);
-  };
-
-  const handleAvatarChange = (newAvatarUrl: string) => {
-    try {
-      setAvatar(newAvatarUrl);
-      setAvatarSaved(true);
-      if (onUpdateAvatar) {
-        try {
-          onUpdateAvatar(newAvatarUrl);
-        } catch (e1) {
-          console.warn('onUpdateAvatar call error:', e1);
-        }
-      }
-      if (currentUser && onUpdateUser) {
-        try {
-          onUpdateUser({ ...currentUser, avatar: newAvatarUrl });
-        } catch (e2) {
-          console.warn('onUpdateUser call error:', e2);
-        }
-      }
-    } catch (err) {
-      console.error('Error changing avatar:', err);
-    }
   };
 
   const handleApplyCrop = () => {
@@ -345,38 +242,19 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       const canvas = previewCanvasRef.current;
       if (!canvas) return;
       const finalCanvas = document.createElement('canvas');
-      finalCanvas.width = 150;
-      finalCanvas.height = 150;
+      finalCanvas.width = 160;
+      finalCanvas.height = 160;
       const ctx = finalCanvas.getContext('2d');
       if (!ctx) return;
-      ctx.drawImage(canvas, 0, 0, 150, 150);
-
+      ctx.drawImage(canvas, 0, 0, 160, 160);
       const croppedDataUrl = finalCanvas.toDataURL('image/jpeg', 0.82);
-      handleAvatarChange(croppedDataUrl);
+      setAvatar(croppedDataUrl);
       setRawImageForCrop(null);
-    } catch (err) {
-      console.error('Error cropping image:', err);
+      setShowAvatarPicker(false);
+    } catch {
       setRawImageForCrop(null);
     }
   };
-
-  // Signature Pad Handlers
-  const initSignCanvas = () => {
-    const canvas = signCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.strokeStyle = penColor;
-    ctx.lineWidth = 2.5;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-  };
-
-  useEffect(() => {
-    if (activeTab === 'signature') {
-      setTimeout(() => initSignCanvas(), 100);
-    }
-  }, [activeTab, penColor]);
 
   const getCanvasCoords = (e: React.MouseEvent | React.TouchEvent) => {
     const canvas = signCanvasRef.current;
@@ -384,19 +262,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     const rect = canvas.getBoundingClientRect();
     const scaleX = canvas.width / rect.width;
     const scaleY = canvas.height / rect.height;
-
-    if ('touches' in e) {
-      const touch = e.touches[0];
+    if ('touches' in e && e.touches.length > 0) {
       return {
-        x: (touch.clientX - rect.left) * scaleX,
-        y: (touch.clientY - rect.top) * scaleY,
-      };
-    } else {
-      return {
-        x: (e.clientX - rect.left) * scaleX,
-        y: (e.clientY - rect.top) * scaleY,
+        x: (e.touches[0].clientX - rect.left) * scaleX,
+        y: (e.touches[0].clientY - rect.top) * scaleY,
       };
     }
+    const me = e as React.MouseEvent;
+    return {
+      x: (me.clientX - rect.left) * scaleX,
+      y: (me.clientY - rect.top) * scaleY,
+    };
   };
 
   const handleStartSign = (e: React.MouseEvent | React.TouchEvent) => {
@@ -405,8 +281,13 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-
+    ctx.strokeStyle = penColor;
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     setIsDrawing(true);
+    hasDrawnStrokeRef.current = true;
+    signatureClearedRef.current = false;
     const { x, y } = getCanvasCoords(e);
     ctx.beginPath();
     ctx.moveTo(x, y);
@@ -419,7 +300,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-
     const { x, y } = getCanvasCoords(e);
     ctx.lineTo(x, y);
     ctx.stroke();
@@ -431,838 +311,530 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   const handleClearSignaturePad = () => {
     const canvas = signCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-  };
-
-  const handleSaveSignaturePad = () => {
-    const canvas = signCanvasRef.current;
-    if (!canvas) return;
-
-    // Check if canvas has any pixels drawn
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const hasDrawn = imgData.data.some((channel) => channel !== 0);
-
-    if (!hasDrawn) {
-      setProfileNotice('กรุณาเซ็นชื่อลงบนกระดานก่อนกดบันทึก');
-      return;
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      ctx?.clearRect(0, 0, canvas.width, canvas.height);
     }
-    setProfileNotice(null);
-
-    const dataUrl = canvas.toDataURL('image/png');
-    saveSignaturePermanently(dataUrl);
+    hasDrawnStrokeRef.current = false;
+    signatureClearedRef.current = true;
+    setSignature('');
   };
 
   const handleUploadSignatureFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = '';
-
     try {
-      const compressedDataUrl = await compressImageForFirestore(file, 800, 0.75);
-      if (compressedDataUrl) {
-        saveSignaturePermanently(compressedDataUrl);
+      const compressed = await compressImageForFirestore(file, 800, 0.75);
+      if (compressed) {
+        hasDrawnStrokeRef.current = false;
+        signatureClearedRef.current = false;
+        setSignature(compressed);
+        drawSignatureOnCanvas(compressed);
+        return;
       }
     } catch {
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        const dataUrl = ev.target?.result as string;
-        if (dataUrl) {
-          saveSignaturePermanently(dataUrl);
+      // fallback below
+    }
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const dataUrl = ev.target?.result as string;
+      if (dataUrl) {
+        hasDrawnStrokeRef.current = false;
+        signatureClearedRef.current = false;
+        setSignature(dataUrl);
+        drawSignatureOnCanvas(dataUrl);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveAll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = tempName.trim();
+    if (!trimmedName) {
+      setNotice('กรุณาระบุชื่อผู้ปฏิบัติงาน');
+      return;
+    }
+
+    setIsSaving(true);
+    setNotice(null);
+
+    let nextSignature = signature;
+    if (hasDrawnStrokeRef.current && signCanvasRef.current) {
+      try {
+        const ctx = signCanvasRef.current.getContext('2d');
+        if (ctx) {
+          const imgData = ctx.getImageData(
+            0,
+            0,
+            signCanvasRef.current.width,
+            signCanvasRef.current.height
+          );
+          const hasPixels = imgData.data.some((v) => v !== 0);
+          nextSignature = hasPixels ? signCanvasRef.current.toDataURL('image/png') : '';
         }
-      };
-      reader.readAsDataURL(file);
+      } catch {
+        // Keep current signature if canvas export fails
+      }
+    } else if (signatureClearedRef.current) {
+      nextSignature = '';
     }
-  };
 
-  const saveSignaturePermanently = (dataUrl: string) => {
-    setSignature(dataUrl);
-    setSignatureSaved(true);
-    if (currentUser?.id) {
-      localStorage.setItem(`user_signature_${currentUser.id}`, dataUrl);
-    }
-    localStorage.setItem('user_signature_default', dataUrl);
+    const trimmedPos = tempPosition || 'พยาบาลวิสัญญี';
 
-    if (onUpdateSignature) {
-      onUpdateSignature(dataUrl);
+    try {
+      localStorage.setItem('user_display_name', trimmedName);
+      localStorage.setItem('user_display_position', trimmedPos);
+      localStorage.setItem('user_name_default', trimmedName);
+      localStorage.setItem('user_position_default', trimmedPos);
+      localStorage.setItem('operatorName', trimmedName);
+      localStorage.setItem('operatorRole', trimmedPos);
+      if (currentUser?.id) {
+        localStorage.setItem(`user_name_${currentUser.id}`, trimmedName);
+        localStorage.setItem(`user_position_${currentUser.id}`, trimmedPos);
+        if (nextSignature) {
+          localStorage.setItem(`user_signature_${currentUser.id}`, nextSignature);
+        } else {
+          localStorage.removeItem(`user_signature_${currentUser.id}`);
+        }
+      }
+      if (nextSignature) {
+        localStorage.setItem('user_signature_default', nextSignature);
+      } else {
+        localStorage.removeItem('user_signature_default');
+      }
+    } catch {
+      // Ignore storage errors
     }
-  };
 
-  const handleDeleteSignature = () => {
-    setSignature('');
-    if (currentUser?.id) {
-      localStorage.removeItem(`user_signature_${currentUser.id}`);
-    }
-    localStorage.removeItem('user_signature_default');
-    if (onUpdateSignature) {
-      onUpdateSignature('');
-    }
-    handleClearSignaturePad();
-    setSignatureSaved(false);
-  };
+    const updatedUser: User = {
+      ...(currentUser || {
+        id: 'usr_staff',
+        username: 'staff',
+        role: 'user',
+        active: true,
+        must: false,
+        created: new Date().toISOString(),
+        last: new Date().toISOString(),
+      }),
+      name: trimmedName,
+      position: trimmedPos,
+      avatar: avatar || '',
+      signature: nextSignature || '',
+    };
 
-  const handlePositionChange = (newPos: string) => {
-    setTempPosition(newPos);
-    setPosition(newPos);
-    if (currentUser?.id) {
-      localStorage.setItem(`user_position_${currentUser.id}`, newPos);
+    try {
+      const sessionRaw = localStorage.getItem('anesthesia_session');
+      const sessionObj = sessionRaw ? JSON.parse(sessionRaw) : {};
+      localStorage.setItem('anesthesia_session', JSON.stringify({ ...sessionObj, ...updatedUser }));
+    } catch {
+      // Ignore session sync error
     }
-    localStorage.setItem('user_display_position', newPos);
-    if (onUpdatePosition) {
-      onUpdatePosition(newPos);
-    }
-    // Update effective ring color for non-admin
-    if (currentUser && currentUser.role !== 'admin') {
-      const newRing = getEffectiveAvatarRing({ ...currentUser, position: newPos });
-      setSelectedRingColor(newRing);
-      window.dispatchEvent(new Event('user_avatar_ring_updated'));
-    }
-  };
 
-  const handleSelectRingColor = (key: AvatarRingKey) => {
-    setSelectedRingColor(key);
-    if (currentUser?.id) {
-      localStorage.setItem(`user_avatar_ring_${currentUser.id}`, key);
-    }
-    localStorage.setItem('user_avatar_ring_default', key);
-    window.dispatchEvent(new Event('user_avatar_ring_updated'));
+    void saveUserToFirebase(updatedUser).catch(() => {});
+
+    onUpdateAvatar?.(avatar || '');
+    onUpdatePosition?.(trimmedPos);
+    onUpdateSignature?.(nextSignature || '');
+    onUpdateUser?.(updatedUser);
+
+    window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: updatedUser }));
+    window.dispatchEvent(new Event('storage'));
+
+    setIsSaving(false);
+    onClose();
   };
 
   if (!isOpen || !currentUser) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/50 backdrop-blur-xs select-none"
       onClick={onClose}
     >
-      <div
-        className="bg-white dark:bg-[#242526] rounded-2xl md:rounded-3xl w-full max-w-xl max-h-[92vh] flex flex-col shadow-2xl border border-[#e4e6eb] dark:border-[#3a3b3c] overflow-hidden animate-in fade-in slide-in-from-bottom-8 duration-300 ease-out leading-normal"
+      <form
+        onSubmit={handleSaveAll}
         onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md max-h-[92vh] flex flex-col rounded-2xl bg-white dark:bg-[#131314] text-slate-900 dark:text-[#E3E3E3] border border-gray-100 dark:border-white/10 shadow-2xl overflow-hidden leading-normal"
       >
-        {/* Header (Facebook Style Clean Header) */}
-        <div className="px-5 py-3.5 border-b border-[#e4e6eb] dark:border-[#3a3b3c] flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-full bg-[#e7f3ff] dark:bg-[#1877f2]/20 text-[#1877f2] flex items-center justify-center">
-              <UserIcon className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-bold text-[#050505] dark:text-[#e4e6eb] leading-tight">
-                โปรไฟล์ผู้ใช้งาน & ลายเซ็น
-              </h2>
-              <p className="text-[11px] text-[#65676b] dark:text-[#b0b3b8] leading-tight">
-                ข้อมูลผู้ปฏิบัติงาน, ลายเซ็นดิจิทัล A4 และรูปโปรไฟล์
-              </p>
-            </div>
-          </div>
+        {/* Minimal Header */}
+        <div className="px-5 py-4 border-b border-gray-100 dark:border-white/5 flex items-center justify-between shrink-0">
+          <h2 className="text-base font-bold tracking-tight">โปรไฟล์ผู้ใช้งาน</h2>
           <button
             type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-full bg-[#e4e6eb] hover:bg-[#d8dadf] dark:bg-[#3a3b3c] dark:hover:bg-[#4e4f50] text-[#050505] dark:text-[#e4e6eb] flex items-center justify-center transition cursor-pointer"
-            title="ปิดหน้าต่าง"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-white/10 transition cursor-pointer"
+            aria-label="ปิด"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Inline Feedback Notice */}
-        {profileNotice && (
-          <div className="mx-4 mt-3 px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-between gap-2">
-            <span>⚠️ {profileNotice}</span>
-            <button type="button" onClick={() => setProfileNotice(null)} className="cursor-pointer">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
+        {/* Scrollable Body */}
+        <div className="flex-1 overflow-y-auto px-5">
+          {notice && (
+            <div className="mt-3 px-3 py-2 rounded-lg text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10">
+              {notice}
+            </div>
+          )}
 
-        {/* Tab Navigation (Facebook Clean Tabs) */}
-        <div className="flex border-b border-[#e4e6eb] dark:border-[#3a3b3c] px-4 gap-2 shrink-0 bg-[#f0f2f5] dark:bg-[#18191a] text-xs">
-          <button
-            type="button"
-            onClick={() => setActiveTab('overview')}
-            className={`py-2.5 px-3 font-bold border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
-              activeTab === 'overview'
-                ? 'border-[#1877f2] text-[#1877f2] dark:text-[#2d88ff]'
-                : 'border-transparent text-[#65676b] dark:text-[#b0b3b8] hover:text-[#050505] dark:hover:text-white'
-            }`}
-          >
-            <UserIcon className="w-4 h-4" />
-            <span>ข้อมูลส่วนตัว</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('signature')}
-            className={`py-2.5 px-3 font-bold border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
-              activeTab === 'signature'
-                ? 'border-[#1877f2] text-[#1877f2] dark:text-[#2d88ff]'
-                : 'border-transparent text-[#65676b] dark:text-[#b0b3b8] hover:text-[#050505] dark:hover:text-white'
-            }`}
-          >
-            <PenTool className="w-4 h-4" />
-            <span>ลายเซ็นดิจิทัล (PDF)</span>
-            {signature && (
-              <span className="w-2 h-2 rounded-full bg-emerald-500" title="มีลายเซ็นพร้อมประทับ" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('avatar')}
-            className={`py-2.5 px-3 font-bold border-b-2 transition-all cursor-pointer flex items-center gap-1.5 ${
-              activeTab === 'avatar'
-                ? 'border-[#1877f2] text-[#1877f2] dark:text-[#2d88ff]'
-                : 'border-transparent text-[#65676b] dark:text-[#b0b3b8] hover:text-[#050505] dark:hover:text-white'
-            }`}
-          >
-            <Camera className="w-4 h-4" />
-            <span>รูปโปรไฟล์</span>
-          </button>
-        </div>
-
-        {/* Modal Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4 text-xs">
-          {/* TAB 1: LEAN OPERATOR PROFILE, SIGNATURE & ACCOUNT SWITCH */}
-          {activeTab === 'overview' && (
-            <div className="space-y-4">
-              {/* Device-Local Operator Identity Card & Quick Edit Form */}
-              <div className="p-4 bg-[#f0f2f5] dark:bg-[#18191a] rounded-2xl border border-[#e4e6eb] dark:border-[#3a3b3c] space-y-3">
-                <div className="flex items-center gap-4">
-                  <UserAvatarBadge
-                    user={{ ...currentUser, name: tempName || name, avatar, position: tempPosition || position }}
-                    size="lg"
-                    showBadge={true}
-                    overrideRingColor={selectedRingColor}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="font-extrabold text-sm sm:text-base text-[#050505] dark:text-white truncate">
-                        {tempName || name || currentUser.name}
-                      </h3>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#e7f3ff] text-[#1877f2] dark:bg-[#1877f2]/20 dark:text-[#2d88ff]">
-                        ผู้ปฏิบัติงานประจำเครื่องนี้
-                      </span>
+          {/* Section 1: Avatar & Name */}
+          <div className="py-4 border-b border-gray-100 dark:border-white/5 space-y-3">
+            <div className="flex items-center gap-4">
+              <div className="flex flex-col items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowAvatarPicker((prev) => !prev)}
+                  className="relative w-16 h-16 rounded-full shrink-0 overflow-hidden bg-slate-100 dark:bg-[#1E1F20] flex items-center justify-center group cursor-pointer"
+                  title="เปลี่ยนรูปโปรไฟล์"
+                >
+                  {avatar ? (
+                    <img
+                      src={avatar}
+                      alt={tempName || 'Avatar'}
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-blue-500/10 dark:bg-blue-500/20 text-blue-600 dark:text-[#A8C7FA] font-bold text-lg flex items-center justify-center select-none">
+                      {tempName ? tempName.charAt(0).toUpperCase() : (currentUser?.name?.charAt(0) || 'A')}
                     </div>
-                    <p className="text-[11px] text-[#65676b] dark:text-[#b0b3b8] mt-0.5">
-                      ตำแหน่ง: <span className="font-semibold text-[#050505] dark:text-[#e4e6eb]">{tempPosition || position}</span>
-                    </p>
-                    <p className="text-[10px] text-slate-400 mt-1">
-                      บันทึกชื่อและตำแหน่งไว้ในอุปกรณ์นี้สำหรับช่อง &ldquo;ผู้ตรวจสอบ&rdquo; ในรายงาน PDF
-                    </p>
-                  </div>
-                </div>
-
-                {/* Editable Operator Inputs */}
-                <div className="pt-2 border-t border-[#e4e6eb] dark:border-[#3a3b3c] space-y-3">
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold text-[#050505] dark:text-[#e4e6eb]">
-                      ชื่อผู้ปฏิบัติงาน (สำหรับพิมพ์ในช่อง &ldquo;ผู้ตรวจสอบ&rdquo; ในรายงาน A4 / PDF):
-                    </label>
-                    <input
-                      type="text"
-                      value={tempName}
-                      onChange={(e) => setTempName(e.target.value)}
-                      placeholder="ระบุชื่อผู้ปฏิบัติงาน เช่น สาธิต"
-                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#242526] border border-[#ccd0d5] dark:border-[#4e4f50] text-[#050505] dark:text-white font-medium text-xs focus:ring-2 focus:ring-[#1877f2]/20 focus:border-[#1877f2] outline-none"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-bold text-[#050505] dark:text-[#e4e6eb]">
-                      ตำแหน่ง / บทบาทวิชาชีพ:
-                    </label>
-                    <input
-                      type="text"
-                      value={tempPosition}
-                      onChange={(e) => {
-                        setTempPosition(e.target.value);
-                        handlePositionChange(e.target.value);
-                      }}
-                      placeholder="ระบุตำแหน่ง เช่น พยาบาลวิสัญญี, หัวหน้าพยาบาลวิสัญญี"
-                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#242526] border border-[#ccd0d5] dark:border-[#4e4f50] text-[#050505] dark:text-white font-medium text-xs focus:ring-2 focus:ring-[#1877f2]/20 focus:border-[#1877f2] outline-none"
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between pt-1">
-                    {profileSaved ? (
-                      <span className="text-emerald-600 dark:text-emerald-400 font-bold text-xs flex items-center gap-1.5 animate-in fade-in">
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>บันทึกชื่อผู้ปฏิบัติงานบนเครื่องนี้เรียบร้อยแล้ว</span>
-                      </span>
-                    ) : (
-                      <span className="text-[11px] text-[#65676b] dark:text-[#b0b3b8]">
-                        ข้อมูลชื่อและลายเซ็นเก็บแยกอิสระเฉพาะเครื่องนี้
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSaveProfile}
-                      className="px-4 py-2 rounded-xl bg-[#1877f2] hover:bg-[#166fe5] text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-xs active:scale-95"
-                    >
-                      <Check className="w-4 h-4" />
-                      <span>บันทึกชื่อผู้ปฏิบัติงาน</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {onOpenPasswordModal && (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onOpenPasswordModal()}
-                    className="flex-1 py-2.5 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 font-bold border border-amber-200 dark:border-amber-900/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 flex items-center justify-center gap-1.5 transition text-xs cursor-pointer active:scale-95 shadow-2xs"
-                  >
-                    <Key className="w-3.5 h-3.5" />
-                    <span>เปลี่ยนรหัสผ่าน</span>
-                  </button>
-                </div>
-              )}
-
-              {/* Digital Signature Quick Glance */}
-              <div className="p-4 bg-white dark:bg-[#18191a] rounded-2xl border border-[#e4e6eb] dark:border-[#3a3b3c] space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-[#050505] dark:text-[#e4e6eb] flex items-center gap-1.5 text-xs">
-                    <PenTool className="w-3.5 h-3.5 text-[#1877f2]" />
-                    <span>ลายเซ็นดิจิทัลสำหรับประทับรายงาน A4 PDF</span>
+                  )}
+                  <span className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white">
+                    <Camera className="w-4 h-4" />
                   </span>
+                </button>
+              </div>
+
+              <div className="flex-1 min-w-0 space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-500 dark:text-[#8E918F]">
+                  ชื่อผู้ปฏิบัติงาน
+                </label>
+                <input
+                  type="text"
+                  value={tempName}
+                  onChange={(e) => {
+                    setTempName(e.target.value);
+                    if (notice) setNotice(null);
+                  }}
+                  placeholder="ระบุชื่อผู้ปฏิบัติงาน"
+                  className="w-full px-3 py-2 rounded-xl bg-transparent border border-gray-200 dark:border-white/10 text-sm font-medium outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] transition"
+                />
+              </div>
+            </div>
+
+            {/* Inline Avatar Selector / Cropper (shown only on tap) */}
+            {rawImageForCrop ? (
+              <div className="pt-2 space-y-3">
+                <div className="flex justify-center">
+                  <div
+                    className="w-40 h-40 rounded-full overflow-hidden cursor-grab active:cursor-grabbing touch-none bg-neutral-900"
+                    onMouseDown={(e) => {
+                      setIsDragging(true);
+                      dragStartRef.current = { x: e.clientX - cropPan.x, y: e.clientY - cropPan.y };
+                    }}
+                    onMouseMove={(e) => {
+                      if (!isDragging) return;
+                      setCropPan({
+                        x: e.clientX - dragStartRef.current.x,
+                        y: e.clientY - dragStartRef.current.y,
+                      });
+                    }}
+                    onMouseUp={() => setIsDragging(false)}
+                    onMouseLeave={() => setIsDragging(false)}
+                    onTouchStart={(e) => {
+                      if (e.touches.length === 1) {
+                        setIsDragging(true);
+                        dragStartRef.current = {
+                          x: e.touches[0].clientX - cropPan.x,
+                          y: e.touches[0].clientY - cropPan.y,
+                        };
+                      }
+                    }}
+                    onTouchMove={(e) => {
+                      if (!isDragging || e.touches.length !== 1) return;
+                      setCropPan({
+                        x: e.touches[0].clientX - dragStartRef.current.x,
+                        y: e.touches[0].clientY - dragStartRef.current.y,
+                      });
+                    }}
+                    onTouchEnd={() => setIsDragging(false)}
+                  >
+                    <canvas
+                      ref={previewCanvasRef}
+                      width={200}
+                      height={200}
+                      className="w-full h-full object-cover pointer-events-none"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <ZoomOut className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={3}
+                    step={0.05}
+                    value={cropZoom}
+                    onChange={(e) => setCropZoom(parseFloat(e.target.value))}
+                    className="w-full accent-blue-600 h-1 cursor-pointer"
+                  />
+                  <ZoomIn className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   <button
                     type="button"
-                    onClick={() => setActiveTab('signature')}
-                    className="text-[#1877f2] font-semibold hover:underline text-xs"
+                    onClick={() => setCropRotation((prev) => (prev + 90) % 360)}
+                    className="p-1.5 rounded-lg text-slate-500 hover:bg-gray-100 dark:hover:bg-white/10 cursor-pointer"
+                    title="หมุนภาพ"
                   >
-                    {signature ? 'จัดการลายเซ็น' : '+ เพิ่มลายเซ็น'}
+                    <RotateCw className="w-3.5 h-3.5" />
                   </button>
                 </div>
-
-                {signature ? (
-                  <div className="p-3 bg-[#f0f2f5] dark:bg-[#242526] rounded-xl flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3">
-                      <div className="h-10 px-3 bg-white rounded-lg flex items-center justify-center border border-[#e4e6eb] dark:border-slate-500">
-                        <img src={signature} alt="ลายเซ็น" className="max-h-8 max-w-[120px] object-contain" />
-                      </div>
-                      <div>
-                        <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>เชื่อมโยงเข้าสู่รายงาน A4 PDF แล้ว</span>
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('signature')}
-                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#3a3b3c] border border-[#e4e6eb] dark:border-[#4e4f50] text-[#050505] dark:text-[#e4e6eb] font-semibold text-xs hover:bg-[#f2f3f5]"
-                    >
-                      แก้ไข
-                    </button>
-                  </div>
-                ) : (
-                  <div className="p-3 bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 rounded-xl flex items-center justify-between gap-2">
-                    <span className="text-amber-800 dark:text-amber-300 text-xs">
-                      ยังไม่มีลายเซ็นดิจิทัล — กดเพื่อวาดหรืออัปโหลดรูป
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('signature')}
-                      className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs whitespace-nowrap cursor-pointer shadow-2xs"
-                    >
-                      วาดลายเซ็น
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Position / Role Title Selection - Standardized User Icon with Color Coding */}
-              <div className="p-4 bg-[#f0f2f5] dark:bg-[#18191a] rounded-2xl border border-[#e4e6eb] dark:border-[#3a3b3c] space-y-2">
-                <label className="font-bold text-[#050505] dark:text-[#e4e6eb] block text-xs">
-                  ตำแหน่งทางวิชาชีพ:
-                </label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {[
-                    {
-                      title: 'พยาบาลวิสัญญี',
-                      iconColor: 'text-[#1877f2]',
-                      iconBg: 'bg-[#e7f3ff] dark:bg-[#1877f2]/20',
-                    },
-                    {
-                      title: 'หัวหน้าพยาบาลวิสัญญี',
-                      iconColor: 'text-purple-600 dark:text-purple-400',
-                      iconBg: 'bg-purple-100 dark:bg-purple-950/40',
-                    },
-                    {
-                      title: 'วิสัญญีแพทย์',
-                      iconColor: 'text-white',
-                      iconBg: 'bg-[#1c1e21] dark:bg-[#3a3b3c]',
-                    },
-                    {
-                      title: 'เจ้าหน้าที่ทั่วไป',
-                      iconColor: 'text-slate-500 dark:text-slate-400',
-                      iconBg: 'bg-[#e4e6eb] dark:bg-[#323436]',
-                    },
-                  ].map((p, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => handlePositionChange(p.title)}
-                      className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
-                        (tempPosition || position) === p.title
-                          ? 'bg-white dark:bg-[#242526] border-[#1877f2] ring-2 ring-[#1877f2]/20 shadow-xs'
-                          : 'bg-white/50 dark:bg-[#242526]/50 border-[#e4e6eb] dark:border-[#3a3b3c] hover:bg-white dark:hover:bg-[#242526]'
-                      }`}
-                    >
-                      <div className={`w-6 h-6 rounded-full ${p.iconBg} flex items-center justify-center shrink-0`}>
-                        <UserIcon className={`w-3.5 h-3.5 ${p.iconColor}`} />
-                      </div>
-                      <span className="font-bold text-[#050505] dark:text-[#e4e6eb] text-[11px] truncate">
-                        {p.title}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Discreet Owner / Super Admin Control Center Entry (Always protected behind 6-digit Passcode or Owner Auth) */}
-              {onOpenAdminCenter && (
-                <div className="p-3.5 rounded-2xl border border-[#e4e6eb] dark:border-white/10 bg-slate-50/80 dark:bg-[#141517] flex items-center justify-between gap-3 flex-wrap">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div
-                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                        hasAdminAccess
-                          ? 'bg-indigo-500/20 text-indigo-500 dark:text-indigo-400'
-                          : 'bg-slate-200/80 dark:bg-white/10 text-slate-500 dark:text-zinc-400'
-                      }`}
-                    >
-                      {hasAdminAccess ? <ShieldCheck className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="font-bold text-xs text-[#050505] dark:text-[#E3E3E3]">
-                        {hasAdminAccess ? 'โหมดผู้ดูแลระบบ (ปลดล็อกแล้ว)' : 'สิทธิ์ผู้ดูแลระบบ (Owner Access)'}
-                      </div>
-                      <p className="text-[11px] text-[#65676b] dark:text-[#8E918F] truncate">
-                        {hasAdminAccess
-                          ? 'สามารถตั้งค่าสิทธิ์วอร์ด ดู Audit Log และกู้คืนข้อมูลได้'
-                          : 'สำหรับหัวหน้า/ผู้ดูแลระบบเพื่อปลดล็อกด้วยรหัส 6 หลัก'}
-                      </p>
-                    </div>
-                  </div>
+                <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenAdminCenter();
-                    }}
-                    className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shrink-0 active:scale-95 ${
-                      hasAdminAccess
-                        ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs'
-                        : 'bg-slate-200/80 hover:bg-slate-300 dark:bg-white/10 dark:hover:bg-white/15 text-slate-700 dark:text-zinc-200'
+                    onClick={() => setRawImageForCrop(null)}
+                    className="px-3 py-1.5 text-xs text-slate-500 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleApplyCrop}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>ใช้รูปนี้</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              showAvatarPicker && (
+                <div className="pt-2 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-[#A8C7FA] hover:underline cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>อัปโหลดรูปจากเครื่อง</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          try {
+                            const compressed = await compressImageForFirestore(file, 1024, 0.72);
+                            if (compressed) {
+                              setRawImageForCrop(compressed);
+                              return;
+                            }
+                          } catch {}
+                          const reader = new FileReader();
+                          reader.onload = (ev) => {
+                            const dataUrl = ev.target?.result as string;
+                            if (dataUrl) setRawImageForCrop(dataUrl);
+                          };
+                          reader.readAsDataURL(file);
+                        }}
+                      />
+                    </label>
+                    {avatar && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAvatar('');
+                          setShowAvatarPicker(false);
+                        }}
+                        className="text-xs text-rose-500 hover:underline cursor-pointer"
+                      >
+                        ลบรูป
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-4 gap-2">
+                    {PRESET_AVATARS.map((p, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => {
+                          setAvatar(p.url);
+                          setShowAvatarPicker(false);
+                        }}
+                        className={`p-1.5 rounded-xl flex flex-col items-center gap-1 transition cursor-pointer ${
+                          avatar === p.url
+                            ? 'ring-2 ring-blue-500'
+                            : 'hover:bg-gray-50 dark:hover:bg-white/5'
+                        }`}
+                      >
+                        <img
+                          src={p.url}
+                          alt={p.label}
+                          className="w-10 h-10 rounded-full object-cover"
+                          loading="lazy"
+                        />
+                        <span className="text-[10px] text-slate-600 dark:text-[#C4C7C5] truncate w-full text-center">
+                          {p.label}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )
+            )}
+          </div>
+
+          {/* Section 2: Position (4 Clean Pills Only) */}
+          <div className="py-4 border-b border-gray-100 dark:border-white/5 space-y-2.5">
+            <label className="block text-xs font-semibold text-slate-500 dark:text-[#8E918F]">
+              ตำแหน่ง
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {POSITION_OPTIONS.map((opt) => {
+                const active = tempPosition === opt;
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => setTempPosition(opt)}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition cursor-pointer ${
+                      active
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-gray-100 dark:bg-white/10 text-slate-700 dark:text-[#C4C7C5] hover:bg-gray-200 dark:hover:bg-white/15'
                     }`}
                   >
-                    {hasAdminAccess ? <ShieldCheck className="w-3.5 h-3.5" /> : <Key className="w-3.5 h-3.5" />}
-                    <span>{hasAdminAccess ? 'เปิดศูนย์ควบคุมหลังบ้าน' : 'ปลดล็อกสิทธิ์ Admin'}</span>
+                    {opt}
                   </button>
-                </div>
-              )}
-
-              {onLogout && (
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onLogout();
-                    }}
-                    className="w-full py-2.5 px-4 rounded-2xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/35 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.99]"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    <span>ออกจากระบบ / เปลี่ยนผู้ใช้งาน</span>
-                  </button>
-                </div>
-              )}
-
+                );
+              })}
             </div>
-          )}
+          </div>
 
-          {/* TAB 2: DIGITAL SIGNATURE PAD & UPLOAD */}
-          {activeTab === 'signature' && (
-            <div className="space-y-4">
-              <div className="bg-[#f0f2f5] dark:bg-[#18191a] p-3.5 rounded-2xl border border-[#e4e6eb] dark:border-[#3a3b3c]">
-                <h4 className="font-bold text-[#050505] dark:text-white text-xs flex items-center gap-1.5">
-                  <PenTool className="w-4 h-4 text-[#1877f2]" />
-                  <span>ระบบจัดการลายเซ็นดิจิทัล (Digital Signature Management)</span>
-                </h4>
-                <p className="text-[11px] text-[#65676b] dark:text-[#b0b3b8] mt-1 leading-relaxed">
-                  ลายเซ็นที่บันทึกไว้จะถูกประทับลงในช่อง <b>"ลงชื่อ .................. ผู้ตรวจสอบ"</b> ในหน้าต่างพรีวิวเอกสาร A4 และการพิมพ์ PDF ทุกหมวดหมู่อัตโนมัติ
-                </p>
+          {/* Section 3: Digital Signature A4 */}
+          <div className="py-4 border-b border-gray-100 dark:border-white/5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-slate-500 dark:text-[#8E918F]">
+                ลายเซ็นดิจิทัล A4
+              </label>
+
+              <div className="flex items-center gap-2">
+                {/* Ink Color Buttons (Black / Dark Blue) */}
+                <button
+                  type="button"
+                  onClick={() => setPenColor('#000000')}
+                  className={`w-4 h-4 rounded-full bg-black transition cursor-pointer ${
+                    penColor === '#000000' ? 'ring-2 ring-offset-1 ring-blue-500' : 'opacity-60'
+                  }`}
+                  title="หมึกสีดำ"
+                />
+                <button
+                  type="button"
+                  onClick={() => setPenColor('#002B49')}
+                  className={`w-4 h-4 rounded-full bg-[#002B49] transition cursor-pointer ${
+                    penColor === '#002B49' ? 'ring-2 ring-offset-1 ring-blue-500' : 'opacity-60'
+                  }`}
+                  title="หมึกสีน้ำเงิน"
+                />
+
+                <span className="h-3.5 w-px bg-gray-200 dark:bg-white/10" />
+
+                <button
+                  type="button"
+                  onClick={handleClearSignaturePad}
+                  className="text-xs text-slate-500 hover:text-slate-800 dark:text-[#8E918F] dark:hover:text-white flex items-center gap-1 cursor-pointer"
+                >
+                  <Eraser className="w-3.5 h-3.5" />
+                  <span>ล้าง</span>
+                </button>
+
+                <input
+                  ref={signFileRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleUploadSignatureFile}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => signFileRef.current?.click()}
+                  className="text-xs text-blue-600 dark:text-[#A8C7FA] hover:underline flex items-center gap-1 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>อัปโหลดรูป</span>
+                </button>
               </div>
-
-              {/* Signature Canvas Drawing Box */}
-              <div className="p-4 bg-white dark:bg-[#18191a] rounded-2xl border border-[#e4e6eb] dark:border-[#3a3b3c] space-y-3">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <span className="font-bold text-[#050505] dark:text-[#e4e6eb] flex items-center gap-1.5">
-                    <span>ตัวเลือกที่ 1: วาดลายเซ็นบนหน้าจอ (Touch / Mouse)</span>
-                  </span>
-
-                  {/* Pen Color Switcher */}
-                  <div className="flex items-center gap-1.5 text-xs">
-                    <span className="text-[#65676b] dark:text-[#b0b3b8] text-[11px]">สีหมึก:</span>
-                    <button
-                      type="button"
-                      onClick={() => setPenColor('#002B49')}
-                      className={`w-5 h-5 rounded-full bg-[#002B49] border-2 transition ${
-                        penColor === '#002B49' ? 'border-amber-400 scale-110' : 'border-white'
-                      }`}
-                      title="น้ำเงินเข้ม (สไตล์หมึกปากกาโรงพยาบาล)"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setPenColor('#000000')}
-                      className={`w-5 h-5 rounded-full bg-black border-2 transition ${
-                        penColor === '#000000' ? 'border-amber-400 scale-110' : 'border-white'
-                      }`}
-                      title="สีดำ"
-                    />
-                  </div>
-                </div>
-
-                {/* Canvas viewport */}
-                <div className="border-2 border-dashed border-[#ccd0d5] dark:border-slate-500 rounded-xl bg-white p-1 flex justify-center items-center shadow-inner">
-                  <canvas
-                    ref={signCanvasRef}
-                    width={460}
-                    height={150}
-                    onMouseDown={handleStartSign}
-                    onMouseMove={handleDrawSign}
-                    onMouseUp={handleEndSign}
-                    onMouseLeave={handleEndSign}
-                    onTouchStart={handleStartSign}
-                    onTouchMove={handleDrawSign}
-                    onTouchEnd={handleEndSign}
-                    className="w-full h-36 max-w-full touch-none cursor-crosshair rounded-lg bg-white"
-                  />
-                </div>
-
-                {/* Canvas Action Buttons */}
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={handleClearSignaturePad}
-                    className="px-3 py-1.5 rounded-xl border border-[#e4e6eb] dark:border-[#3a3b3c] hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] text-[#65676b] dark:text-[#b0b3b8] font-semibold text-xs flex items-center gap-1 cursor-pointer"
-                  >
-                    <Eraser className="w-3.5 h-3.5" />
-                    <span>ล้างกระดาน</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleSaveSignaturePad}
-                    className="px-4 py-1.5 rounded-xl bg-[#1877f2] hover:bg-[#166fe5] text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-xs"
-                  >
-                    <Check className="w-4 h-4" />
-                    <span>บันทึกลายเซ็นจากการวาด</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Upload Signature Image Option */}
-              <div className="p-4 bg-white dark:bg-[#18191a] rounded-2xl border border-[#e4e6eb] dark:border-[#3a3b3c] space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-[#050505] dark:text-[#e4e6eb]">
-                    ตัวเลือกที่ 2: อัปโหลดรูปลายเซ็น (PNG / JPG)
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  <input
-                    ref={signFileRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleUploadSignatureFile}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => signFileRef.current?.click()}
-                    className="px-4 py-2 rounded-xl bg-[#e4e6eb] hover:bg-[#d8dadf] dark:bg-[#3a3b3c] dark:hover:bg-[#4e4f50] text-[#050505] dark:text-[#e4e6eb] font-bold text-xs flex items-center gap-2 cursor-pointer transition shadow-2xs"
-                  >
-                    <Upload className="w-4 h-4 text-[#1877f2]" />
-                    <span>เลือกรูปภาพลายเซ็นจากเครื่อง</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Current Active Signature Preview */}
-              {signature && (
-                <div className="p-4 bg-emerald-50 dark:bg-emerald-950/20 rounded-2xl border border-emerald-200 dark:border-emerald-800/40 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-emerald-800 dark:text-emerald-300 text-xs flex items-center gap-1.5">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                      <span>ลายเซ็นปัจจุบันของคุณที่ใช้งานอยู่:</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleDeleteSignature}
-                      className="px-2.5 py-1 rounded-lg text-rose-600 hover:bg-rose-100 dark:hover:bg-rose-950/40 font-bold text-xs cursor-pointer flex items-center gap-1"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>ลบลายเซ็น</span>
-                    </button>
-                  </div>
-
-                  <div className="p-3 bg-white rounded-xl border border-emerald-200 dark:border-slate-500 flex justify-center items-center">
-                    <img src={signature} alt="ลายเซ็นที่บันทึก" className="h-14 max-w-xs object-contain" />
-                  </div>
-
-                  <p className="text-[11px] text-emerald-700 dark:text-emerald-400 text-center">
-                    ✓ ลายเซ็นนี้จะแสดงผลบนกระดาษ A4 ทุกแผ่นเมื่อออกรายงาน PDF
-                  </p>
-                </div>
-              )}
             </div>
-          )}
 
-          {/* TAB 3: AVATAR & CROPPING */}
-          {activeTab === 'avatar' && (
-            <div className="space-y-4">
-              {rawImageForCrop ? (
-                /* Interactive Image Cropper */
-                <div className="p-4 bg-[#f0f2f5] dark:bg-[#18191a] rounded-2xl border border-[#1877f2]/50 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-[#050505] dark:text-white flex items-center gap-1.5">
-                      <Camera className="w-4 h-4 text-[#1877f2]" />
-                      <span>ปรับแต่งรูปโปรไฟล์</span>
-                    </span>
-                    <span className="text-xs text-[#65676b] dark:text-[#b0b3b8]">
-                      ลากเพื่อจัดตำแหน่ง
-                    </span>
-                  </div>
+            <div className="rounded-xl bg-white border border-gray-200 dark:border-white/10 overflow-hidden">
+              <canvas
+                ref={signCanvasRef}
+                width={420}
+                height={112}
+                onMouseDown={handleStartSign}
+                onMouseMove={handleDrawSign}
+                onMouseUp={handleEndSign}
+                onMouseLeave={handleEndSign}
+                onTouchStart={handleStartSign}
+                onTouchMove={handleDrawSign}
+                onTouchEnd={handleEndSign}
+                className="w-full h-28 touch-none cursor-crosshair block bg-white"
+              />
+            </div>
+          </div>
 
-                  <div className="flex justify-center items-center py-2">
-                    <div
-                      className="relative w-48 h-48 rounded-full overflow-hidden shadow-lg ring-4 ring-[#1877f2] cursor-grab active:cursor-grabbing touch-none bg-neutral-900"
-                      onMouseDown={(e) => handleStartDrag(e.clientX, e.clientY)}
-                      onMouseMove={(e) => handleMoveDrag(e.clientX, e.clientY)}
-                      onMouseUp={handleEndDrag}
-                      onMouseLeave={handleEndDrag}
-                      onTouchStart={(e) => {
-                        if (e.touches.length === 1) {
-                          handleStartDrag(e.touches[0].clientX, e.touches[0].clientY);
-                        }
-                      }}
-                      onTouchMove={(e) => {
-                        if (e.touches.length === 1) {
-                          handleMoveDrag(e.touches[0].clientX, e.touches[0].clientY);
-                        }
-                      }}
-                      onTouchEnd={handleEndDrag}
-                    >
-                      <canvas
-                        ref={previewCanvasRef}
-                        width={240}
-                        height={240}
-                        className="w-full h-full object-cover select-none pointer-events-none"
-                      />
-                      <div className="absolute inset-0 pointer-events-none border border-white/30 rounded-full" />
-                    </div>
-                  </div>
-
-                  <div className="space-y-3 px-2">
-                    <div className="flex items-center justify-between gap-3 text-neutral-600 dark:text-neutral-300">
-                      <div className="flex items-center gap-2 flex-1">
-                        <ZoomOut className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
-                        <input
-                          type="range"
-                          min={0.5}
-                          max={3}
-                          step={0.05}
-                          value={cropZoom}
-                          onChange={(e) => setCropZoom(parseFloat(e.target.value))}
-                          className="w-full accent-[#1877f2] h-1.5 bg-[#e4e6eb] dark:bg-[#3a3b3c] rounded-lg cursor-pointer"
-                        />
-                        <ZoomIn className="w-4 h-4 text-neutral-400 shrink-0" />
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setCropRotation((prev) => (prev + 90) % 360)}
-                        className="p-1.5 rounded-xl border border-[#e4e6eb] dark:border-[#3a3b3c] bg-white dark:bg-[#242526] text-[#050505] dark:text-[#e4e6eb] hover:bg-[#f0f2f5] transition cursor-pointer flex items-center gap-1 text-[11px]"
-                      >
-                        <RotateCw className="w-3 h-3" />
-                        <span>หมุน {cropRotation}°</span>
-                      </button>
-                    </div>
-
-                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#e4e6eb] dark:border-[#3a3b3c]">
-                      <button
-                        type="button"
-                        onClick={() => setRawImageForCrop(null)}
-                        className="px-3.5 py-1.5 rounded-xl border border-[#e4e6eb] dark:border-[#3a3b3c] text-[#65676b] dark:text-[#b0b3b8] hover:bg-[#f0f2f5] font-semibold transition cursor-pointer"
-                      >
-                        ยกเลิก
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleApplyCrop}
-                        className="px-4 py-1.5 rounded-xl bg-[#1877f2] hover:bg-[#166fe5] text-white font-bold transition shadow-xs flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>บันทึกรูปโปรไฟล์</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {/* Avatar Upload Box */}
-                  <div className="p-4 bg-white dark:bg-[#18191a] rounded-2xl border border-[#e4e6eb] dark:border-[#3a3b3c] space-y-3">
-                    <div className="flex items-center gap-3">
-                      <UserAvatarBadge
-                        user={{ ...currentUser, avatar, position }}
-                        size="xl"
-                        showBadge={true}
-                        overrideRingColor={selectedRingColor}
-                      />
-                      <div className="flex-1 space-y-2">
-                        <label className="px-4 py-2 rounded-xl bg-[#1877f2] hover:bg-[#166fe5] text-white font-bold transition cursor-pointer inline-flex items-center gap-1.5 shadow-xs text-xs">
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>อัปโหลดรูปภาพใหม่</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="hidden"
-                            onChange={async (e) => {
-                              const file = e.target.files?.[0];
-                              e.target.value = '';
-                              if (!file) return;
-                              try {
-                                const compressedDataUrl = await compressImageForFirestore(file, 1024, 0.72);
-                                if (compressedDataUrl) setRawImageForCrop(compressedDataUrl);
-                              } catch {
-                                const reader = new FileReader();
-                                reader.onload = (ev) => {
-                                  const dataUrl = ev.target?.result as string;
-                                  if (dataUrl) setRawImageForCrop(dataUrl);
-                                };
-                                reader.readAsDataURL(file);
-                              }
-                            }}
-                          />
-                        </label>
-
-                        {avatar && (
-                          <div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleAvatarChange('');
-                              }}
-                              className="px-3 py-1.5 rounded-xl text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 border border-red-200 dark:border-red-900/50 font-bold transition cursor-pointer flex items-center gap-1 text-xs"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              <span>ลบรูป</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Presets */}
-                    <div>
-                      <span className="text-[11px] text-[#65676b] dark:text-[#b0b3b8] block mb-1.5 font-semibold">
-                        หรือเลือกจากรูปโปรไฟล์สำเร็จรูป (8 รูปแบบ):
-                      </span>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        {PRESET_AVATARS.map((p, idx) => (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => {
-                              handleAvatarChange(p.url);
-                            }}
-                            className={`p-2 rounded-xl border transition cursor-pointer flex flex-col items-center gap-1.5 text-center ${
-                              avatar === p.url
-                                ? 'border-[#1877f2] bg-[#e7f3ff] dark:bg-[#1877f2]/20 ring-2 ring-[#1877f2]/20'
-                                : 'border-[#e4e6eb] dark:border-[#3a3b3c] hover:bg-[#f0f2f5] dark:hover:bg-[#242526]'
-                            }`}
-                          >
-                            <img
-                              src={p.url}
-                              alt={p.label}
-                              className="w-10 h-10 rounded-full object-cover shadow-2xs border border-[#e4e6eb] dark:border-[#3a3b3c]"
-                              loading="lazy"
-                            />
-                            <span className="text-[10px] text-[#050505] dark:text-[#e4e6eb] font-semibold line-clamp-1">
-                              {p.label.split(' ')[0]}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Avatar Ring Color Customization Palette (Open Access for All Staff) */}
-                  <div className="p-4 bg-white dark:bg-[#18191a] rounded-2xl border border-[#e4e6eb] dark:border-[#3a3b3c] space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-[#050505] dark:text-[#e4e6eb] text-xs flex items-center gap-1.5">
-                        <Sparkles className="w-4 h-4 text-[#1877f2]" />
-                        <span>สีกรอบออร่ารูปโปรไฟล์ (Avatar Ring Palette)</span>
-                      </span>
-                      <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-700 dark:bg-blue-950/80 dark:text-blue-300 border border-blue-300 dark:border-blue-800">
-                        ปรับแต่งได้อิสระ
-                      </span>
-                    </div>
-
-                    <div>
-                      <span className="text-[11px] text-[#65676b] dark:text-[#b0b3b8] block mb-2 font-medium">
-                        คลิกเลือกเฉดสีกรอบรูปโปรไฟล์ของคุณ (Real-time Preview บนหน้าหลัก):
-                      </span>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        {(Object.keys(RING_CONFIGS) as AvatarRingKey[]).map((key) => {
-                          const cfg = RING_CONFIGS[key];
-                          const isSelected = selectedRingColor === key;
-                          return (
-                            <button
-                              key={key}
-                              type="button"
-                              onClick={() => handleSelectRingColor(key)}
-                              className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
-                                isSelected
-                                  ? 'bg-[#e7f3ff] dark:bg-[#1877f2]/20 border-[#1877f2] ring-2 ring-[#1877f2]/20 shadow-xs'
-                                  : 'bg-white/50 dark:bg-[#242526]/50 border-[#e4e6eb] dark:border-[#3a3b3c] hover:bg-[#f0f2f5] dark:hover:bg-[#242526]'
-                              }`}
-                            >
-                              <span className={`w-4 h-4 rounded-full ${cfg.dotBg} shrink-0 shadow-2xs`} />
-                              <div className="min-w-0 flex-1">
-                                <span className="font-bold text-[#050505] dark:text-[#e4e6eb] text-[11px] block truncate">
-                                  {cfg.emoji} {cfg.label.split(' ')[0]}
-                                </span>
-                              </div>
-                              {isSelected && <Check className="w-3.5 h-3.5 text-[#1877f2] shrink-0" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                </>
-              )}
+          {/* Section 4: Admin Unlock Single Row */}
+          {onOpenAdminCenter && (
+            <div className="py-3.5 border-b border-gray-100 dark:border-white/5">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAdminCenter();
+                }}
+                className="w-full py-1.5 flex items-center justify-between text-xs font-medium text-slate-700 dark:text-[#E3E3E3] hover:text-blue-600 dark:hover:text-[#A8C7FA] transition cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  {hasAdminAccess ? (
+                    <ShieldCheck className="w-4 h-4 text-emerald-500" />
+                  ) : (
+                    <Key className="w-4 h-4 text-slate-400" />
+                  )}
+                  <span>{hasAdminAccess ? 'เปิดศูนย์ควบคุม Admin' : 'ปลดล็อกสิทธิ์ Admin'}</span>
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  {hasAdminAccess ? 'ปลดล็อกแล้ว' : '→'}
+                </span>
+              </button>
             </div>
           )}
         </div>
 
-        {/* Footer (Facebook Clean Footer) */}
-        <div className="px-5 py-3 border-t border-[#e4e6eb] dark:border-[#3a3b3c] bg-[#f0f2f5] dark:bg-[#18191a] flex items-center justify-between">
-          <span className="text-[11px] text-[#65676b] dark:text-[#b0b3b8]">
-            {signature ? '✓ มีลายเซ็นเชื่อมโยงพร้อมออกรายงาน A4' : 'ยังไม่ได้บันทึกลายเซ็น'}
-          </span>
+        {/* Minimal Footer: Only [ออกจากระบบ] (left) and [บันทึก] (right) */}
+        <div className="px-5 py-3.5 border-t border-gray-100 dark:border-white/5 flex items-center justify-between shrink-0">
+          {onLogout ? (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onLogout();
+              }}
+              className="px-2 py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:opacity-80 transition cursor-pointer"
+            >
+              ออกจากระบบ
+            </button>
+          ) : (
+            <span />
+          )}
+
           <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-[#1877f2] hover:bg-[#166fe5] text-white font-bold text-xs transition cursor-pointer shadow-xs"
+            type="submit"
+            disabled={isSaving}
+            className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50"
           >
-            เสร็จสิ้น
+            {isSaving ? 'กำลังบันทึก...' : 'บันทึก'}
           </button>
         </div>
-      </div>
+      </form>
     </div>
   );
 };
