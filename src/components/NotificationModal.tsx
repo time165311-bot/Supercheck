@@ -19,6 +19,7 @@ import {
   getVisibleExpiryAlerts,
   markAlertsAsRead,
 } from '../utils/alertUtils';
+import { AnimatedModal } from './AnimatedModal';
 
 interface NotificationModalProps {
   isOpen: boolean;
@@ -242,17 +243,14 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
     onDeleteSingleLog?.(id);
   };
 
-  if (!isOpen) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-2.5 sm:p-4 bg-black/30 backdrop-blur-xs select-none"
-      onClick={onClose}
-    >
-      {/* Samsung One UI Glass & Squircle Notification Panel */}
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="backdrop-blur-2xl bg-[#F7F8FA]/95 dark:bg-[#1C1C1E]/85 border border-black/[0.04] dark:border-white/[0.08] rounded-[32px] w-full max-w-lg max-h-[88dvh] flex flex-col shadow-[0_24px_64px_rgba(0,0,0,0.18)] dark:shadow-[0_24px_64px_rgba(0,0,0,0.55)] overflow-hidden animate-in fade-in zoom-in-95 duration-150 relative"
+    <>
+      <AnimatedModal
+        isOpen={isOpen}
+        onClose={onClose}
+        zIndexClass="z-50"
+        backdropClassName="items-end sm:items-center justify-center p-2.5 sm:p-4 bg-black/30"
+        panelClassName="backdrop-blur-2xl bg-[#F7F8FA]/95 dark:bg-[#1C1C1E]/85 border border-black/[0.04] dark:border-white/[0.08] rounded-[32px] w-full max-w-lg max-h-[88dvh] flex flex-col shadow-[0_24px_64px_rgba(0,0,0,0.18)] dark:shadow-[0_24px_64px_rgba(0,0,0,0.55)] overflow-hidden relative"
       >
         {/* Mobile grab handle */}
         <div className="w-9 h-1 rounded-full bg-black/15 dark:bg-white/20 mx-auto mt-2.5 sm:hidden shrink-0" />
@@ -593,7 +591,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
             </button>
           </div>
         </div>
-      </div>
+      </AnimatedModal>
 
       {/* Confirmation Modal for Single Log Deletion (Admin) */}
       {logToDelete && (
@@ -633,6 +631,6 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 };

@@ -6,6 +6,7 @@ import { normalizeExpDateToIso } from '../utils/dateUtils';
 import { compressImageForFirestore } from '../utils/helpers';
 import { MinimalExpiryDatePicker } from './MinimalExpiryDatePicker';
 import { useHistoryLayer } from '../hooks/useNavigationHistory';
+import { AnimatedModal } from './AnimatedModal';
 
 export interface SubExpField {
   id: string;
@@ -79,7 +80,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
   onDelete,
   canEditStructure = true,
 }) => {
-  const isAddMode = mode === 'add' || !item || !item.id;
+  const isAddMode = mode === 'add' || (mode !== 'edit' && (!item || !item.id));
   const structureLocked = !isAddMode && !canEditStructure;
 
   // Form Fields
@@ -421,11 +422,14 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
     onClose();
   };
 
-  if (!isOpen) return null;
-
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-      <div className="bg-white dark:bg-[#181A20] rounded-t-[2.5rem] sm:rounded-3xl border border-slate-200 dark:border-white/10 shadow-2xl w-full max-w-lg max-h-[90vh] sm:max-h-[88vh] flex flex-col font-sans overflow-hidden">
+    <AnimatedModal
+      isOpen={isOpen}
+      onClose={onClose}
+      zIndexClass="z-50"
+      backdropClassName="items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60"
+      panelClassName="bg-white dark:bg-[#181A20] rounded-t-[2.5rem] sm:rounded-3xl border border-slate-200 dark:border-white/10 shadow-2xl w-full max-w-lg max-h-[90vh] sm:max-h-[88vh] flex flex-col font-sans overflow-hidden"
+    >
         {/* Mobile Pull Bar */}
         <div className="sm:hidden w-12 h-1.5 bg-slate-200 dark:bg-white/10 rounded-full mx-auto mt-3 shrink-0" />
 
@@ -1005,7 +1009,6 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
             </div>
           </div>
         </form>
-      </div>
-    </div>
+    </AnimatedModal>
   );
 };

@@ -15,7 +15,7 @@ import {
   serverDb,
   normalizeServerExpDateToIso,
   ROOT_DIR,
-} from '../lib/firebaseServer';
+} from '../lib/firebaseServer.ts';
 
 class InsufficientStockError extends Error {
   available: number;

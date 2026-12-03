@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import express from 'express';
-import { adminAuth, ROOT_DIR } from '../lib/firebaseServer';
+import { adminAuth, ROOT_DIR } from '../lib/firebaseServer.ts';
 
 export interface WardPermissionLocksServer {
   lockStaffDeleteItems: boolean;

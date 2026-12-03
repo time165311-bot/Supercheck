@@ -10,17 +10,36 @@
         "email": { "type": "string", "maxLength": 200 },
         "username": { "type": "string", "minLength": 1, "maxLength": 80 },
         "name": { "type": "string", "maxLength": 150 },
+        "displayName": { "type": "string", "maxLength": 150 },
         "role": { "type": "string", "enum": ["admin", "user"] },
         "position": { "type": "string", "maxLength": 150 },
         "signature": { "type": "string", "maxLength": 500000 },
+        "signatureDataUrl": { "type": "string", "maxLength": 500000 },
         "active": { "type": "boolean" },
         "must": { "type": "boolean" },
         "created": { "type": "string", "format": "date-time" },
         "last": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
         "avatar": { "type": "string", "maxLength": 500000 },
+        "avatarUrl": { "type": "string", "maxLength": 500000 },
+        "joinedWards": { "type": "array" },
         "ringColor": { "type": "string", "maxLength": 50 }
       },
       "required": ["id", "name"]
+    },
+    "UserProfileData": {
+      "title": "User Profile Data",
+      "description": "Strict UID-isolated personal profile settings, A4 digital signature, and joined wards stored under users/{uid}/profile/data",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "maxLength": 150 },
+        "role": { "type": "string", "maxLength": 150 },
+        "avatarUrl": { "type": "string", "maxLength": 500000 },
+        "signatureDataUrl": { "type": "string", "maxLength": 500000 },
+        "joinedWards": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["displayName", "role"]
     },
     "AdminUser": {
       "title": "Admin User",
@@ -67,7 +86,7 @@
         "unitText": { "type": "string", "maxLength": 100 },
         "initialQtyText": { "type": "string", "maxLength": 100 },
         "channelId": { "type": "string", "maxLength": 128 },
-        "wardId": { "type": "string", "maxLength": 48 },
+        "wardId": { "type": "string", "maxLength": 140 },
         "orderNumber": { "type": "string", "maxLength": 50 },
         "assetCode": { "type": "string", "maxLength": 150 },
         "sapCode": { "type": "string", "maxLength": 150 },
@@ -105,7 +124,7 @@
         "img": { "type": "string", "maxLength": 500000 },
         "barcode": { "type": "string", "maxLength": 150 },
         "channelId": { "type": "string", "maxLength": 128 },
-        "wardId": { "type": "string", "maxLength": 48 },
+        "wardId": { "type": "string", "maxLength": 140 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "name", "category"]
@@ -168,7 +187,7 @@
       "description": "Shared real-time workspace keyed by Ward Code (default ANES-MASTER) with lists, checks, tombstones, and optional hashed 4-digit edit PIN",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 2, "maxLength": 48 },
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "minLength": 2, "maxLength": 140 },
         "name": { "type": "string", "maxLength": 150 },
         "lists": { "type": "object" },
         "globalChecks": { "type": "object" },
@@ -198,7 +217,7 @@
       "properties": {
         "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "channelId": { "type": "string", "maxLength": 128 },
-        "wardId": { "type": "string", "maxLength": 48 },
+        "wardId": { "type": "string", "maxLength": 140 },
         "targetCategory": { "type": "string", "maxLength": 100 },
         "requestedBy": { "type": "string", "maxLength": 150 },
         "requestedById": { "type": "string", "maxLength": 128 },
@@ -229,7 +248,7 @@
         "action": { "type": "string", "maxLength": 100 },
         "targetCollection": { "type": "string", "maxLength": 100 },
         "targetId": { "type": "string", "maxLength": 128 },
-        "wardId": { "type": "string", "maxLength": 48 },
+        "wardId": { "type": "string", "maxLength": 140 },
         "itemName": { "type": "string", "maxLength": 300 },
         "category": { "type": "string", "maxLength": 150 },
         "oldValue": { "type": "string", "maxLength": 2000 },
@@ -249,7 +268,7 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "wardId": { "type": "string", "maxLength": 48 },
+        "wardId": { "type": "string", "maxLength": 140 },
         "lockStaffDeleteItems": { "type": "boolean" },
         "lockStaffEditStructure": { "type": "boolean" },
         "lockGoogleSheetsExport": { "type": "boolean" },
@@ -264,7 +283,7 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "wardId": { "type": "string", "maxLength": 48 },
+        "wardId": { "type": "string", "maxLength": 140 },
         "targetType": { "type": "string", "enum": ["drug", "bag", "cart", "ambulance", "room"] },
         "category": { "type": "string", "maxLength": 150 },
         "groupOrRoomId": { "type": "string", "maxLength": 200 },
@@ -284,7 +303,7 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "wardId": { "type": "string", "maxLength": 48 },
+        "wardId": { "type": "string", "maxLength": 140 },
         "triggerPhrase": { "type": "string", "maxLength": 200 },
         "meaning": { "type": "string", "maxLength": 500 },
         "category": { "type": "string", "maxLength": 100 },
@@ -294,6 +313,21 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "wardId", "triggerPhrase", "meaning", "createdAt", "updatedAt"]
+    },
+    "WardMember": {
+      "title": "Ward Member",
+      "description": "Per-ward member permissions and role assignment stored at wards/{wardId}/members/{uid}",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "wardId": { "type": "string", "maxLength": 140 },
+        "role": { "type": "string", "enum": ["admin", "staff"] },
+        "displayName": { "type": "string", "maxLength": 150 },
+        "email": { "type": "string", "maxLength": 200 },
+        "avatarUrl": { "type": "string", "maxLength": 500000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "wardId", "role"]
     }
   },
   "firestore": {
@@ -305,9 +339,17 @@
       "schema": "User",
       "description": "Inspector profile preferences (owned by Firebase Auth UID or managed by Admin)"
     },
+    "/users/{userId}/profile/{profileDocId}": {
+      "schema": "UserProfileData",
+      "description": "Strict UID-isolated personal profile data, signature, and joined wards under users/{uid}/profile/data"
+    },
     "/wards/{wardId}": {
       "schema": "WardWorkspace",
       "description": "Shared Ward Workspace document (default ANES-MASTER) synced in real time across devices"
+    },
+    "/wards/{wardId}/members/{memberId}": {
+      "schema": "WardMember",
+      "description": "Per-ward member access role (admin/staff) synced in real time"
     },
     "/wards/{wardId}/equipment/{itemId}": {
       "schema": "EquipmentItem",

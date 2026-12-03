@@ -138,8 +138,7 @@ export const EquipmentReportPreview: React.FC<EquipmentReportPreviewProps> = Rea
     return hasData ? items : FALLBACK_EQUIPMENT_ROWS;
   }, [items]);
 
-  const storedDisplayName = typeof window !== 'undefined' ? localStorage.getItem('user_display_name') : null;
-  const rawInspector = (storedDisplayName || inspector || currentUser?.name || 'สาธิต').trim();
+  const rawInspector = (inspector || currentUser?.displayName || currentUser?.name || 'สาธิต').trim();
 
   return (
     <div
@@ -230,8 +229,7 @@ export function generateEquipmentPrintHtml(
     currentUser = null,
   } = options;
 
-  const storedDisplayName = typeof window !== 'undefined' ? localStorage.getItem('user_display_name') : null;
-  const rawPrintInspector = (storedDisplayName || inspector || currentUser?.name || 'สาธิต').trim();
+  const rawPrintInspector = (inspector || currentUser?.displayName || currentUser?.name || 'สาธิต').trim();
 
   const rowsHtml = effectivePrintItems
     .map((item, idx) => {

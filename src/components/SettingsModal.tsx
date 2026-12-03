@@ -13,8 +13,17 @@ import {
 } from 'lucide-react';
 import { ThemeMode, User } from '../types';
 import { clearOperatorAuthStorage } from '../hooks/useAuth';
-import { saveUserToFirebase } from '../services/firebase';
+import {
+  auth,
+  fetchUserProfileFromFirebase,
+  saveUserToFirebase,
+} from '../services/firebase';
+import {
+  getKnownWardsForUid,
+  saveCachedUserProfileForUid,
+} from '../utils/wardUtils';
 import { compressImageForFirestore } from '../utils/helpers';
+import { AnimatedModal } from './AnimatedModal';
 
 const PRESET_AVATARS = [
   {
@@ -144,24 +153,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
 
+    const uid = currentUser?.uid || currentUser?.id || auth.currentUser?.uid || '';
     const activeName =
-      (typeof window !== 'undefined' ? localStorage.getItem('user_display_name') : null) ||
+      currentUser?.displayName ||
       currentUser?.name ||
+      auth.currentUser?.displayName ||
       '';
-    const activePos =
-      (typeof window !== 'undefined' ? localStorage.getItem('user_display_position') : null) ||
-      currentUser?.position ||
-      'พยาบาลวิสัญญี';
-    const savedSig =
-      currentUser?.signature ||
-      (currentUser?.id ? localStorage.getItem(`user_signature_${currentUser.id}`) : null) ||
-      localStorage.getItem('user_signature_default') ||
-      '';
+    const activePos = currentUser?.position || 'พยาบาลวิสัญญี';
+    const initialAvatar = currentUser?.avatarUrl ?? currentUser?.avatar ?? '';
+    const savedSig = currentUser?.signatureDataUrl ?? currentUser?.signature ?? '';
 
     setTempName(activeName);
     setTempPosition(POSITION_OPTIONS.includes(activePos) ? activePos : 'พยาบาลวิสัญญี');
-    setAvatar(currentUser?.avatar || '');
-    setSignature(savedSig);
+    setAvatar(initialAvatar || '');
+    setSignature(savedSig || '');
     setShowAvatarPicker(false);
     setRawImageForCrop(null);
     setNotice(null);
@@ -185,7 +190,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }
     }, 40);
 
-    return () => window.clearTimeout(timer);
+    let cancelled = false;
+    if (uid && auth.currentUser?.uid === uid) {
+      void fetchUserProfileFromFirebase(uid).then((fsProfile) => {
+        if (cancelled || !fsProfile?.exists) return;
+        if (fsProfile.displayName) setTempName(fsProfile.displayName);
+        if (fsProfile.position && POSITION_OPTIONS.includes(fsProfile.position)) {
+          setTempPosition(fsProfile.position);
+        }
+        setAvatar(fsProfile.avatarUrl || '');
+        const remoteSig = fsProfile.signatureDataUrl || '';
+        setSignature(remoteSig);
+        if (!hasDrawnStrokeRef.current && !signatureClearedRef.current) {
+          drawSignatureOnCanvas(remoteSig);
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [isOpen, currentUser]);
 
   // Update stroke style when ink color changes
@@ -269,12 +294,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setShowAvatarPicker(false);
     setRawImageForCrop(null);
     if (currentUser) {
-      const updatedUser: User = { ...currentUser, avatar: '' };
-      try {
-        const sessionRaw = localStorage.getItem('anesthesia_session');
-        const sessionObj = sessionRaw ? JSON.parse(sessionRaw) : {};
-        localStorage.setItem('anesthesia_session', JSON.stringify({ ...sessionObj, avatar: '' }));
-      } catch {}
+      const uid = currentUser.uid || currentUser.id || auth.currentUser?.uid || '';
+      const updatedUser: User = {
+        ...currentUser,
+        avatar: '',
+        avatarUrl: null,
+      };
+      if (uid) {
+        saveCachedUserProfileForUid(uid, updatedUser);
+      }
       void saveUserToFirebase(updatedUser).catch(() => {});
       onUpdateAvatar?.('');
       onUpdateUser?.(updatedUser);
@@ -385,6 +413,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setNotice(null);
 
     const trimmedPos = tempPosition || 'พยาบาลวิสัญญี';
+    const uid = auth.currentUser?.uid || currentUser?.uid || currentUser?.id || '';
 
     let nextSignature = signature;
     if (hasDrawnStrokeRef.current && signCanvasRef.current) {
@@ -405,52 +434,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       nextSignature = '';
     }
 
-    try {
-      localStorage.setItem('user_display_name', trimmedName);
-      localStorage.setItem('user_display_position', trimmedPos);
-      localStorage.setItem('user_name_default', trimmedName);
-      localStorage.setItem('user_position_default', trimmedPos);
-      localStorage.setItem('operatorName', trimmedName);
-      localStorage.setItem('operatorRole', trimmedPos);
-      if (currentUser?.id) {
-        localStorage.setItem(`user_name_${currentUser.id}`, trimmedName);
-        localStorage.setItem(`user_position_${currentUser.id}`, trimmedPos);
-        if (nextSignature) {
-          localStorage.setItem(`user_signature_${currentUser.id}`, nextSignature);
-        } else {
-          localStorage.removeItem(`user_signature_${currentUser.id}`);
-        }
-      }
-      if (nextSignature) {
-        localStorage.setItem('user_signature_default', nextSignature);
-      } else {
-        localStorage.removeItem('user_signature_default');
-      }
-    } catch {}
+    const joinedWards =
+      currentUser?.joinedWards && currentUser.joinedWards.length > 0
+        ? currentUser.joinedWards
+        : uid
+        ? getKnownWardsForUid(uid)
+        : [];
 
     const updatedUser: User = {
       ...(currentUser || {
-        id: 'usr_staff',
-        username: 'staff',
+        id: uid || 'usr_staff',
+        uid: uid || undefined,
+        email: auth.currentUser?.email || undefined,
+        username: (auth.currentUser?.email || uid || 'staff').split('@')[0],
         role: 'user',
         active: true,
         must: false,
         created: new Date().toISOString(),
         last: new Date().toISOString(),
       }),
+      id: uid || currentUser?.id || 'usr_staff',
+      uid: uid || currentUser?.uid,
       name: trimmedName,
+      displayName: trimmedName,
       position: trimmedPos,
       avatar: avatar || '',
+      avatarUrl: avatar || null,
       signature: nextSignature || '',
+      signatureDataUrl: nextSignature || null,
+      joinedWards,
+      last: new Date().toISOString(),
     };
 
-    try {
-      const sessionRaw = localStorage.getItem('anesthesia_session');
-      const sessionObj = sessionRaw ? JSON.parse(sessionRaw) : {};
-      localStorage.setItem('anesthesia_session', JSON.stringify({ ...sessionObj, ...updatedUser }));
-    } catch {}
+    if (uid) {
+      saveCachedUserProfileForUid(uid, updatedUser);
+    }
 
-    void saveUserToFirebase(updatedUser).catch(() => {});
+    try {
+      const ok = await saveUserToFirebase(updatedUser, { joinedWards });
+      if (!ok && auth.currentUser) {
+        setNotice('ไม่สามารถบันทึกข้อมูลลงระบบคลาวด์ได้ กรุณาลองใหม่อีกครั้ง');
+        setIsSavingProfile(false);
+        return;
+      }
+    } catch (err: any) {
+      setNotice(err?.message || 'ไม่สามารถบันทึกโปรไฟล์ลงฐานข้อมูลได้');
+      setIsSavingProfile(false);
+      return;
+    }
 
     onUpdateAvatar?.(avatar || '');
     onUpdatePosition?.(trimmedPos);
@@ -458,6 +489,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onUpdateUser?.(updatedUser);
 
     window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: updatedUser }));
+    window.dispatchEvent(new CustomEvent('user_avatar_ring_updated'));
     window.dispatchEvent(new Event('storage'));
 
     onSave?.(apiUrl.trim(), sheetUrl.trim(), theme);
@@ -465,18 +497,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onClose();
   };
 
-  if (!isOpen) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/50 backdrop-blur-xs select-none leading-normal animate-in fade-in duration-200"
-      onClick={onClose}
+    <AnimatedModal
+      isOpen={isOpen}
+      onClose={onClose}
+      zIndexClass="z-50"
+      backdropClassName="items-center justify-center p-3 sm:p-4 bg-black/50 leading-normal"
+      panelClassName="w-full max-w-md flex flex-col rounded-2xl bg-white dark:bg-[#131314] text-slate-900 dark:text-[#E3E3E3] border border-gray-100 dark:border-white/10 shadow-2xl overflow-hidden"
+      asForm
+      onSubmit={handleSaveAll}
     >
-      <form
-        onSubmit={handleSaveAll}
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md flex flex-col rounded-2xl bg-white dark:bg-[#131314] text-slate-900 dark:text-[#E3E3E3] border border-gray-100 dark:border-white/10 shadow-2xl overflow-hidden transition-all duration-250 animate-in fade-in zoom-in-95 slide-in-from-bottom-4"
-      >
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-gray-100 dark:border-white/5 flex items-center justify-between shrink-0">
           <h2 className="text-base font-bold tracking-tight">โปรไฟล์ผู้ใช้งาน</h2>
@@ -747,16 +777,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setPenColor('#000000')}
-                  className={`w-4 h-4 rounded-full bg-black transition cursor-pointer ${
-                    penColor === '#000000' ? 'ring-2 ring-offset-1 ring-blue-500' : 'opacity-60'
+                  className={`w-4 h-4 rounded-full bg-black border border-slate-300 dark:border-white/40 transition cursor-pointer ${
+                    penColor === '#000000' ? 'ring-2 ring-offset-1 ring-blue-500 dark:ring-offset-[#131314]' : 'opacity-65'
                   }`}
                   title="หมึกสีดำ"
                 />
                 <button
                   type="button"
                   onClick={() => setPenColor('#002B49')}
-                  className={`w-4 h-4 rounded-full bg-[#002B49] transition cursor-pointer ${
-                    penColor === '#002B49' ? 'ring-2 ring-offset-1 ring-blue-500' : 'opacity-60'
+                  className={`w-4 h-4 rounded-full bg-[#002B49] border border-slate-300 dark:border-white/40 transition cursor-pointer ${
+                    penColor === '#002B49' ? 'ring-2 ring-offset-1 ring-blue-500 dark:ring-offset-[#131314]' : 'opacity-65'
                   }`}
                   title="หมึกสีน้ำเงิน"
                 />
@@ -790,7 +820,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
 
-            <div className="rounded-xl bg-white border border-gray-200 dark:border-white/10 overflow-hidden shadow-2xs">
+            <div className="rounded-xl bg-white dark:bg-zinc-100 border border-gray-200 dark:border-zinc-300 overflow-hidden shadow-2xs">
               <canvas
                 ref={signCanvasRef}
                 width={420}
@@ -802,7 +832,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onTouchStart={handleStartSign}
                 onTouchMove={handleDrawSign}
                 onTouchEnd={handleEndSign}
-                className="w-full h-24 touch-none cursor-crosshair block bg-white"
+                className="w-full h-24 touch-none cursor-crosshair block bg-white dark:bg-zinc-100"
               />
             </div>
           </div>
@@ -834,7 +864,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {isSavingProfile ? 'กำลังบันทึก...' : 'บันทึก'}
           </button>
         </div>
-      </form>
-    </div>
+    </AnimatedModal>
   );
 };

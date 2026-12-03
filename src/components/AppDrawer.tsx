@@ -57,6 +57,8 @@ interface AppDrawerProps {
   firebaseProjectId?: string;
   firebaseDatabaseId?: string;
   onTestFirebaseConnection?: () => Promise<{ ok: boolean; msg: string }>;
+  canAccessAdmin?: boolean;
+  onOpenAdminCenter?: () => void;
 }
 
 
@@ -87,6 +89,8 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
   firebaseProjectId,
   firebaseDatabaseId,
   onTestFirebaseConnection,
+  canAccessAdmin = false,
+  onOpenAdminCenter,
 }) => {
   const [menuView, setMenuView] = useState<'main' | 'friends' | 'settings' | 'security' | 'firebase'>('main');
   const [friendsSearch, setFriendsSearch] = useState('');
@@ -161,13 +165,13 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
       {/* Slide-over Drawer Panel (Right Side, Native Mobile Feel) */}
       <aside
-        className={`fixed top-0 right-0 bottom-0 z-50 w-80 sm:w-88 backdrop-blur-md bg-white dark:bg-[#18191a] border-l border-[#E4E6EB] dark:border-[#3a3b3c] shadow-2xl flex flex-col transition-transform duration-300 ease-out select-none ${
+        className={`fixed top-0 right-0 bottom-0 z-50 w-80 sm:w-88 backdrop-blur-md bg-white dark:bg-[#18191a] border-l border-[#E4E6EB] dark:border-[#3a3b3c] shadow-2xl flex flex-col transition-[transform,background-color,border-color,color] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] select-none ${
           isOpen ? 'translate-x-0' : 'translate-x-full'
         }`}
       >
         {/* VIEW 1: MAIN MENU */}
         {menuView === 'main' && (
-          <div className="flex flex-col h-full animate-in fade-in duration-200">
+          <div className="flex flex-col h-full animate-in fade-in slide-in-from-left-4 duration-250">
             {/* Drawer Header */}
             <div className="px-4 py-3.5 border-b border-[#e4e6eb] dark:border-[#3a3b3c] flex items-center justify-between bg-[#f0f2f5] dark:bg-[#18191a]">
               <span className="font-extrabold text-sm text-[#050505] dark:text-white flex items-center gap-2">
@@ -191,7 +195,6 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                 <div
                   onClick={() => {
                     if (onOpenProfile) onOpenProfile();
-                    onClose();
                   }}
                   className="p-3 bg-gradient-to-r from-blue-50/80 to-indigo-50/80 dark:from-[#1877f2]/15 dark:to-purple-950/30 hover:bg-blue-100/70 dark:hover:bg-[#1877f2]/25 rounded-2xl border border-blue-100 dark:border-[#1877f2]/30 flex items-center justify-between gap-3 cursor-pointer transition group"
                 >
@@ -238,6 +241,32 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                   <ChevronRight className="w-4 h-4 text-[#65676b] dark:text-[#b0b3b8] group-hover:translate-x-1 transition-transform" />
                 </div>
               </button>
+
+              {/* 2.5) ศูนย์ควบคุมหลังบ้าน (Admin Center) - แสดงเมื่อ canAccessAdmin === true */}
+              {canAccessAdmin && onOpenAdminCenter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenAdminCenter();
+                  }}
+                  className="w-full px-3 py-3 rounded-2xl bg-indigo-50/90 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 border border-indigo-200/70 dark:border-indigo-400/30 flex items-center justify-between gap-3 text-left transition-all cursor-pointer group active:scale-[0.98]"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-9 h-9 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 flex items-center justify-center">
+                      <ShieldCheck className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <span className="font-bold text-sm text-indigo-900 dark:text-indigo-200 block">
+                        ศูนย์ควบคุมหลังบ้าน (Admin Center)
+                      </span>
+                      <span className="text-[11px] text-indigo-600/80 dark:text-indigo-300/75">
+                        จัดการสิทธิ์สมาชิกวอร์ด • ถังขยะ & ประวัติ
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-indigo-500 group-hover:translate-x-1 transition-transform" />
+                </button>
+              )}
 
               {/* 3) ตั้งค่าระบบ (Settings Trigger) */}
               <button
@@ -347,7 +376,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
         {/* VIEW 2: FRIENDS SUB-PANEL */}
         {menuView === 'friends' && (
-          <div className="flex flex-col h-full animate-in slide-in-from-right duration-200">
+          <div className="flex flex-col h-full animate-in fade-in slide-in-from-right-4 duration-250">
             <div className="px-4 py-3.5 border-b border-[#e4e6eb] dark:border-[#3a3b3c] flex items-center justify-between bg-[#f0f2f5] dark:bg-[#18191a]">
               <button
                 type="button"
@@ -409,7 +438,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
         {/* VIEW 3: SETTINGS SUB-PANEL */}
         {menuView === 'settings' && (
-          <div className="flex flex-col h-full animate-in slide-in-from-right duration-200">
+          <div className="flex flex-col h-full animate-in fade-in slide-in-from-right-4 duration-250">
             <div className="px-4 py-3.5 border-b border-[#e4e6eb] dark:border-[#3a3b3c] flex items-center justify-between bg-[#f0f2f5] dark:bg-[#18191a]">
               <button
                 type="button"
@@ -495,7 +524,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
         {/* VIEW 4: SECURITY SUB-PANEL */}
         {menuView === 'security' && (
-          <div className="flex flex-col h-full animate-in slide-in-from-right duration-200">
+          <div className="flex flex-col h-full animate-in fade-in slide-in-from-right-4 duration-250">
             <div className="px-4 py-3.5 border-b border-[#e4e6eb] dark:border-[#3a3b3c] flex items-center justify-between bg-[#f0f2f5] dark:bg-[#18191a]">
               <button
                 type="button"
@@ -601,7 +630,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
         {/* VIEW 5: FIREBASE SUB-PANEL */}
         {menuView === 'firebase' && (
-          <div className="flex flex-col h-full animate-in slide-in-from-right duration-200">
+          <div className="flex flex-col h-full animate-in fade-in slide-in-from-right-4 duration-250">
             <div className="px-4 py-3.5 border-b border-[#e4e6eb] dark:border-[#3a3b3c] flex items-center justify-between bg-[#f0f2f5] dark:bg-[#18191a]">
               <button
                 type="button"

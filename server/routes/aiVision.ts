@@ -7,7 +7,7 @@ import {
   normalizeServerExpDateToIso,
   withAbortTimeout,
   withChildAbortTimeout,
-} from '../lib/firebaseServer';
+} from '../lib/firebaseServer.ts';
 
 const upload = multer({
   storage: multer.memoryStorage(),

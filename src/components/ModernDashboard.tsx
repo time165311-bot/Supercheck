@@ -135,7 +135,8 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
     };
   }, []);
 
-  const effectiveDisplayName = (typeof window !== 'undefined' ? localStorage.getItem('user_display_name') : null) || currentUser?.name || 'สาธิต';
+  const effectiveDisplayName =
+    (currentUser?.displayName || currentUser?.name || '').trim() || 'ผู้ใช้งาน';
 
   // Helper to map category ID / index to Swiper slide index (center cycle of 15-item loopedCategories)
   const resolvedCategoryIndex = useMemo(() => {

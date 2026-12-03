@@ -5,22 +5,21 @@ import {
   Trash2,
   Edit3,
   Check,
-  Layers,
   Copy,
   FileText,
   ArrowRight,
-  ShieldCheck,
-  AlertTriangle,
   Link2,
 } from 'lucide-react';
 import { WardChannel } from '../types';
 import { DEFAULT_WARD_ID, isValidWardCodeInput } from '../utils/wardUtils';
+import { AnimatedModal } from './AnimatedModal';
 
 export interface ChannelSelectorModalProps {
   isOpen: boolean;
   onClose: () => void;
   channels: WardChannel[];
   activeChannelId: string;
+  personalScopeId?: string;
   onSelectChannel: (channelId: string) => void;
   onCreateChannel: (name: string, duplicateFromMaster: boolean, customCode?: string) => void;
   onJoinWardCode?: (wardCode: string) => Promise<{ ok: boolean; error?: string }>;
@@ -33,6 +32,7 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
   onClose,
   channels,
   activeChannelId,
+  personalScopeId = '',
   onSelectChannel,
   onCreateChannel,
   onJoinWardCode,
@@ -63,8 +63,6 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
     }
   }, [isOpen]);
 
-  if (!isOpen) return null;
-
   const handleSelectChannelImmediate = (channelId: string) => {
     if (editingChannelId === channelId) return;
     onSelectChannel(channelId);
@@ -75,7 +73,7 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
     e.preventDefault();
     const code = joinCodeInput.trim().toUpperCase();
     if (!code) {
-      setFormError('กรุณาระบุรหัสห้องวอร์ดที่ต้องการเชื่อมต่อ เช่น ANES-MASTER หรือ OR-2');
+      setFormError('กรุณาระบุรหัสห้องวอร์ดที่ต้องการเชื่อมต่อ');
       return;
     }
     if (!isValidWardCodeInput(code)) {
@@ -134,100 +132,78 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
       setCopiedId(wardId);
       setTimeout(() => setCopiedId(null), 1800);
     } catch {
-      // Ignore clipboard failure
+      // Ignore
     }
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in"
-      onClick={onClose}
+    <AnimatedModal
+      isOpen={isOpen}
+      onClose={onClose}
+      zIndexClass="z-[9999]"
+      backdropClassName="items-center justify-center p-4 bg-black/40"
+      panelClassName="bg-white dark:bg-[#181A20] rounded-2xl border border-slate-200 dark:border-white/10 shadow-xl w-full max-w-md overflow-hidden flex flex-col max-h-[85vh]"
     >
-      <div
-        className="bg-white dark:bg-[#181A20] rounded-3xl border border-slate-200 dark:border-white/10 shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[88vh] sm:max-h-[90vh]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-white/10 bg-gradient-to-r from-blue-500/10 via-indigo-500/10 to-purple-500/10 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-blue-600 text-white flex items-center justify-center font-bold shadow-md">
-              <Layers size={20} />
-            </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-tight">
-                ห้องวอร์ด (Shared Ward)
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                เลือกหรือเชื่อมต่อห้องวอร์ดด้วยรหัสเดียวกัน
-              </p>
-            </div>
-          </div>
+        {/* Minimal Header */}
+        <div className="px-5 py-4 border-b border-slate-100 dark:border-white/10 flex items-center justify-between">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+            ห้องวอร์ด (Shared Ward)
+          </h2>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-full hover:bg-slate-200 dark:hover:bg-white/10 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+            className="p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 transition cursor-pointer"
           >
-            <X size={18} />
+            <X size={16} />
           </button>
         </div>
 
-        {/* Modal Body */}
-        <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
+        {/* Body */}
+        <div className="p-5 overflow-y-auto space-y-4 flex-1">
           {formError && (
-            <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-between gap-2">
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center justify-between gap-2">
               <span>{formError}</span>
-              <button type="button" onClick={() => setFormError('')} className="p-1 cursor-pointer">
+              <button type="button" onClick={() => setFormError('')} className="cursor-pointer">
                 <X size={14} />
               </button>
             </div>
           )}
 
-          {/* Join / Switch Ward by Code */}
-          <form
-            onSubmit={handleJoinSubmit}
-            className="p-3.5 rounded-2xl bg-blue-50/70 dark:bg-blue-950/25 border border-blue-200 dark:border-blue-500/30 space-y-2"
-          >
-            <label className="text-xs font-bold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
-              <Link2 size={14} />
-              <span>เชื่อมต่อด้วยรหัสห้องวอร์ด (Ward Code)</span>
+          {/* Join Form */}
+          <form onSubmit={handleJoinSubmit} className="space-y-2">
+            <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
+              <Link2 size={13} />
+              <span>เชื่อมต่อด้วยรหัสห้องวอร์ด</span>
             </label>
             <div className="flex items-center gap-2">
               <input
                 type="text"
                 value={joinCodeInput}
                 onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-                placeholder="เช่น ANES-MASTER, OR-2, ICU-1"
-                className="flex-1 px-3 py-2 rounded-xl border border-blue-200 dark:border-blue-500/40 bg-white dark:bg-black/30 font-mono text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500 uppercase"
+                placeholder="กรอกรหัสห้อง..."
+                className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-black/20 font-mono text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500 uppercase"
               />
               <button
                 type="submit"
                 disabled={joinLoading}
-                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap cursor-pointer transition shadow-xs"
+                className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap cursor-pointer transition"
               >
                 {joinLoading ? 'กำลังเชื่อม...' : 'เชื่อมต่อ'}
               </button>
             </div>
           </form>
 
-          {/* In-UI Delete Confirmation Banner */}
+          {/* Delete Confirmation */}
           {confirmDeleteChannel && (
-            <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-500/40 space-y-3 animate-in fade-in">
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-xs sm:text-sm font-bold text-rose-900 dark:text-rose-100">
-                    ยืนยันการลบวอร์ด &ldquo;{confirmDeleteChannel.name}&rdquo; ({confirmDeleteChannel.id})?
-                  </p>
-                  <p className="text-[11px] text-rose-700 dark:text-rose-300 mt-0.5">
-                    ข้อมูลการตรวจเช็กของวอร์ดนี้จะถูกลบออกอย่างถาวร (ไม่สามารถกู้คืนได้)
-                  </p>
-                </div>
-              </div>
+            <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/30 space-y-2.5">
+              <p className="text-xs font-semibold text-rose-900 dark:text-rose-100">
+                ยืนยันการลบวอร์ด &ldquo;{confirmDeleteChannel.name}&rdquo;?
+              </p>
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setConfirmDeleteChannel(null)}
-                  className="px-3.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-white/10 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  className="px-3 py-1 rounded-lg bg-white dark:bg-slate-800 border text-xs font-medium cursor-pointer"
                 >
                   ยกเลิก
                 </button>
@@ -237,19 +213,60 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
                     onDeleteChannel(confirmDeleteChannel.id);
                     setConfirmDeleteChannel(null);
                   }}
-                  className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer shadow-xs"
+                  className="px-3 py-1 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer"
                 >
-                  ยืนยันลบถาวร
+                  ลบวอร์ด
                 </button>
               </div>
             </div>
           )}
 
+          {/* Personal Workspace (Always available per UID) */}
+          {personalScopeId && (
+            <div className="space-y-2">
+              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                พื้นที่ส่วนตัวของบัญชีนี้
+              </label>
+              <div
+                onClick={() => handleSelectChannelImmediate(personalScopeId)}
+                className={`p-3 rounded-xl border transition flex items-center justify-between gap-3 cursor-pointer ${
+                  activeChannelId === personalScopeId
+                    ? 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-500 text-blue-950 dark:text-blue-100'
+                    : 'bg-slate-50 dark:bg-black/10 border-slate-200 dark:border-white/10 hover:border-slate-300 text-slate-800 dark:text-slate-200'
+                }`}
+              >
+                <div className="flex items-center gap-3 flex-1 min-w-0">
+                  <div
+                    className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                      activeChannelId === personalScopeId
+                        ? 'border-blue-600 bg-blue-600 text-white'
+                        : 'border-slate-300 dark:border-slate-600'
+                    }`}
+                  >
+                    {activeChannelId === personalScopeId && <Check size={10} strokeWidth={3} />}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-semibold text-xs truncate">พื้นที่ส่วนตัว (Personal)</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      ข้อมูลส่วนตัวเฉพาะบัญชีนี้
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Ward List */}
-          <div className="space-y-2.5">
-            <label className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
-              ห้องวอร์ดบนอุปกรณ์นี้ ({channels.length})
+          <div className="space-y-2">
+            <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+              ห้องวอร์ดที่เข้าร่วม ({channels.length})
             </label>
+
+            {channels.length === 0 && (
+              <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
+                ยังไม่มีห้องวอร์ดที่เข้าร่วม กรอกรหัสห้องด้านบนเพื่อเชื่อมต่อ
+              </p>
+            )}
 
             {channels.map((channel) => {
               const isActive = channel.id === activeChannelId;
@@ -259,104 +276,88 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
                 <div
                   key={channel.id}
                   onClick={() => handleSelectChannelImmediate(channel.id)}
-                  className={`p-3.5 rounded-2xl border transition flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] ${
+                  className={`p-3 rounded-xl border transition flex items-center justify-between gap-3 cursor-pointer ${
                     isActive
-                      ? 'bg-blue-50/90 dark:bg-blue-950/40 border-blue-500 text-blue-950 dark:text-blue-100 ring-2 ring-blue-500/20 shadow-xs'
-                      : 'bg-slate-50 dark:bg-black/20 border-slate-200 dark:border-white/10 hover:border-blue-400 text-slate-800 dark:text-slate-200'
+                      ? 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-500 text-blue-950 dark:text-blue-100'
+                      : 'bg-slate-50 dark:bg-black/10 border-slate-200 dark:border-white/10 hover:border-slate-300 text-slate-800 dark:text-slate-200'
                   }`}
                 >
                   <div className="flex items-center gap-3 flex-1 min-w-0">
                     <div
-                      className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                        isActive
-                          ? 'border-blue-600 bg-blue-600 text-white'
-                          : 'border-slate-300 dark:border-slate-600'
+                      className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                        isActive ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-300 dark:border-slate-600'
                       }`}
                     >
-                      {isActive && <Check size={12} strokeWidth={3} />}
+                      {isActive && <Check size={10} strokeWidth={3} />}
                     </div>
 
                     {isEditing ? (
                       <div
-                        className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 w-full"
+                        className="flex items-center gap-2 flex-1 w-full"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
                           type="text"
                           value={editingName}
                           onChange={(e) => setEditingName(e.target.value)}
-                          className="flex-1 px-3 py-2 rounded-xl border border-blue-500 bg-white dark:bg-black/40 text-xs font-bold text-slate-900 dark:text-white outline-none shadow-sm"
+                          className="flex-1 px-2.5 py-1.5 rounded-lg border border-blue-500 bg-white dark:bg-black/40 text-xs font-semibold text-slate-900 dark:text-white outline-none"
                           autoFocus
-                          placeholder="ชื่อวอร์ด/หน่วยงาน..."
                         />
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleRenameSubmit(channel.id)}
-                            className="flex-1 sm:flex-none px-4 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl text-xs font-bold cursor-pointer transition-all shadow-sm whitespace-nowrap"
-                          >
-                            บันทึก
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingChannelId(null);
-                              setFormError('');
-                            }}
-                            className="flex-1 sm:flex-none px-4 py-2 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 active:scale-95 text-slate-800 dark:text-slate-200 rounded-xl text-xs font-bold cursor-pointer transition-all shadow-sm whitespace-nowrap"
-                          >
-                            ยกเลิก
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRenameSubmit(channel.id)}
+                          className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                        >
+                          บันทึก
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingChannelId(null)}
+                          className="px-3 py-1.5 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold cursor-pointer"
+                        >
+                          ยกเลิก
+                        </button>
                       </div>
                     ) : (
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-bold text-sm truncate">{channel.name}</span>
-                        </div>
-                        <div className="flex items-center gap-2 mt-1">
-                          <span className="font-mono text-[11px] font-bold text-blue-600 dark:text-blue-400">
-                            รหัส: {channel.id}
+                        <p className="font-semibold text-xs truncate">{channel.name}</p>
+                        <div className="flex items-center gap-2 mt-0.5">
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            รหัส: ••••••
                           </span>
                           <button
                             type="button"
                             onClick={(e) => void handleCopyCode(e, channel.id)}
-                            className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-white/20 cursor-pointer"
+                            className="text-[10px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                           >
-                            {copiedId === channel.id ? '✓ คัดลอกแล้ว' : 'คัดลอก'}
+                            {copiedId === channel.id ? 'คัดลอกแล้ว' : 'คัดลอกรหัส'}
                           </button>
                         </div>
                       </div>
                     )}
                   </div>
 
-                  {/* Manage Actions (Rename / Delete) */}
                   {!isEditing && (
-                    <div
-                      className="flex items-center gap-1 shrink-0"
-                      onClick={(e) => e.stopPropagation()}
-                    >
+                    <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
                         onClick={() => {
                           setEditingChannelId(channel.id);
                           setEditingName(channel.name);
-                          setFormError('');
                         }}
-                        className="p-2 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-slate-200 dark:hover:bg-white/10 transition cursor-pointer"
-                        title="เปลี่ยนชื่อวอร์ด"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition cursor-pointer"
+                        title="เปลี่ยนชื่อ"
                       >
-                        <Edit3 size={15} />
+                        <Edit3 size={14} />
                       </button>
-
                       {!channel.isDefault && channel.id !== DEFAULT_WARD_ID && (
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteChannel(channel)}
-                          className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition cursor-pointer"
-                          title="ลบวอร์ดนี้"
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 transition cursor-pointer"
+                          title="ลบวอร์ด"
                         >
-                          <Trash2 size={15} />
+                          <Trash2 size={14} />
                         </button>
                       )}
                     </div>
@@ -366,102 +367,70 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
             })}
           </div>
 
-          {/* Create New Ward Section */}
+          {/* Add Ward Section */}
           {isAdding ? (
-            <form
-              onSubmit={handleCreateSubmit}
-              className="p-4 bg-slate-100 dark:bg-white/5 rounded-2xl border border-blue-200 dark:border-blue-500/30 space-y-3 animate-in fade-in"
-            >
+            <form onSubmit={handleCreateSubmit} className="p-3.5 bg-slate-50 dark:bg-white/5 rounded-xl border border-slate-200 dark:border-white/10 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-xs text-blue-700 dark:text-blue-400 flex items-center gap-1.5">
-                  <Plus size={14} />
-                  <span>สร้างห้องวอร์ดใหม่</span>
-                </span>
+                <span className="font-semibold text-xs text-slate-700 dark:text-slate-300">สร้างห้องวอร์ดใหม่</span>
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsAdding(false);
-                    setFormError('');
-                  }}
+                  onClick={() => setIsAdding(false)}
                   className="text-xs text-slate-400 hover:text-slate-600 cursor-pointer"
                 >
                   ยกเลิก
                 </button>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  ชื่อวอร์ด / หน่วยงาน
-                </label>
-                <input
-                  type="text"
-                  value={newChannelName}
-                  onChange={(e) => setNewChannelName(e.target.value)}
-                  placeholder="เช่น ห้องผ่าตัด OR 2, ICU ศัลยกรรม"
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500"
-                  autoFocus
-                />
-              </div>
+              <input
+                type="text"
+                value={newChannelName}
+                onChange={(e) => setNewChannelName(e.target.value)}
+                placeholder="ชื่อวอร์ด เช่น ห้องผ่าตัด OR 2"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-black/20 text-xs font-semibold outline-none focus:border-blue-500"
+                autoFocus
+              />
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  รหัสห้องวอร์ดสำหรับใช้เชื่อมข้ามเครื่อง (ไม่บังคับ — A-Z, 0-9, _ หรือ -)
-                </label>
-                <input
-                  type="text"
-                  value={newWardCode}
-                  onChange={(e) => setNewWardCode(e.target.value.toUpperCase())}
-                  placeholder="เช่น OR-2 (เว้นว่างให้ระบบสร้างรหัสอัตโนมัติ)"
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 font-mono text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500 uppercase"
-                />
-              </div>
+              <input
+                type="text"
+                value={newWardCode}
+                onChange={(e) => setNewWardCode(e.target.value.toUpperCase())}
+                placeholder="รหัสห้อง (ไม่บังคับ เช่น OR-2)"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-black/20 font-mono text-xs font-semibold outline-none focus:border-blue-500 uppercase"
+              />
 
-              <div className="space-y-1.5 pt-1">
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                  รูปแบบโครงสร้างรายการตั้งต้น
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-slate-500">รูปแบบโครงสร้างตั้งต้น</label>
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setDuplicateOption(true)}
-                    className={`p-2.5 rounded-xl border text-left cursor-pointer transition ${
-                      duplicateOption
-                        ? 'bg-blue-600 text-white border-blue-600 font-bold'
-                        : 'bg-white dark:bg-black/20 border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                    className={`p-2 rounded-xl border text-left text-xs font-semibold cursor-pointer ${
+                      duplicateOption ? 'bg-blue-600 text-white border-blue-600' : 'bg-white dark:bg-black/20 border-slate-200 dark:border-white/10'
                     }`}
                   >
-                    <div className="flex items-center gap-1.5 text-xs font-bold mb-0.5">
-                      <Copy size={13} />
-                      <span>คัดลอก ANES-MASTER</span>
+                    <div className="flex items-center gap-1 mb-0.5">
+                      <Copy size={12} />
+                      <span>คัดลอกค่าเริ่มต้น</span>
                     </div>
-                    <p className={`text-[10px] ${duplicateOption ? 'text-blue-100' : 'text-slate-500'}`}>
-                      ดึงโครงสร้างอุปกรณ์ตั้งต้นจากวอร์ดกลาง
-                    </p>
                   </button>
-
                   <button
                     type="button"
                     onClick={() => setDuplicateOption(false)}
-                    className={`p-2.5 rounded-xl border text-left cursor-pointer transition ${
-                      !duplicateOption
-                        ? 'bg-blue-600 text-white border-blue-600 font-bold'
-                        : 'bg-white dark:bg-black/20 border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                    className={`p-2 rounded-xl border text-left text-xs font-semibold cursor-pointer ${
+                      !duplicateOption ? 'bg-blue-600 text-white border-blue-600' : 'bg-white dark:bg-black/20 border-slate-200 dark:border-white/10'
                     }`}
                   >
-                    <div className="flex items-center gap-1.5 text-xs font-bold mb-0.5">
-                      <FileText size={13} />
-                      <span>โครงสร้างว่างเปล่า</span>
+                    <div className="flex items-center gap-1 mb-0.5">
+                      <FileText size={12} />
+                      <span>โครงสร้างว่าง</span>
                     </div>
-                    <p className={`text-[10px] ${!duplicateOption ? 'text-blue-100' : 'text-slate-500'}`}>
-                      สร้างห้องวอร์ดใหม่โดยไม่มีรายการตั้งต้น
-                    </p>
                   </button>
                 </div>
               </div>
 
               <button
                 type="submit"
-                className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <span>สร้างห้องวอร์ดนี้</span>
                 <ArrowRight size={14} />
@@ -471,28 +440,13 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
             <button
               type="button"
               onClick={() => setIsAdding(true)}
-              className="w-full py-3 border-2 border-dashed border-slate-300 dark:border-white/15 hover:border-blue-500 rounded-2xl text-slate-600 dark:text-slate-300 hover:text-blue-600 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+              className="w-full py-2.5 border border-dashed border-slate-300 dark:border-white/20 hover:border-blue-500 rounded-xl text-slate-600 dark:text-slate-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
             >
-              <Plus size={16} />
-              <span>+ สร้างห้องวอร์ดใหม่</span>
+              <Plus size={15} />
+              <span>สร้างห้องวอร์ดใหม่</span>
             </button>
           )}
         </div>
-
-        {/* Modal Footer */}
-        <div className="p-4 border-t border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-black/20 flex items-center justify-between">
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            * ใช้รหัสห้องวอร์ดเดียวกันเพื่อซิงค์ข้อมูลสดข้ามเครื่องทันที
-          </p>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 bg-slate-200 hover:bg-slate-300 dark:bg-white/10 dark:hover:bg-white/20 text-slate-800 dark:text-white text-xs font-bold rounded-xl cursor-pointer transition active:scale-95"
-          >
-            ปิด
-          </button>
-        </div>
-      </div>
-    </div>
+    </AnimatedModal>
   );
 };

@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import type express from 'express';
-import { adminAuth, ROOT_DIR } from '../lib/firebaseServer';
+import { adminAuth, ROOT_DIR } from '../lib/firebaseServer.ts';
 
 const SESSION_SECRET =
   process.env.APP_API_SECRET ||

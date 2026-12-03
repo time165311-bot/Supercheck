@@ -27,7 +27,14 @@ import { getRealTargetCheckValue, parseExpDateObj } from './utils/itemUtils';
 import { calculateOverallInventoryStats, isValidInventoryItem } from './utils/inventoryStats';
 import { diffDaysFromBangkokToday, getBangkokTodayIso } from './utils/dateUtils';
 import { getChannelStorageKeys } from './utils/helpers';
-import { DEFAULT_WARD_ID, isDefaultWard, makePersonalScopeId, resolveWardId } from './utils/wardUtils';
+import {
+  DEFAULT_WARD_ID,
+  getCachedUserProfileForUid,
+  isDefaultWard,
+  makePersonalScopeId,
+  resolveWardId,
+  saveCachedUserProfileForUid,
+} from './utils/wardUtils';
 import {
   ALERTS_UPDATED_EVENT,
   DISMISSED_ALERTS_STORAGE_KEY,
@@ -37,11 +44,7 @@ import {
   markAlertsAsRead,
 } from './utils/alertUtils';
 import { useChannelSync, persistClearedFlags } from './hooks/useChannelSync';
-import {
-  useAuth,
-  OPERATOR_NAME_KEY,
-  OPERATOR_ROLE_KEY,
-} from './hooks/useAuth';
+import { useAuth } from './hooks/useAuth';
 import { useAuraActions, normalizeCheckResultStatus } from './hooks/useAuraActions';
 import { useScanner } from './hooks/useScanner';
 import { useNavigationHistoryRoot, useHistoryLayer } from './hooks/useNavigationHistory';
@@ -112,6 +115,7 @@ import {
 } from 'lucide-react';
 
 import {
+  auth,
   deleteChannelEquipmentItemInFirebase,
   deleteChannelDrugItemInFirebase,
   clearChannelEquipmentInFirebase,
@@ -121,7 +125,7 @@ import {
   saveChannelBatchDrugsToFirebase,
   saveChannelDataToFirebase,
   clearChannelDrugsInFirebase,
-  saveUserToFirebase,
+  saveWardMemberRole,
   saveInspectionToFirebase,
   deleteInspectionFromFirebase,
   deleteBatchInspectionsFromFirebase,
@@ -146,6 +150,9 @@ export default function App() {
     wardPermissionLocks,
     updatePermissionLocks,
     trashItems,
+    wardMembers,
+    canAccessAdmin,
+    personalScopeId,
     addChannel,
     removeChannel,
     renameChannel,
@@ -303,32 +310,41 @@ export default function App() {
   const [isAuraOpen, setIsAuraOpen] = useState(false);
   const [hasUnreadAuraMessage, setHasUnreadAuraMessage] = useState(false);
 
-  // Active Operator Profile (Restored only when authenticated; cleared on logout)
+  // Active Operator Profile (Strictly isolated per Firebase UID; cleared on logout)
   const [currentUser, setCurrentUser] = useState<User>(() => {
-    const sessionUser = getStored<User | null>(STORAGE_KEYS.SESSION, null);
-    const savedOperatorName =
-      typeof window !== 'undefined'
-        ? (localStorage.getItem(OPERATOR_NAME_KEY) || localStorage.getItem('user_display_name') || '').trim()
-        : '';
-    const savedPosition =
-      typeof window !== 'undefined'
-        ? (localStorage.getItem(OPERATOR_ROLE_KEY) || localStorage.getItem('user_display_position') || '').trim()
-        : '';
-
-    if (sessionUser && (savedOperatorName || sessionUser.name)) {
+    const activeUid = auth.currentUser?.uid || null;
+    const cachedUser = getCachedUserProfileForUid(activeUid);
+    if (cachedUser && activeUid) {
+      const resolvedName = (cachedUser.displayName || cachedUser.name || '').trim();
+      const resolvedAvatar = cachedUser.avatarUrl ?? cachedUser.avatar ?? null;
+      const resolvedSig = cachedUser.signatureDataUrl ?? cachedUser.signature ?? null;
       return {
-        ...sessionUser,
-        name: savedOperatorName || sessionUser.name || '',
-        position: savedPosition || sessionUser.position || 'พยาบาลวิสัญญี',
+        ...cachedUser,
+        id: activeUid,
+        uid: activeUid,
+        name: resolvedName,
+        displayName: resolvedName,
+        position: (cachedUser.position || '').trim() || 'พยาบาลวิสัญญี',
+        avatar: resolvedAvatar || undefined,
+        avatarUrl: resolvedAvatar,
+        signature: resolvedSig || '',
+        signatureDataUrl: resolvedSig,
+        joinedWards: Array.isArray(cachedUser.joinedWards) ? cachedUser.joinedWards : [],
       };
     }
 
     return {
       id: 'usr_staff_unauthenticated',
       username: 'staff',
-      name: savedOperatorName,
+      name: '',
+      displayName: '',
       role: 'user',
-      position: savedPosition || 'พยาบาลวิสัญญี',
+      position: 'พยาบาลวิสัญญี',
+      avatar: undefined,
+      avatarUrl: null,
+      signature: '',
+      signatureDataUrl: null,
+      joinedWards: [],
       active: true,
       must: false,
       created: new Date().toISOString(),
@@ -338,6 +354,7 @@ export default function App() {
 
   const {
     firebaseUser,
+    firestoreProfile,
     authReady,
     isAuthenticated,
     isAdmin,
@@ -356,41 +373,79 @@ export default function App() {
     changeMasterPasscode,
     lockSuperAdmin,
   } = useAuth((syncedUser) => {
-    setCurrentUser((prev) => ({
-      ...prev,
+    const resolvedAvatar = syncedUser.avatarUrl ?? syncedUser.avatar ?? null;
+    setCurrentUser({
       ...syncedUser,
-    }));
+      displayName: syncedUser.displayName || syncedUser.name,
+      avatar: resolvedAvatar || undefined,
+      avatarUrl: resolvedAvatar,
+      signature: syncedUser.signatureDataUrl ?? syncedUser.signature ?? '',
+      signatureDataUrl: syncedUser.signatureDataUrl ?? syncedUser.signature ?? null,
+    });
   });
 
   const canDelete = hasAdminAccess || !wardPermissionLocks.lockStaffDeleteItems;
   const canEditStructure = hasAdminAccess || !wardPermissionLocks.lockStaffEditStructure;
   const canExportSheets = hasAdminAccess || !wardPermissionLocks.lockGoogleSheetsExport;
 
-  // Listen for real-time user profile updates across components
+  // Listen for real-time user profile updates across components (or reset on logout/UID switch)
   useEffect(() => {
-    const handleProfileUpdated = (e: any) => {
-      const detail = e.detail;
-      if (detail) {
-        setCurrentUser((prev) => {
-          if (!prev) return detail;
-          return {
-            ...prev,
-            name: detail.name || prev.name,
-            position: detail.position || prev.position,
-            avatar: detail.avatar !== undefined ? detail.avatar : prev.avatar,
-            signature: detail.signature !== undefined ? detail.signature : prev.signature,
-          };
+    const handleProfileUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<User | null>).detail;
+      if (!detail) {
+        setCurrentUser({
+          id: 'usr_staff_unauthenticated',
+          username: 'staff',
+          name: '',
+          displayName: '',
+          role: 'user',
+          position: 'พยาบาลวิสัญญี',
+          avatar: undefined,
+          avatarUrl: null,
+          signature: '',
+          signatureDataUrl: null,
+          joinedWards: [],
+          active: true,
+          must: false,
+          created: new Date().toISOString(),
+          last: new Date().toISOString(),
         });
+        return;
       }
+
+      setCurrentUser((prev) => {
+        const nextName = (detail.displayName || detail.name || prev.name || '').trim();
+        const nextAvatar =
+          detail.avatarUrl !== undefined
+            ? detail.avatarUrl
+            : detail.avatar !== undefined
+            ? detail.avatar
+            : prev.avatarUrl ?? prev.avatar ?? null;
+        const nextSig =
+          detail.signatureDataUrl !== undefined
+            ? detail.signatureDataUrl
+            : detail.signature !== undefined
+            ? detail.signature
+            : prev.signatureDataUrl ?? prev.signature ?? null;
+        return {
+          ...prev,
+          ...detail,
+          name: nextName,
+          displayName: nextName,
+          position: detail.position || prev.position || 'พยาบาลวิสัญญี',
+          avatar: nextAvatar || undefined,
+          avatarUrl: nextAvatar,
+          signature: nextSig || '',
+          signatureDataUrl: nextSig,
+          joinedWards: Array.isArray(detail.joinedWards) ? detail.joinedWards : prev.joinedWards || [],
+        };
+      });
     };
     window.addEventListener('user_profile_updated', handleProfileUpdated);
     return () => window.removeEventListener('user_profile_updated', handleProfileUpdated);
   }, []);
 
-  const [allUsers, setAllUsers] = useState<User[]>(() => {
-    const saved = getStored<User[]>(STORAGE_KEYS.USERS, []);
-    return Array.isArray(saved) ? saved : [];
-  });
+  const [allUsers, setAllUsers] = useState<User[]>([]);
   const [apiUrl, setApiUrl] = useState<string>(() => getStoredString(STORAGE_KEYS.API_URL, ''));
   const [sheetUrl, setSheetUrl] = useState<string>(() => getStoredString(STORAGE_KEYS.SHEET_URL, ''));
 
@@ -684,7 +739,6 @@ export default function App() {
               : u
           )
         : [operatorUser, ...prev];
-      setStored(STORAGE_KEYS.USERS, next);
       return next;
     });
   }, []);
@@ -699,14 +753,21 @@ export default function App() {
       id: 'usr_staff_unauthenticated',
       username: 'staff',
       name: '',
+      displayName: '',
       role: 'user',
       position: 'พยาบาลวิสัญญี',
+      avatar: undefined,
+      avatarUrl: null,
+      signature: '',
+      signatureDataUrl: null,
+      joinedWards: [],
       active: true,
       must: false,
       created: new Date().toISOString(),
       last: new Date().toISOString(),
     };
     setCurrentUser(emptyUser);
+    setAllUsers([]);
     setCurrentView('home');
     triggerGameToast('ออกจากระบบแล้ว');
   }, [signOut, triggerGameToast]);
@@ -933,15 +994,30 @@ export default function App() {
 
   // Drawer Touch Drag Gesture Handler
   const [drawerDragY, setDrawerDragY] = useState<number>(0);
+  const [shouldRenderDrawer, setShouldRenderDrawer] = useState<boolean>(false);
   const [isDrawerMounted, setIsDrawerMounted] = useState<boolean>(false);
   const touchStartYRef = React.useRef<number>(0);
 
   useEffect(() => {
     if (isDrawerOpen) {
-      requestAnimationFrame(() => setIsDrawerMounted(true));
+      setShouldRenderDrawer(true);
+      let raf2 = 0;
+      const raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          setIsDrawerMounted(true);
+        });
+      });
+      return () => {
+        window.cancelAnimationFrame(raf1);
+        if (raf2) window.cancelAnimationFrame(raf2);
+      };
     } else {
       setIsDrawerMounted(false);
-      setDrawerView('main');
+      const timer = window.setTimeout(() => {
+        setShouldRenderDrawer(false);
+        setDrawerView('main');
+      }, 280);
+      return () => window.clearTimeout(timer);
     }
   }, [isDrawerOpen]);
 
@@ -3631,10 +3707,9 @@ export default function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         firebaseUser={firebaseUser}
+        savedProfile={firestoreProfile}
         authReady={authReady}
         isAdmin={isAdmin}
-        initialWardCode={resolveWardId(activeChannelId) || DEFAULT_WARD_ID}
-        knownOperators={allUsers}
         onGoogleSignIn={signInWithGoogle}
         onConfirmWorkspace={handleConfirmWorkspace}
         onSwitchGoogleAccount={signOut}
@@ -3647,7 +3722,7 @@ export default function App() {
   return (
     <div
       ref={contentRef}
-      className={`h-dvh w-full max-w-full overflow-x-hidden font-['TH_Sarabun_New','Sarabun',sans-serif] relative transition-colors duration-500 overflow-hidden flex flex-col ${
+      className={`h-dvh w-full max-w-full overflow-x-hidden font-['TH_Sarabun_New','Sarabun',sans-serif] relative transition-colors duration-300 ease-out overflow-hidden flex flex-col ${
         isDark ? 'bg-[#131314] text-[#E3E3E3]' : 'bg-slate-50 text-slate-900'
       }`}
     >
@@ -3792,7 +3867,7 @@ export default function App() {
                   )
                 )}
 
-                {hasAdminAccess && (
+                {canAccessAdmin && (
                   <button
                     type="button"
                     onClick={() => setIsAdminCenterOpen(true)}
@@ -3888,7 +3963,7 @@ export default function App() {
               setAlertSyncTick((t) => t + 1);
               setIsNotificationOpen(true);
             }}
-            onOpenProfile={() => setIsProfileOpen(true)}
+            onOpenProfile={() => setIsSettingsOpen(true)}
             onOpenDrawer={() => setIsDrawerOpen(true)}
             onOpenMenu={() => setIsDrawerOpen(true)}
             onOpenReport={() => {
@@ -4060,13 +4135,17 @@ export default function App() {
       </main>
 
       {/* 📂 SAMSUNG ONE UI DRAWER (Bottom Sheet on Mobile, Slide-in Right Drawer Panel on Tablet/Desktop) */}
-      {isDrawerOpen && (
+      {shouldRenderDrawer && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center md:items-stretch md:justify-end bg-black/65 transition-opacity duration-200"
+          className={`fixed inset-0 z-50 flex items-end justify-center md:items-stretch md:justify-end bg-black/65 transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+            isDrawerMounted
+              ? 'opacity-100 backdrop-blur-xs'
+              : 'opacity-0 backdrop-blur-none pointer-events-none'
+          }`}
           onClick={() => setIsDrawerOpen(false)}
         >
           <div
-            className={`w-full max-w-lg md:max-w-[400px] md:w-[380px] max-h-[85dvh] md:max-h-full md:h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-[2rem] flex flex-col border-t border-x md:border-t-0 md:border-l md:border-y-0 shadow-xl overflow-hidden relative transition-transform duration-300 ease-out ${
+            className={`w-full max-w-lg md:max-w-[400px] md:w-[380px] max-h-[85dvh] md:max-h-full md:h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-[2rem] flex flex-col border-t border-x md:border-t-0 md:border-l md:border-y-0 shadow-xl overflow-hidden relative transition-[transform,background-color,border-color,color] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
               isDrawerMounted
                 ? 'translate-y-0 md:translate-x-0'
                 : 'translate-y-full md:translate-y-0 md:translate-x-full'
@@ -4116,20 +4195,28 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setIsSettingsOpen(true);
-                    setIsDrawerOpen(false);
                   }}
                   className="flex items-center gap-3 p-1.5 -m-1.5 rounded-2xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left group active:opacity-80"
                   title="คลิกเพื่อแก้ไขรูปโปรไฟล์และข้อมูลผู้ใช้"
                 >
                   <div className="relative">
-                    <div className="w-10 h-10 rounded-full bg-[#3B82F6] text-white font-bold flex items-center justify-center text-sm shadow-md group-hover:scale-105 transition-transform">
-                      {currentUser?.name?.charAt(0) || 'A'}
+                    <div className="w-10 h-10 rounded-full bg-[#3B82F6] text-white font-bold flex items-center justify-center text-sm shadow-md group-hover:scale-105 transition-transform overflow-hidden">
+                      {currentUser?.avatarUrl || currentUser?.avatar ? (
+                        <img
+                          src={(currentUser.avatarUrl || currentUser.avatar) as string}
+                          alt={currentUser?.displayName || currentUser?.name || 'User'}
+                          className="w-full h-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        (currentUser?.displayName || currentUser?.name)?.charAt(0) || 'A'
+                      )}
                     </div>
                     <div className="absolute -bottom-0.5 -right-0.5 w-3 h-3 bg-emerald-500 border-2 border-white dark:border-[#181A20] rounded-full" />
                   </div>
                   <div>
                     <h3 className="text-sm font-bold leading-none group-hover:text-blue-500 transition-colors">
-                      {currentUser?.name || 'ผู้ใช้งาน'}
+                      {currentUser?.displayName || currentUser?.name || 'ผู้ใช้งาน'}
                     </h3>
                     <span className="text-[10px] text-blue-500 bg-blue-50 dark:bg-blue-900/40 px-2 py-0.5 rounded-full font-bold inline-block mt-0.5">
                       แก้ไขโปรไฟล์
@@ -4150,7 +4237,7 @@ export default function App() {
 
             {/* Menu Content - Scrollable Body (flex-1 overflow-y-auto overscroll-contain) */}
             {drawerView === 'main' ? (
-              <div className="p-6 overflow-y-auto flex-1 overscroll-contain space-y-3.5">
+              <div className="p-6 overflow-y-auto flex-1 overscroll-contain space-y-3.5 animate-in fade-in slide-in-from-left-4 duration-250">
                 {/* 1. Accordion Toggle Button สำหรับ "ตั้งค่าการเชื่อมต่อ Google Sheets" (ซ่อนเมื่อ Admin ล็อกการส่งออก) */}
                 {canExportSheets && (
                   <>
@@ -4172,25 +4259,32 @@ export default function App() {
                     </button>
 
                     {/* Accordion Collapsible Content */}
-                    {isSheetsAccordionOpen && (
-                      <div className="rounded-2xl overflow-hidden border border-slate-300 dark:border-slate-800 shadow-md">
-                        <GoogleSheetsSettings
-                          sheetUrl={sheetUrl}
-                          apiUrl={apiUrl}
-                          isDark={isDark}
-                          onSave={saveSheetsConfigWithAudit}
-                        />
+                    <div
+                      className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+                        isSheetsAccordionOpen
+                          ? 'grid-rows-[1fr] opacity-100'
+                          : 'grid-rows-[0fr] opacity-0 pointer-events-none'
+                      }`}
+                    >
+                      <div className="overflow-hidden min-h-0">
+                        <div className="rounded-2xl overflow-hidden border border-slate-300 dark:border-slate-800 shadow-md">
+                          <GoogleSheetsSettings
+                            sheetUrl={sheetUrl}
+                            apiUrl={apiUrl}
+                            isDark={isDark}
+                            onSave={saveSheetsConfigWithAudit}
+                          />
+                        </div>
                       </div>
-                    )}
+                    </div>
                   </>
                 )}
 
-                {/* ปุ่มทางลัดเข้า Admin Control Center (แสดงเฉพาะเมื่อ Owner/Admin ปลดล็อกแล้วเท่านั้น) */}
-                {hasAdminAccess && (
+                {/* ปุ่มทางลัดเข้า Admin Control Center (แสดงเมื่อเป็น Owner, Ward Admin ใน wards/{wardId}/members/{uid}, หรือ Personal) */}
+                {canAccessAdmin && (
                   <button
                     type="button"
                     onClick={() => {
-                      setIsDrawerOpen(false);
                       setIsAdminCenterOpen(true);
                     }}
                     className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-400/30 hover:bg-indigo-500/20 shadow-xs transition cursor-pointer"
@@ -4269,7 +4363,6 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    setIsDrawerOpen(false);
                     setIsSettingsOpen(true);
                   }}
                   className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-bold bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700/80 shadow-xs transition cursor-pointer"
@@ -4292,7 +4385,7 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <div className="p-6 overflow-y-auto flex-1 overscroll-contain space-y-3.5 animate-in fade-in duration-200">
+              <div className="p-6 overflow-y-auto flex-1 overscroll-contain space-y-3.5 animate-in fade-in slide-in-from-right-4 duration-250">
                 <div className="px-1">
                   <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
                     <div className="w-1.5 h-1.5 bg-blue-500 rounded-full shrink-0" />
@@ -5131,47 +5224,45 @@ export default function App() {
         </div>
       )}
 
-      {isNotificationOpen && (
-        <NotificationModal
-          isOpen={isNotificationOpen}
-          currentUser={currentUser}
-          onClose={() => setIsNotificationOpen(false)}
-          alerts={expiryAlerts}
-          onSelectAlert={(alert) => {
-            setIsNotificationOpen(false);
-            const targetView =
-              alert.category === 'bag'
-                ? 'bag_check'
-                : alert.category === 'cart'
-                ? 'cart_check'
-                : 'ambulance_check';
-            setPendingFocusAlertItem({
-              category: alert.category,
-              itemKey: alert.item.id || alert.item.name,
-              itemName: alert.item.name,
-              groupName: alert.groupName,
-              nonce: Date.now(),
-            });
-            changeView(targetView);
-          }}
-          onNavigateToCategory={(cat) => {
-            setIsNotificationOpen(false);
-            changeView(
-              cat === 'bag'
-                ? 'bag_check'
-                : cat === 'cart'
-                ? 'cart_check'
-                : 'ambulance_check'
-            );
-          }}
-          onMarkAllAsRead={handleMarkAllAsRead}
-          onOpenReport={() => {
-            setIsNotificationOpen(false);
-            setReportCategory('eq');
-            setIsOfficialReportOpen(true);
-          }}
-        />
-      )}
+      <NotificationModal
+        isOpen={isNotificationOpen}
+        currentUser={currentUser}
+        onClose={() => setIsNotificationOpen(false)}
+        alerts={expiryAlerts}
+        onSelectAlert={(alert) => {
+          setIsNotificationOpen(false);
+          const targetView =
+            alert.category === 'bag'
+              ? 'bag_check'
+              : alert.category === 'cart'
+              ? 'cart_check'
+              : 'ambulance_check';
+          setPendingFocusAlertItem({
+            category: alert.category,
+            itemKey: alert.item.id || alert.item.name,
+            itemName: alert.item.name,
+            groupName: alert.groupName,
+            nonce: Date.now(),
+          });
+          changeView(targetView);
+        }}
+        onNavigateToCategory={(cat) => {
+          setIsNotificationOpen(false);
+          changeView(
+            cat === 'bag'
+              ? 'bag_check'
+              : cat === 'cart'
+              ? 'cart_check'
+              : 'ambulance_check'
+          );
+        }}
+        onMarkAllAsRead={handleMarkAllAsRead}
+        onOpenReport={() => {
+          setIsNotificationOpen(false);
+          setReportCategory('eq');
+          setIsOfficialReportOpen(true);
+        }}
+      />
 
       {isProfileOpen && currentUser && (
         <ProfileModal
@@ -5179,120 +5270,117 @@ export default function App() {
           onClose={() => setIsProfileOpen(false)}
           currentUser={currentUser}
           historyRecords={historyRecords}
-          hasAdminAccess={hasAdminAccess}
+          hasAdminAccess={canAccessAdmin}
           onOpenAdminCenter={() => {
             setIsProfileOpen(false);
             setIsAdminCenterOpen(true);
           }}
           onLogout={handleLogout}
           onUpdateAvatar={(newAvatar) => {
-            const updated = { ...currentUser, avatar: newAvatar };
+            const targetUid = currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+            const updated: User = {
+              ...currentUser,
+              avatar: newAvatar || undefined,
+              avatarUrl: newAvatar || null,
+            };
             setCurrentUser(updated);
-            setStored(STORAGE_KEYS.SESSION, updated);
-            const nextUsers = allUsers.map((u) => (u.id === updated.id ? updated : u));
-            setAllUsers(nextUsers);
-            setStored(STORAGE_KEYS.USERS, nextUsers);
+            if (targetUid) saveCachedUserProfileForUid(targetUid, updated);
           }}
           onUpdatePosition={(newPos) => {
-            const updated = { ...currentUser, position: newPos };
+            const targetUid = currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+            const updated: User = { ...currentUser, position: newPos };
             setCurrentUser(updated);
-            setStored(STORAGE_KEYS.SESSION, updated);
-            const nextUsers = allUsers.map((u) => (u.id === updated.id ? updated : u));
-            setAllUsers(nextUsers);
-            setStored(STORAGE_KEYS.USERS, nextUsers);
+            if (targetUid) saveCachedUserProfileForUid(targetUid, updated);
           }}
           onUpdateSignature={(newSig) => {
-            const updated = { ...currentUser, signature: newSig };
+            const targetUid = currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+            const updated: User = {
+              ...currentUser,
+              signature: newSig || '',
+              signatureDataUrl: newSig || null,
+            };
             setCurrentUser(updated);
-            setStored(STORAGE_KEYS.SESSION, updated);
-            const nextUsers = allUsers.map((u) => (u.id === updated.id ? updated : u));
-            setAllUsers(nextUsers);
-            setStored(STORAGE_KEYS.USERS, nextUsers);
+            if (targetUid) saveCachedUserProfileForUid(targetUid, updated);
           }}
           onUpdateUser={(updated) => {
-            setCurrentUser(updated);
-            setStored(STORAGE_KEYS.SESSION, updated);
-            if (updated.name) {
-              localStorage.setItem(OPERATOR_NAME_KEY, updated.name);
-              localStorage.setItem('user_display_name', updated.name);
-            }
-            if (updated.position) {
-              localStorage.setItem(OPERATOR_ROLE_KEY, updated.position);
-              localStorage.setItem('user_display_position', updated.position);
-            }
-            const nextUsers = allUsers.map((u) => (u.id === updated.id ? updated : u));
-            setAllUsers(nextUsers);
-            setStored(STORAGE_KEYS.USERS, nextUsers);
-            saveUserToFirebase(updated).catch((err) => console.warn('Firebase user sync:', err));
+            const targetUid =
+              updated.uid || currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+            const resolvedAvatar = updated.avatarUrl ?? updated.avatar ?? null;
+            const normalized: User = {
+              ...updated,
+              displayName: updated.displayName || updated.name,
+              avatarUrl: resolvedAvatar,
+              avatar: resolvedAvatar || undefined,
+              signatureDataUrl: updated.signatureDataUrl ?? updated.signature ?? null,
+              signature: updated.signatureDataUrl ?? updated.signature ?? '',
+            };
+            setCurrentUser(normalized);
+            if (targetUid) saveCachedUserProfileForUid(targetUid, normalized);
+            upsertKnownOperator(normalized);
           }}
         />
       )}
 
-      {isSettingsOpen && (
-        <SettingsModal
-          isOpen={isSettingsOpen}
-          currentUser={currentUser}
-          onClose={() => setIsSettingsOpen(false)}
-          apiUrl={apiUrl}
-          sheetUrl={sheetUrl}
-          theme={theme}
-          hasAdminAccess={hasAdminAccess}
-          onOpenAdminCenter={() => {
-            setIsSettingsOpen(false);
-            setIsAdminCenterOpen(true);
-          }}
-          onUpdateAvatar={(newAvatar) => {
-            if (!currentUser) return;
-            const updated = { ...currentUser, avatar: newAvatar };
-            setCurrentUser(updated);
-            setStored(STORAGE_KEYS.SESSION, updated);
-            const nextUsers = allUsers.map((u) => (u.id === updated.id ? updated : u));
-            setAllUsers(nextUsers);
-            setStored(STORAGE_KEYS.USERS, nextUsers);
-          }}
-          onUpdatePosition={(newPos) => {
-            if (!currentUser) return;
-            const updated = { ...currentUser, position: newPos };
-            setCurrentUser(updated);
-            setStored(STORAGE_KEYS.SESSION, updated);
-            const nextUsers = allUsers.map((u) => (u.id === updated.id ? updated : u));
-            setAllUsers(nextUsers);
-            setStored(STORAGE_KEYS.USERS, nextUsers);
-          }}
-          onUpdateSignature={(newSig) => {
-            if (!currentUser) return;
-            const updated = { ...currentUser, signature: newSig };
-            setCurrentUser(updated);
-            setStored(STORAGE_KEYS.SESSION, updated);
-            const nextUsers = allUsers.map((u) => (u.id === updated.id ? updated : u));
-            setAllUsers(nextUsers);
-            setStored(STORAGE_KEYS.USERS, nextUsers);
-          }}
-          onUpdateUser={(updated) => {
-            setCurrentUser(updated);
-            setStored(STORAGE_KEYS.SESSION, updated);
-            if (updated.name) {
-              localStorage.setItem(OPERATOR_NAME_KEY, updated.name);
-              localStorage.setItem('user_display_name', updated.name);
-            }
-            if (updated.position) {
-              localStorage.setItem(OPERATOR_ROLE_KEY, updated.position);
-              localStorage.setItem('user_display_position', updated.position);
-            }
-            const nextUsers = allUsers.map((u) => (u.id === updated.id ? updated : u));
-            setAllUsers(nextUsers);
-            setStored(STORAGE_KEYS.USERS, nextUsers);
-            saveUserToFirebase(updated).catch((err) => console.warn('Firebase user sync:', err));
-          }}
-          onSave={(newApi, newSheet, newTheme) => {
-            saveSheetsConfigWithAudit(newApi, newSheet);
-            setTheme(newTheme);
-          }}
-          onLogout={handleLogout}
-        />
-      )}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        currentUser={currentUser}
+        onClose={() => setIsSettingsOpen(false)}
+        apiUrl={apiUrl}
+        sheetUrl={sheetUrl}
+        theme={theme}
+        onUpdateAvatar={(newAvatar) => {
+          if (!currentUser) return;
+          const targetUid = currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+          const updated: User = {
+            ...currentUser,
+            avatar: newAvatar || undefined,
+            avatarUrl: newAvatar || null,
+          };
+          setCurrentUser(updated);
+          if (targetUid) saveCachedUserProfileForUid(targetUid, updated);
+        }}
+        onUpdatePosition={(newPos) => {
+          if (!currentUser) return;
+          const targetUid = currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+          const updated: User = { ...currentUser, position: newPos };
+          setCurrentUser(updated);
+          if (targetUid) saveCachedUserProfileForUid(targetUid, updated);
+        }}
+        onUpdateSignature={(newSig) => {
+          if (!currentUser) return;
+          const targetUid = currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+          const updated: User = {
+            ...currentUser,
+            signature: newSig || '',
+            signatureDataUrl: newSig || null,
+          };
+          setCurrentUser(updated);
+          if (targetUid) saveCachedUserProfileForUid(targetUid, updated);
+        }}
+        onUpdateUser={(updated) => {
+          const targetUid =
+            updated.uid || currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+          const resolvedAvatar = updated.avatarUrl ?? updated.avatar ?? null;
+          const normalized: User = {
+            ...updated,
+            displayName: updated.displayName || updated.name,
+            avatarUrl: resolvedAvatar,
+            avatar: resolvedAvatar || undefined,
+            signatureDataUrl: updated.signatureDataUrl ?? updated.signature ?? null,
+            signature: updated.signatureDataUrl ?? updated.signature ?? '',
+          };
+          setCurrentUser(normalized);
+          if (targetUid) saveCachedUserProfileForUid(targetUid, normalized);
+          upsertKnownOperator(normalized);
+        }}
+        onSave={(newApi, newSheet, newTheme) => {
+          saveSheetsConfigWithAudit(newApi, newSheet);
+          setTheme(newTheme);
+        }}
+        onLogout={handleLogout}
+      />
 
-      {/* 🛡️ OWNER-ONLY SUPER ADMIN CONTROL CENTER MODAL */}
+      {/* 🛡️ WARD ADMIN & OWNER CONTROL CENTER MODAL */}
       <AdminCenterModal
         isOpen={isAdminCenterOpen}
         onClose={() => setIsAdminCenterOpen(false)}
@@ -5302,6 +5390,30 @@ export default function App() {
         currentUser={currentUser}
         allUsers={allUsers.length > 0 ? allUsers : [currentUser]}
         hasAdminAccess={hasAdminAccess}
+        canAccessAdmin={canAccessAdmin}
+        wardMembers={wardMembers}
+        onUpdateWardMemberRole={async (targetUid, role, member) => {
+          const targetWardId = resolveWardId(activeChannelId);
+          const ok = await saveWardMemberRole(targetWardId, targetUid, role, {
+            displayName: member?.displayName,
+            email: member?.email,
+            avatarUrl: member?.avatarUrl,
+          });
+          if (ok) {
+            void logAuditEvent({
+              action: 'PERMISSION_CHANGE',
+              targetCollection: 'members',
+              targetId: targetUid,
+              itemName: member?.displayName || member?.email || targetUid,
+              category: 'จัดการสิทธิ์สมาชิกวอร์ด',
+              oldValue: `สิทธิ์ ${member?.role || 'staff'}`,
+              newValue: `สิทธิ์ ${role}`,
+              details: { wardId: targetWardId, role },
+              currentUser,
+            });
+          }
+          return ok;
+        }}
         isAdmin={isAdmin}
         isSuperAdminUnlocked={isSuperAdminUnlocked}
         adminPasscodeConfigured={adminPasscodeConfigured}
@@ -5342,7 +5454,6 @@ export default function App() {
         onResetBagToStandard22={canEditStructure ? handleResetBagToStandard22 : undefined}
         onUsersChange={(updatedUsers) => {
           setAllUsers(updatedUsers);
-          setStored(STORAGE_KEYS.USERS, updatedUsers);
         }}
         onUpdateRole={(userId, role, targetUser) => {
           const baseList = allUsers.length > 0 ? allUsers : [currentUser];
@@ -5360,7 +5471,6 @@ export default function App() {
             next = baseList;
           }
           setAllUsers(next);
-          setStored(STORAGE_KEYS.USERS, next);
 
           const targetName = target?.name || targetUser?.name || '';
           if (
@@ -5370,7 +5480,6 @@ export default function App() {
           ) {
             const updatedCurrent = { ...currentUser, role };
             setCurrentUser(updatedCurrent);
-            setStored(STORAGE_KEYS.SESSION, updatedCurrent);
           }
 
           if (target || targetUser) {
@@ -5393,7 +5502,6 @@ export default function App() {
             (u) => u.id !== operator.id && u.name.trim().toLowerCase() !== opNameNorm
           );
           setAllUsers(next);
-          setStored(STORAGE_KEYS.USERS, next);
           void logAuditEvent({
             action: 'PERMISSION_CHANGE',
             targetCollection: 'users',
@@ -5421,7 +5529,6 @@ export default function App() {
               (selfNameNorm && u.name.trim().toLowerCase() === selfNameNorm)
           );
           setAllUsers(kept);
-          setStored(STORAGE_KEYS.USERS, kept);
           void logAuditEvent({
             action: 'PERMISSION_CHANGE',
             targetCollection: 'users',
@@ -5514,6 +5621,7 @@ export default function App() {
         onClose={() => setIsChannelModalOpen(false)}
         channels={channels}
         activeChannelId={activeChannelId}
+        personalScopeId={personalScopeId}
         onSelectChannel={(id) => {
           setActiveChannelId(id);
           setIsChannelModalOpen(false);

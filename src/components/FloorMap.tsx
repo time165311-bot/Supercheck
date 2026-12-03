@@ -8,11 +8,7 @@ import {
   X,
   AlertTriangle,
   CheckCircle2,
-  MapPin,
   CheckCheck,
-  Maximize2,
-  AlertCircle,
-  FileSpreadsheet,
   RefreshCw,
   ArrowLeft,
   Pencil,
@@ -20,6 +16,7 @@ import {
   Save,
   Eye,
   FileText,
+  FileSpreadsheet,
   Plus,
 } from 'lucide-react';
 import { EquipmentItem, RoomDef, CheckItemState } from '../types';
@@ -79,7 +76,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
-  const [roomFilterMode, setRoomFilterMode] = useState<'pending' | 'defective' | 'all'>('pending');
+  const [roomFilterMode, setRoomFilterMode] = useState<'pending' | 'defective' | 'all'>('all');
 
   const containerRef = useRef<HTMLDivElement>(null);
   const checklistPanelRef = useRef<HTMLDivElement>(null);
@@ -422,13 +419,6 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     });
   }, [interactiveRooms, roomStatsMap]);
 
-  // Filtered rooms display chips
-  const filteredNavigatorRooms = useMemo(() => {
-    if (roomFilterMode === 'pending') return pendingRooms;
-    if (roomFilterMode === 'defective') return defectiveRooms;
-    return interactiveRooms;
-  }, [roomFilterMode, pendingRooms, defectiveRooms, interactiveRooms]);
-
   // Selected Room Data & Items
   const currentRoomDef = useMemo(() => {
     if (!activeRoomId) return null;
@@ -719,182 +709,88 @@ export const FloorMap: React.FC<FloorMapProps> = ({
   };
 
   return (
-    <div className="relative z-0 space-y-4 font-['TH_Sarabun_New'] pb-28 text-slate-900 dark:text-[#E3E3E3]">
-      {/* 🚨 1. UNCHECKED ROOMS ALERT BANNER & NAVIGATOR */}
-      <div className="p-4 sm:p-5 rounded-3xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#1E1F20] shadow-xs space-y-3 transition-colors duration-300">
-        <div className="flex items-center justify-between gap-2 flex-wrap pb-2 border-b border-slate-100 dark:border-white/10">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-full bg-blue-50 dark:bg-[#A8C7FA]/15 text-blue-600 dark:text-[#A8C7FA] flex items-center justify-center">
-              <MapPin className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="font-bold text-base text-slate-900 dark:text-[#E3E3E3] leading-none">
-                สถานะการตรวจเช็กห้องผ่าตัด
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-[#8E918F] mt-1 tabular-nums">
-                {pendingRooms.length === 0
-                  ? `🎉 ตรวจเช็กครบถ้วนแล้วทุกห้องผ่าตัด (${overallEquipmentStats.total} รายการ)`
-                  : `⚠️ มีห้องที่ยังไม่ได้ตรวจเช็กอีก ${pendingRooms.length} ห้อง • รวมทั้งหมด ${overallEquipmentStats.total} รายการ`}
-              </p>
-            </div>
-          </div>
-
-          {/* Filter Pills: Pending / Defective / All */}
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex items-center gap-1 p-1 rounded-2xl text-xs shrink-0 bg-slate-100 dark:bg-[#131314] border border-slate-200 dark:border-white/10">
-              <button
-                type="button"
-                onClick={() => setRoomFilterMode('pending')}
-                className={`px-3 py-1.5 rounded-xl transition font-bold cursor-pointer active:scale-95 ${
-                  roomFilterMode === 'pending'
-                    ? 'bg-white dark:bg-[#282A2C] text-blue-700 dark:text-[#A8C7FA] shadow-xs'
-                    : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
-                }`}
-              >
-                ค้างตรวจ ({pendingRooms.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setRoomFilterMode('defective')}
-                className={`px-3 py-1.5 rounded-xl transition font-bold cursor-pointer active:scale-95 ${
-                  roomFilterMode === 'defective'
-                    ? 'bg-rose-500/15 text-rose-700 dark:text-[#F28B82] shadow-xs'
-                    : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
-                }`}
-              >
-                พบชำรุด ({defectiveRooms.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setRoomFilterMode('all')}
-                className={`px-3 py-1.5 rounded-xl transition font-bold cursor-pointer active:scale-95 ${
-                  roomFilterMode === 'all'
-                    ? 'bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] shadow-xs'
-                    : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
-                }`}
-              >
-                ทั้งหมด ({interactiveRooms.length})
-              </button>
-            </div>
-          </div>
+    <div className="relative z-0 space-y-2.5 font-['TH_Sarabun_New'] pb-28 text-slate-900 dark:text-[#E3E3E3]">
+      {/* Compact 1-Line Summary Bar (ค้างตรวจ / พบชำรุด / ทั้งหมด) */}
+      <div className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#1E1F20] flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2 text-xs font-bold tabular-nums whitespace-nowrap">
+          <span className="text-slate-900 dark:text-[#E3E3E3]">
+            ตรวจแล้ว {overallEquipmentStats.checked}/{overallEquipmentStats.total}
+          </span>
+          {missingSequenceInfo.missingNumbers.length > 0 && onEditEquipment && (
+            <button
+              type="button"
+              onClick={() => openAddMissingModal(missingSequenceInfo.missingNumbers[0])}
+              className="text-amber-700 dark:text-[#FDD663] hover:underline cursor-pointer flex items-center gap-0.5"
+              title={`เพิ่มครุภัณฑ์ลำดับที่ขาด (#${missingSequenceInfo.missingNumbers[0]})`}
+            >
+              <span>· ขาด {missingSequenceInfo.missingNumbers.length} ลำดับ</span>
+            </button>
+          )}
         </div>
 
-        {/* Room Chips Scroll / Grid */}
-        {filteredNavigatorRooms.length === 0 ? (
-          <div className="py-3 px-4 rounded-2xl bg-emerald-500/12 dark:bg-emerald-500/15 border border-emerald-500/25 dark:border-emerald-500/30 text-emerald-700 dark:text-[#81C995] flex items-center justify-center gap-2 text-xs font-bold">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>ไม่มีห้องค้างตรวจเช็กในหมวดนี้</span>
-          </div>
-        ) : (
-          <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto no-scrollbar py-1">
-            {filteredNavigatorRooms.map((r) => {
-              const st = roomStatsMap[r.id];
-              const isActive = isInspectionDrawerOpen && activeRoomId === r.id;
-              const isComp = st?.isCompleted;
-              const hasDef = st?.hasDefect;
-
-              return (
-                <button
-                  key={r.id}
-                  type="button"
-                  onClick={() => handleOpenRoomDrawer(r.id)}
-                  className={`px-3.5 py-2 rounded-2xl border text-left transition flex items-center gap-2 cursor-pointer text-xs active:scale-95 ${
-                    isActive
-                      ? 'bg-blue-50 dark:bg-[#A8C7FA]/20 text-blue-700 dark:text-[#A8C7FA] border-blue-300 dark:border-[#A8C7FA]/40 font-bold shadow-xs'
-                      : hasDef
-                      ? 'bg-rose-50 dark:bg-rose-500/12 text-rose-800 dark:text-[#F28B82] border-rose-200 dark:border-rose-500/30 hover:bg-rose-100 dark:hover:bg-rose-500/20'
-                      : isComp
-                      ? 'bg-emerald-500/10 dark:bg-emerald-500/12 text-emerald-800 dark:text-[#81C995] border-emerald-500/25 dark:border-emerald-500/30 hover:bg-emerald-500/15'
-                      : 'bg-slate-50 dark:bg-[#282A2C] text-slate-800 dark:text-[#E3E3E3] border-slate-200 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-[#333537]'
-                  }`}
-                >
-                  <span className="font-bold">{r.n}</span>
-                  {hasDef ? (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-[#F28B82] border border-rose-500/25 font-extrabold flex items-center gap-0.5">
-                      <AlertCircle size={10} />
-                      <span>ชำรุด {st?.defective}</span>
-                    </span>
-                  ) : isComp ? (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-[#81C995] font-bold flex items-center gap-0.5">
-                      <span>✓ ครบ</span>
-                    </span>
-                  ) : (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-[#FDD663] font-bold tabular-nums">
-                      ค้าง {st?.remaining || 0}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
+        <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#131314] border border-slate-200/80 dark:border-white/10 text-xs shrink-0">
+          <button
+            type="button"
+            onClick={() => setRoomFilterMode('pending')}
+            className={`px-2.5 py-1 rounded-md font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
+              roomFilterMode === 'pending'
+                ? 'bg-white dark:bg-[#282A2C] text-blue-700 dark:text-[#A8C7FA] shadow-2xs'
+                : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
+            }`}
+          >
+            ค้างตรวจ {pendingRooms.length}
+          </button>
+          <button
+            type="button"
+            onClick={() => setRoomFilterMode('defective')}
+            className={`px-2.5 py-1 rounded-md font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
+              roomFilterMode === 'defective'
+                ? 'bg-rose-500/15 text-rose-700 dark:text-[#F28B82] shadow-2xs'
+                : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
+            }`}
+          >
+            พบชำรุด {defectiveRooms.length}
+          </button>
+          <button
+            type="button"
+            onClick={() => setRoomFilterMode('all')}
+            className={`px-2.5 py-1 rounded-md font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
+              roomFilterMode === 'all'
+                ? 'bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] shadow-2xs'
+                : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
+            }`}
+          >
+            ทั้งหมด {interactiveRooms.length}
+          </button>
+        </div>
       </div>
 
-      {/* 🔍 MISSING SEQUENCE DETECTOR BANNER */}
-      {missingSequenceInfo.missingNumbers.length > 0 && (
-        <div className="p-4 rounded-3xl border border-amber-200 dark:border-amber-500/30 bg-amber-50/90 dark:bg-amber-500/10 shadow-xs space-y-2.5">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-8 h-8 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-[#FDD663] flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <h4 className="font-bold text-sm text-amber-900 dark:text-[#FDD663] leading-snug">
-                  พบเลขลำดับที่ขาดหาย: ลำดับที่{' '}
-                  {missingSequenceInfo.missingNumbers.slice(0, 12).join(', ')}
-                  {missingSequenceInfo.missingNumbers.length > 12 &&
-                    ` และอีก ${missingSequenceInfo.missingNumbers.length - 12} ลำดับ`}
-                </h4>
-                <p className="text-[11px] text-amber-700 dark:text-[#FDD663]/80">
-                  มีทั้งหมด {missingSequenceInfo.totalItems} รายการจากลำดับ 1–{missingSequenceInfo.maxOrder} (ขาด {missingSequenceInfo.missingNumbers.length} ลำดับ)
-                </p>
-              </div>
-            </div>
-
-            {onEditEquipment && (
-              <button
-                type="button"
-                onClick={() => openAddMissingModal(missingSequenceInfo.missingNumbers[0])}
-                className="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-amber-900 dark:text-[#FDD663] text-xs font-bold shadow-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95 shrink-0"
-              >
-                <Plus size={14} />
-                <span>เพิ่มรายการแทรกตามลำดับ</span>
-              </button>
-            )}
-          </div>
-
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {missingSequenceInfo.missingNumbers.slice(0, 20).map((num) => (
-              <button
-                key={num}
-                type="button"
-                onClick={() => onEditEquipment && openAddMissingModal(num)}
-                className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#1E1F20] border border-amber-300 dark:border-amber-500/35 text-amber-800 dark:text-[#FDD663] text-[11px] font-mono font-bold hover:bg-amber-100 dark:hover:bg-[#282A2C] transition cursor-pointer active:scale-95"
-                title={`คลิกเพื่อเพิ่มครุภัณฑ์ลำดับที่ ${num}`}
-              >
-                + #{num}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* 🗺️ 2. INTERACTIVE SVG FLOOR MAP */}
-      <div className="space-y-3">
-        {/* Search Bar & Zoom Controls Header */}
+      {/* Interactive SVG Floor Map Immediately Below */}
+      <div className="space-y-2">
+        {/* Compact Search Bar & Zoom Controls Header */}
         <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
           <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-4 h-4 absolute left-3.5 top-2.5 text-slate-400 dark:text-[#8E918F]" />
+            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#8E918F]" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="ค้นหาเลขครุภัณฑ์, SAP, หรือชื่อเครื่องมือ..."
-              className="w-full pl-9 pr-3 py-2 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200 dark:border-white/10 focus:border-blue-500 dark:focus:border-[#A8C7FA] text-xs outline-none transition font-sans shadow-xs placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
+              className="w-full h-8.5 pl-8 pr-7 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200 dark:border-white/10 focus:border-blue-500 dark:focus:border-[#A8C7FA] text-xs outline-none transition font-sans placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
             />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-[#E3E3E3] cursor-pointer"
+                aria-label="ล้างคำค้นหา"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
-          <div className="flex items-center gap-1 bg-white dark:bg-[#1E1F20] p-1 rounded-xl border border-slate-200 dark:border-white/10 text-xs shrink-0 shadow-xs">
+          <div className="flex items-center gap-1 bg-white dark:bg-[#1E1F20] p-0.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs shrink-0">
             <button
               type="button"
               onClick={handleZoomOut}
@@ -904,7 +800,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
 
-            <span className="text-[11px] font-mono font-bold text-slate-800 dark:text-[#E3E3E3] w-12 text-center select-none tabular-nums">
+            <span className="text-[11px] font-mono font-bold text-slate-800 dark:text-[#E3E3E3] w-11 text-center select-none tabular-nums">
               {Math.round(zoomScale * 100)}%
             </span>
 
@@ -925,7 +821,6 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                 className="p-1.5 rounded-lg text-blue-600 dark:text-[#A8C7FA] hover:bg-blue-50 dark:hover:bg-[#282A2C] transition cursor-pointer flex items-center gap-1 text-[11px] font-bold active:scale-95"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span className="hidden sm:inline">รีเซ็ต</span>
               </button>
             )}
           </div>
@@ -1063,10 +958,16 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                   ? (isDark ? '#81C995' : '#059669')
                   : (isDark ? '#C4C7C5' : '#64748b');
 
+                const isDimmedByFilter =
+                  Boolean(r.m) &&
+                  ((roomFilterMode === 'pending' && Boolean(isFullyChecked)) ||
+                    (roomFilterMode === 'defective' && !hasDefect));
+
                 return (
                   <g
                     key={r.id}
                     onClick={r.m ? () => handleRoomClick(r.id) : undefined}
+                    style={isDimmedByFilter ? { opacity: 0.35 } : undefined}
                     className={
                       r.m
                         ? 'cursor-pointer hover:opacity-95 transition-opacity group'

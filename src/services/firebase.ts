@@ -38,11 +38,14 @@ import {
   WardPermissionLocks,
   TrashItemRecord,
   WardAiMemoryItem,
+  WardMemberRecord,
+  WardMemberRole,
   ListConfig,
 } from '../types';
 import {
   DEFAULT_WARD_ID,
   getActiveWardIdFromStorage,
+  isPersonalScopeId,
   resolveWardId,
 } from '../utils/wardUtils';
 
@@ -291,8 +294,9 @@ const DRUG_ALLOWED_KEYS = new Set([
 ]);
 
 const USER_ALLOWED_KEYS = new Set([
-  'id', 'uid', 'email', 'username', 'name', 'role', 'position', 'signature',
-  'active', 'must', 'created', 'last', 'avatar', 'ringColor',
+  'id', 'uid', 'email', 'username', 'name', 'displayName', 'role', 'position',
+  'signature', 'signatureDataUrl', 'active', 'must', 'created', 'last',
+  'updatedAt', 'avatar', 'avatarUrl', 'joinedWards', 'ringColor',
 ]);
 
 const WARD_ALLOWED_KEYS = new Set([
@@ -312,6 +316,51 @@ function isValidFirestoreDocId(id?: string): boolean {
   return Boolean(id && /^[a-zA-Z0-9_-]{1,128}$/.test(id));
 }
 
+const EQUIPMENT_STRING_LIMITS: Record<string, number> = {
+  code: 150,
+  sap: 150,
+  spec: 1000,
+  source: 200,
+  date: 100,
+  qty: 100,
+  tax: 50,
+  price: 50,
+  location: 200,
+  no: 50,
+  exp: 1000,
+  note: 1000,
+  type: 50,
+  category: 200,
+  groupName: 200,
+  roomId: 100,
+  barcode: 150,
+  serialNumber: 150,
+  checkType: 30,
+  unitText: 100,
+  initialQtyText: 100,
+  channelId: 128,
+  orderNumber: 50,
+  assetCode: 150,
+  sapCode: 150,
+  brandModel: 500,
+  status: 50,
+};
+
+const DRUG_STRING_LIMITS: Record<string, number> = {
+  receivedDate: 100,
+  batchRequest: 150,
+  unit: 100,
+  expDate: 1000,
+  exp: 1000,
+  lotNumber: 150,
+  tmtCode: 100,
+  hospitalDrugCode: 100,
+  spec: 500,
+  note: 1000,
+  barcode: 150,
+  channelId: 128,
+};
+
 export function sanitizeEquipmentForFirestore(
   item: EquipmentItem,
   fallbackId?: string,
@@ -326,24 +375,48 @@ export function sanitizeEquipmentForFirestore(
     id: safeId,
     wardId: resolvedWard,
     name: String(item.name || 'รายการครุภัณฑ์').trim().slice(0, 300) || 'รายการครุภัณฑ์',
-    updatedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString().slice(0, 100),
   };
   for (const key of EQUIPMENT_ALLOWED_KEYS) {
     if (key === 'id' || key === 'name' || key === 'wardId' || key === 'updatedAt') continue;
     const val = (item as any)[key];
     if (val === undefined || typeof val === 'function') continue;
-    if (key === 'price' && val !== null) {
-      out.price = String(val).slice(0, 50);
-    } else if (key === 'isMarked') {
-      out.isMarked = Boolean(val);
-    } else if ((key === 'subItems' || key === 'subItemQuantities' || key === 'subExps') && Array.isArray(val)) {
-      out[key] = val.slice(0, 100);
-    } else if (key === 'img' && typeof val === 'string') {
-      if (val.length <= 490000) out.img = val;
-    } else if (val !== null && typeof val === 'number') {
-      out[key] = String(val);
-    } else {
-      out[key] = val;
+    if (key === 'isMarked') {
+      if (val === null) out.isMarked = null;
+      else out.isMarked = Boolean(val);
+    } else if (key === 'subItems') {
+      if (val === null) out.subItems = null;
+      else if (Array.isArray(val)) out.subItems = val.slice(0, 100).map((s) => String(s ?? '').slice(0, 200));
+    } else if (key === 'subItemQuantities') {
+      if (val === null) out.subItemQuantities = null;
+      else if (Array.isArray(val)) {
+        out.subItemQuantities = val.slice(0, 100).map((q) => {
+          const n = Number(q);
+          return Number.isFinite(n) ? n : 1;
+        });
+      }
+    } else if (key === 'subExps') {
+      if (val === null) out.subExps = null;
+      else if (Array.isArray(val)) {
+        out.subExps = val.slice(0, 100).map((se) => {
+          if (!se || typeof se !== 'object') return {};
+          return {
+            ...(se.label !== undefined ? { label: String(se.label).slice(0, 200) } : {}),
+            ...(se.exp !== undefined ? { exp: String(se.exp).slice(0, 200) } : {}),
+            ...(se.qty !== undefined && Number.isFinite(Number(se.qty)) ? { qty: Number(se.qty) } : {}),
+            ...(se.hasNoExp !== undefined ? { hasNoExp: Boolean(se.hasNoExp) } : {}),
+          };
+        });
+      }
+    } else if (key === 'img') {
+      if (val === null) out.img = null;
+      else if (typeof val === 'string') out.img = val.length <= 490000 ? val : '';
+    } else if (key in EQUIPMENT_STRING_LIMITS) {
+      if (val === null) {
+        out[key] = null;
+      } else if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+        out[key] = String(val).slice(0, EQUIPMENT_STRING_LIMITS[key]);
+      }
     }
   }
   return sanitizeForFirestore(out);
@@ -364,21 +437,30 @@ export function sanitizeDrugForFirestore(
     wardId: resolvedWard,
     name: String(item.name || 'รายการยา').trim().slice(0, 300) || 'รายการยา',
     category: cat,
-    updatedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString().slice(0, 100),
   };
   for (const key of DRUG_ALLOWED_KEYS) {
     if (key === 'id' || key === 'name' || key === 'category' || key === 'wardId' || key === 'updatedAt') continue;
     const val = (item as any)[key];
     if (val === undefined || typeof val === 'function') continue;
-    if ((key === 'remaining' || key === 'totalQty' || key === 'receivedQty' || key === 'minStock') && val !== null) {
-      const n = Number(val);
-      if (Number.isFinite(n)) out[key] = n;
-    } else if ((key === 'lots' || key === 'batches') && Array.isArray(val)) {
-      out[key] = val.slice(0, 100);
-    } else if (key === 'img' && typeof val === 'string') {
-      if (val.length <= 490000) out.img = val;
-    } else {
-      out[key] = val;
+    if (key === 'remaining' || key === 'totalQty' || key === 'receivedQty' || key === 'minStock') {
+      if (val === null) out[key] = null;
+      else {
+        const n = Number(val);
+        if (Number.isFinite(n)) out[key] = n;
+      }
+    } else if (key === 'lots' || key === 'batches') {
+      if (val === null) out[key] = null;
+      else if (Array.isArray(val)) out[key] = val.slice(0, 100);
+    } else if (key === 'img') {
+      if (val === null) out.img = null;
+      else if (typeof val === 'string') out.img = val.length <= 490000 ? val : '';
+    } else if (key in DRUG_STRING_LIMITS) {
+      if (val === null) {
+        out[key] = null;
+      } else if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+        out[key] = String(val).slice(0, DRUG_STRING_LIMITS[key]);
+      }
     }
   }
   return sanitizeForFirestore(out);
@@ -578,29 +660,63 @@ function sanitizeListsMapForWardDoc(listsValue: Record<string, any>): Record<str
   return cleanedLists;
 }
 
+const WARD_STRING_LIMITS: Record<string, number> = {
+  pinHash: 128,
+  pinSalt: 64,
+  sheetUrl: 1000,
+  apiUrl: 1000,
+};
+
+const WARD_BOOL_KEYS = new Set([
+  'drugsCleared',
+  'equipmentCleared',
+  'bagCleared',
+  'cartCleared',
+  'ambulanceCleared',
+  'equipmentSeeded',
+  'drugsSeeded',
+  'migratedFromLegacy',
+  'pinEnabled',
+]);
+
+function isPlainRecord(val: unknown): val is Record<string, any> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
 function sanitizeWardPatch(wardId: string, patch: Record<string, any>): Record<string, any> {
   const resolved = resolveWardId(wardId);
   const out: Record<string, any> = {
-    updatedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString().slice(0, 100),
   };
   for (const [key, val] of Object.entries(patch || {})) {
     if (!WARD_ALLOWED_KEYS.has(key) || val === undefined || typeof val === 'function') continue;
     if (key === 'id') {
       out.id = resolved;
-    } else if (key === 'deletedItemIds' && Array.isArray(val)) {
-      out.deletedItemIds = val.slice(-500);
-    } else if (key === 'name' && typeof val === 'string') {
-      out.name = val.trim().slice(0, 150);
-    } else if (key === 'lists' && val && typeof val === 'object') {
-      out.lists = sanitizeListsMapForWardDoc(val);
-    } else {
-      out[key] = val;
+    } else if (key === 'deletedItemIds') {
+      if (val === null) out.deletedItemIds = null;
+      else if (Array.isArray(val)) out.deletedItemIds = val.slice(-500);
+    } else if (key === 'name') {
+      if (val === null) out.name = null;
+      else if (typeof val === 'string') out.name = val.trim().slice(0, 150);
+    } else if (key === 'lists') {
+      if (val === null) out.lists = null;
+      else if (isPlainRecord(val)) out.lists = sanitizeListsMapForWardDoc(val);
+    } else if (key === 'globalChecks' || key === 'emergencyWeekDates') {
+      if (val === null) out[key] = null;
+      else if (isPlainRecord(val)) out[key] = val;
+    } else if (WARD_BOOL_KEYS.has(key)) {
+      if (val === null) out[key] = null;
+      else out[key] = Boolean(val);
+    } else if (key in WARD_STRING_LIMITS) {
+      if (val === null) out[key] = null;
+      else if (typeof val === 'string') out[key] = val.slice(0, WARD_STRING_LIMITS[key]);
     }
   }
   return sanitizeForFirestore(out);
 }
 
 const wardInitInFlight = new Map<string, Promise<any | null>>();
+const verifiedServerWards = new Set<string>();
 
 /**
  * Ensures `wards/{wardId}` document exists before subcollection reads/writes (`wardExists` Master Gate).
@@ -613,6 +729,9 @@ export async function ensureWardWorkspaceInitialized(
 ): Promise<any | null> {
   const resolved = resolveWardId(wardId);
   if (!resolved) return null;
+  if (verifiedServerWards.has(resolved) && !seedPayload) {
+    return { id: resolved };
+  }
   if (wardInitInFlight.has(resolved)) {
     return wardInitInFlight.get(resolved)!;
   }
@@ -620,32 +739,45 @@ export async function ensureWardWorkspaceInitialized(
   const task = (async () => {
     const wardRef = doc(db, 'wards', resolved);
     try {
-      let existingSnap;
+      let existingSnap: any = null;
       try {
         existingSnap = await getDocFromServer(wardRef);
-      } catch {
-        existingSnap = await getDoc(wardRef);
+      } catch (serverErr: any) {
+        const msg = String(serverErr?.message || '');
+        const code = String(serverErr?.code || '');
+        if (code === 'unavailable' || msg.includes('offline')) {
+          existingSnap = await getDoc(wardRef).catch(() => null);
+          if (existingSnap?.exists()) {
+            return { id: resolved, ...existingSnap.data() };
+          }
+          return null;
+        }
       }
 
-      if (existingSnap.exists()) {
+      if (existingSnap?.exists()) {
+        verifiedServerWards.add(resolved);
         return { id: resolved, ...existingSnap.data() };
       }
 
       // First-time setup for this ward workspace
-      let initialWorkspace: Record<string, any> = {
+      const minimalWorkspace: Record<string, any> = {
         id: resolved,
         name:
           resolved === DEFAULT_WARD_ID
             ? 'ห้องวิสัญญี (ANES-MASTER)'
             : seedPayload?.name || `ห้องวอร์ด ${resolved}`,
-        lists: seedPayload?.lists || {},
-        globalChecks: seedPayload?.globalChecks || {},
-        emergencyWeekDates: seedPayload?.emergencyWeekDates || {},
+        lists: isPlainRecord(seedPayload?.lists) ? seedPayload!.lists : {},
+        globalChecks: isPlainRecord(seedPayload?.globalChecks) ? seedPayload!.globalChecks : {},
+        emergencyWeekDates: isPlainRecord(seedPayload?.emergencyWeekDates)
+          ? seedPayload!.emergencyWeekDates
+          : {},
         deletedItemIds: Array.isArray(seedPayload?.deletedItemIds)
           ? seedPayload.deletedItemIds.slice(-500)
           : [],
         updatedAt: new Date().toISOString(),
       };
+
+      const initialWorkspace: Record<string, any> = { ...minimalWorkspace };
 
       // Optional one-time legacy migration into ANES-MASTER when an authenticated user upgrades
       if (resolved === DEFAULT_WARD_ID && auth.currentUser) {
@@ -663,13 +795,13 @@ export async function ensureWardWorkspaceInitialized(
           const legacyFlags = legacyFlagsSnap?.exists() ? legacyFlagsSnap.data() : null;
 
           if (legacyMaster) {
-            if (legacyMaster.lists && Object.keys(legacyMaster.lists).length > 0) {
+            if (isPlainRecord(legacyMaster.lists) && Object.keys(legacyMaster.lists).length > 0) {
               initialWorkspace.lists = legacyMaster.lists;
             }
-            if (legacyMaster.globalChecks) {
+            if (isPlainRecord(legacyMaster.globalChecks)) {
               initialWorkspace.globalChecks = legacyMaster.globalChecks;
             }
-            if (legacyMaster.emergencyWeekDates) {
+            if (isPlainRecord(legacyMaster.emergencyWeekDates)) {
               initialWorkspace.emergencyWeekDates = legacyMaster.emergencyWeekDates;
             }
             if (Array.isArray(legacyMaster.deletedItemIds)) {
@@ -694,7 +826,8 @@ export async function ensureWardWorkspaceInitialized(
           }
 
           const cleanInit = sanitizeWardPatch(resolved, { ...initialWorkspace, id: resolved });
-          await setDoc(wardRef, cleanInit, { merge: true });
+          await setDoc(wardRef, cleanInit);
+          verifiedServerWards.add(resolved);
 
           if (hasLegacyEq && legacyEqSnap) {
             const docs = legacyEqSnap.docs;
@@ -706,7 +839,7 @@ export async function ensureWardWorkspaceInitialized(
                   d.id,
                   resolved
                 );
-                batch.set(doc(db, 'wards', resolved, 'equipment', payload.id), payload, { merge: true });
+                batch.set(doc(db, 'wards', resolved, 'equipment', payload.id), payload);
               });
               await batch.commit();
             }
@@ -721,7 +854,7 @@ export async function ensureWardWorkspaceInitialized(
                   { ...(d.data() as DrugItem), id: d.id },
                   resolved
                 );
-                batch.set(doc(db, 'wards', resolved, 'drugs', payload.id), payload, { merge: true });
+                batch.set(doc(db, 'wards', resolved, 'drugs', payload.id), payload);
               });
               await batch.commit();
             }
@@ -736,8 +869,7 @@ export async function ensureWardWorkspaceInitialized(
                 const recId = normalizeFirestoreDocId(d.id, 'rec');
                 batch.set(
                   doc(db, 'wards', resolved, 'inspection_records', recId),
-                  sanitizeForFirestore({ ...rec, id: recId, wardId: resolved }),
-                  { merge: true }
+                  sanitizeForFirestore({ ...rec, id: recId, wardId: resolved })
                 );
               });
               await batch.commit();
@@ -746,12 +878,13 @@ export async function ensureWardWorkspaceInitialized(
 
           return cleanInit;
         } catch {
-          // Proceed with clean ward initialization if legacy read is unavailable
+          // Proceed with clean ward initialization if legacy read/migration fails
         }
       }
 
-      const cleanInit = sanitizeWardPatch(resolved, { ...initialWorkspace, id: resolved });
-      await setDoc(wardRef, cleanInit, { merge: true });
+      const cleanInit = sanitizeWardPatch(resolved, { ...minimalWorkspace, id: resolved });
+      await setDoc(wardRef, cleanInit);
+      verifiedServerWards.add(resolved);
       return cleanInit;
     } catch (err) {
       console.warn(`[firebase] ensureWardWorkspaceInitialized(${resolved}) warning:`, err);
@@ -767,7 +900,8 @@ export async function ensureWardWorkspaceInitialized(
 
 /**
  * Updates fields on `wards/{wardId}` cleanly using updateDoc (replaces whole top-level map fields
- * like `lists` or `globalChecks` so deleted groups/keys never linger), falling back to setDoc if missing.
+ * like `lists` or `globalChecks` so deleted groups/keys never linger), falling back to setDoc if missing
+ * or if an older document contains legacy unallowed keys.
  */
 export async function saveWardWorkspacePatchToFirebase(
   wardId: string,
@@ -784,12 +918,20 @@ export async function saveWardWorkspacePatchToFirebase(
 
     try {
       await updateDoc(wardRef, patchKeys);
+      verifiedServerWards.add(resolved);
     } catch (err: any) {
       const code = String(err?.code || '');
       const msg = String(err?.message || '');
       if (code === 'not-found' || msg.includes('No document to update')) {
         const fullCreate = sanitizeWardPatch(resolved, { id: resolved, ...patch });
-        await setDoc(wardRef, fullCreate, { merge: true });
+        await setDoc(wardRef, fullCreate);
+        verifiedServerWards.add(resolved);
+      } else if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+        const snap = await getDocFromServer(wardRef).catch(() => null);
+        const existingData = snap?.exists() ? snap.data() || {} : {};
+        const rebuilt = sanitizeWardPatch(resolved, { ...existingData, ...patch, id: resolved });
+        await setDoc(wardRef, rebuilt);
+        verifiedServerWards.add(resolved);
       } else {
         throw err;
       }
@@ -940,8 +1082,25 @@ export async function saveChannelEquipmentItemToFirebase(wardId: string, item: E
   const cleanPayload = sanitizeEquipmentForFirestore(itemWithOptimizedImg, undefined, resolved);
   const id = cleanPayload.id;
   const path = `wards/${resolved}/equipment/${id}`;
+  const eqRef = doc(db, 'wards', resolved, 'equipment', id);
   try {
-    await setDoc(doc(db, 'wards', resolved, 'equipment', id), cleanPayload, { merge: true });
+    try {
+      await setDoc(eqRef, cleanPayload);
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      const code = String(err?.code || '');
+      if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+        verifiedServerWards.delete(resolved);
+        const reinit = await ensureWardWorkspaceInitialized(resolved);
+        if (reinit) {
+          await setDoc(eqRef, cleanPayload);
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
     return { ...itemWithOptimizedImg, id };
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, path);
@@ -965,7 +1124,7 @@ export async function saveChannelBatchEquipmentToFirebase(
         const fallbackId = `eq_${Date.now()}_${i + idx}`;
         const cleanPayload = sanitizeEquipmentForFirestore(item, fallbackId, resolved);
         const ref = doc(db, 'wards', resolved, 'equipment', cleanPayload.id);
-        batch.set(ref, cleanPayload, { merge: true });
+        batch.set(ref, cleanPayload);
       });
       await batch.commit();
     }
@@ -1054,7 +1213,7 @@ export async function saveChannelDrugItemToFirebase(wardId: string, item: DrugIt
   const cleanPayload = sanitizeDrugForFirestore(itemWithOptimizedImg, resolved);
   const path = `wards/${resolved}/drugs/${cleanPayload.id}`;
   try {
-    await setDoc(doc(db, 'wards', resolved, 'drugs', cleanPayload.id), cleanPayload, { merge: true });
+    await setDoc(doc(db, 'wards', resolved, 'drugs', cleanPayload.id), cleanPayload);
     return true;
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, path);
@@ -1074,7 +1233,7 @@ export async function saveChannelBatchDrugsToFirebase(wardId: string, items: Dru
       chunk.forEach((item) => {
         const cleanPayload = sanitizeDrugForFirestore(item, resolved);
         const ref = doc(db, 'wards', resolved, 'drugs', cleanPayload.id);
-        batch.set(ref, cleanPayload, { merge: true });
+        batch.set(ref, cleanPayload);
       });
       await batch.commit();
     }
@@ -1115,7 +1274,7 @@ export async function saveBatchWardUpdatesToFirebase(
     drugsToSave.forEach((d) => {
       const cleanDrug = sanitizeDrugForFirestore(d, resolved);
       ops.push((batch) => {
-        batch.set(doc(db, 'wards', resolved, 'drugs', cleanDrug.id), cleanDrug, { merge: true });
+        batch.set(doc(db, 'wards', resolved, 'drugs', cleanDrug.id), cleanDrug);
       });
     });
 
@@ -1123,7 +1282,7 @@ export async function saveBatchWardUpdatesToFirebase(
       const fallbackId = `eq_${Date.now()}_${idx}`;
       const cleanEq = sanitizeEquipmentForFirestore(eq, fallbackId, resolved);
       ops.push((batch) => {
-        batch.set(doc(db, 'wards', resolved, 'equipment', cleanEq.id), cleanEq, { merge: true });
+        batch.set(doc(db, 'wards', resolved, 'equipment', cleanEq.id), cleanEq);
       });
     });
 
@@ -1484,34 +1643,324 @@ export async function fetchUsersFromFirebase(): Promise<User[]> {
   }
 }
 
-export async function saveUserToFirebase(user: User) {
-  // Only persist personal user profile doc when signed into Firebase Auth; local device operator profile stays in localStorage
+export interface FirestoreUserProfileResult {
+  exists: boolean;
+  displayName?: string;
+  position?: string;
+  role?: 'admin' | 'user';
+  avatarUrl: string | null;
+  signatureDataUrl: string | null;
+  joinedWards: WardChannel[];
+  ringColor?: string;
+  created?: string;
+  last?: string;
+}
+
+function normalizeJoinedWardsList(rawList: unknown): WardChannel[] {
+  if (!Array.isArray(rawList)) return [];
+  const seen = new Set<string>();
+  const result: WardChannel[] = [];
+  for (const entry of rawList) {
+    if (result.length >= 50) break;
+    if (typeof entry === 'string') {
+      const id = resolveWardId(entry);
+      if (!id || id.startsWith('PERSONAL__') || seen.has(id)) continue;
+      seen.add(id);
+      result.push({
+        id,
+        name: id === DEFAULT_WARD_ID ? 'ห้องวิสัญญี (ANES-MASTER)' : `ห้องวอร์ด ${id}`,
+        isDefault: id === DEFAULT_WARD_ID,
+        createdAt: new Date().toISOString(),
+      });
+    } else if (entry && typeof entry === 'object' && typeof (entry as any).id === 'string') {
+      const id = resolveWardId((entry as any).id);
+      if (!id || id.startsWith('PERSONAL__') || seen.has(id)) continue;
+      seen.add(id);
+      const rawName = String((entry as any).name || '').trim();
+      result.push({
+        id,
+        name:
+          rawName ||
+          (id === DEFAULT_WARD_ID ? 'ห้องวิสัญญี (ANES-MASTER)' : `ห้องวอร์ด ${id}`),
+        isDefault: id === DEFAULT_WARD_ID,
+        createdAt:
+          typeof (entry as any).createdAt === 'string'
+            ? (entry as any).createdAt
+            : new Date().toISOString(),
+      });
+    }
+  }
+  return result;
+}
+
+export async function fetchUserProfileFromFirebase(
+  uid?: string | null
+): Promise<FirestoreUserProfileResult | null> {
+  const fbUid = auth.currentUser?.uid;
+  const targetUid = uid || fbUid;
+  if (!targetUid || !fbUid || targetUid !== fbUid) return null;
+
+  const safeUid = normalizeFirestoreDocId(targetUid, 'usr');
+  const rootRef = doc(db, 'users', safeUid);
+  const profileRef = doc(db, 'users', safeUid, 'profile', 'data');
+
+  try {
+    const readDocPreferServer = async (ref: ReturnType<typeof doc>) => {
+      try {
+        return await getDocFromServer(ref);
+      } catch {
+        return await getDoc(ref);
+      }
+    };
+
+    const [rootSnap, profileSnap] = await Promise.all([
+      readDocPreferServer(rootRef).catch(() => null),
+      readDocPreferServer(profileRef).catch(() => null),
+    ]);
+
+    const rootData = rootSnap && rootSnap.exists() ? (rootSnap.data() as Record<string, any>) : null;
+    const profileData =
+      profileSnap && profileSnap.exists() ? (profileSnap.data() as Record<string, any>) : null;
+
+    if (!rootData && !profileData) {
+      return {
+        exists: false,
+        avatarUrl: null,
+        signatureDataUrl: null,
+        joinedWards: [],
+      };
+    }
+
+    const displayNameRaw =
+      profileData?.displayName ?? rootData?.displayName ?? rootData?.name ?? undefined;
+    const positionRaw =
+      profileData?.role ?? rootData?.position ?? undefined;
+
+    const rawAvatar =
+      profileData && 'avatarUrl' in profileData
+        ? profileData.avatarUrl
+        : rootData && 'avatarUrl' in rootData
+        ? rootData.avatarUrl
+        : rootData?.avatar;
+
+    const rawSignature =
+      profileData && 'signatureDataUrl' in profileData
+        ? profileData.signatureDataUrl
+        : rootData && 'signatureDataUrl' in rootData
+        ? rootData.signatureDataUrl
+        : rootData?.signature;
+
+    const rawJoinedWards =
+      profileData && Array.isArray(profileData.joinedWards)
+        ? profileData.joinedWards
+        : rootData?.joinedWards;
+
+    return {
+      exists: true,
+      displayName: typeof displayNameRaw === 'string' && displayNameRaw.trim() ? displayNameRaw.trim() : undefined,
+      position: typeof positionRaw === 'string' && positionRaw.trim() ? positionRaw.trim() : undefined,
+      role: rootData?.role === 'admin' ? 'admin' : 'user',
+      avatarUrl: typeof rawAvatar === 'string' && rawAvatar.trim() ? rawAvatar.trim() : null,
+      signatureDataUrl:
+        typeof rawSignature === 'string' && rawSignature.trim() ? rawSignature.trim() : null,
+      joinedWards: normalizeJoinedWardsList(rawJoinedWards),
+      ringColor: typeof rootData?.ringColor === 'string' ? rootData.ringColor : undefined,
+      created: typeof rootData?.created === 'string' ? rootData.created : undefined,
+      last: typeof rootData?.last === 'string' ? rootData.last : undefined,
+    };
+  } catch (e) {
+    console.warn(`[firebase] fetchUserProfileFromFirebase(users/${safeUid}) failed:`, e);
+    return null;
+  }
+}
+
+export async function saveUserToFirebase(
+  user: User,
+  options?: { joinedWards?: WardChannel[]; allowRoleUpdate?: boolean }
+): Promise<boolean> {
   const fbUid = auth.currentUser?.uid;
   if (!fbUid) {
-    return true;
+    return false;
   }
   const targetId = normalizeFirestoreDocId(fbUid, 'usr');
   const path = `users/${targetId}`;
+  const profilePath = `users/${targetId}/profile/data`;
+
+  const displayName =
+    String(user.displayName || user.name || auth.currentUser?.displayName || auth.currentUser?.email?.split('@')[0] || 'เจ้าหน้าที่วิสัญญี')
+      .trim()
+      .slice(0, 150) || 'เจ้าหน้าที่วิสัญญี';
+  const position = String(user.position || 'พยาบาลวิสัญญี').trim().slice(0, 150) || 'พยาบาลวิสัญญี';
+
+  const rawAvatar = user.avatarUrl !== undefined ? user.avatarUrl : user.avatar;
+  const cleanAvatar =
+    typeof rawAvatar === 'string' && rawAvatar.trim() && rawAvatar.length <= 490000
+      ? rawAvatar.trim()
+      : null;
+
+  const rawSig = user.signatureDataUrl !== undefined ? user.signatureDataUrl : user.signature;
+  const cleanSig =
+    typeof rawSig === 'string' && rawSig.trim() && rawSig.length <= 490000
+      ? rawSig.trim()
+      : null;
+
+  const joinedWardsSource = options?.joinedWards ?? user.joinedWards;
+  const cleanJoinedWards =
+    joinedWardsSource !== undefined ? normalizeJoinedWardsList(joinedWardsSource) : undefined;
+
+  const nowIso = new Date().toISOString();
+  const safeEmail = (user.email || auth.currentUser?.email || '').trim().slice(0, 200) || null;
+  const safeUsername =
+    String(user.username || (auth.currentUser?.email || fbUid).split('@')[0] || 'staff')
+      .trim()
+      .slice(0, 80) || 'staff';
+  const safeCreated =
+    String(user.created || auth.currentUser?.metadata?.creationTime || nowIso)
+      .trim()
+      .slice(0, 100) || nowIso;
+  const safeRingColor =
+    typeof user.ringColor === 'string' && user.ringColor.trim()
+      ? user.ringColor.trim().slice(0, 50)
+      : undefined;
+  const isBootstrappedOwner =
+    Boolean(auth.currentUser?.emailVerified) &&
+    (auth.currentUser?.email || '').toLowerCase().trim() === 'time165311@gmail.com';
+
+  let activePath = path;
+
   try {
-    const rawUser: Record<string, any> = {
+    const userRef = doc(db, 'users', targetId);
+    let existingData: Record<string, any> | null = null;
+    try {
+      const existingSnap = await getDoc(userRef);
+      existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, any>) : null;
+    } catch {
+      existingData = null;
+    }
+
+    const rootPayload: Record<string, any> = {
       id: targetId,
       uid: fbUid,
-      name: String(user.name || 'สาธิต').trim().slice(0, 150) || 'สาธิต',
+      email: safeEmail,
+      username: safeUsername,
+      name: displayName,
+      displayName,
+      position,
+      avatar: cleanAvatar,
+      avatarUrl: cleanAvatar,
+      signature: cleanSig,
+      signatureDataUrl: cleanSig,
+      active: user.active ?? true,
+      must: user.must ?? false,
+      created: safeCreated,
+      last: nowIso,
+      updatedAt: nowIso,
+      ...(safeRingColor ? { ringColor: safeRingColor } : {}),
+      ...(cleanJoinedWards !== undefined ? { joinedWards: cleanJoinedWards } : {}),
     };
-    for (const key of USER_ALLOWED_KEYS) {
-      if (key === 'id' || key === 'name' || key === 'uid') continue;
-      const val = (user as any)[key];
-      if (val === undefined || typeof val === 'function') continue;
-      if ((key === 'avatar' || key === 'signature') && typeof val === 'string' && val.length > 490000) {
-        continue;
-      }
-      rawUser[key] = val;
+
+    const existingRole = existingData?.role;
+    if (!existingData) {
+      rootPayload.role = isBootstrappedOwner || user.role === 'admin' ? 'admin' : 'user';
+    } else if (options?.allowRoleUpdate || isBootstrappedOwner) {
+      rootPayload.role = isBootstrappedOwner || user.role === 'admin' ? 'admin' : 'user';
+    } else if (existingRole !== 'admin' && existingRole !== 'user') {
+      rootPayload.role = 'user';
     }
-    const cleanPayload = sanitizeForFirestore(rawUser);
-    await setDoc(doc(db, 'users', targetId), cleanPayload, { merge: true });
+
+    await setDoc(userRef, sanitizeForFirestore(rootPayload), { merge: true });
+
+    activePath = profilePath;
+    const profileDataPayload: Record<string, any> = sanitizeForFirestore({
+      displayName,
+      role: position,
+      avatarUrl: cleanAvatar,
+      signatureDataUrl: cleanSig,
+      ...(cleanJoinedWards !== undefined ? { joinedWards: cleanJoinedWards } : {}),
+      updatedAt: nowIso,
+    });
+
+    await setDoc(doc(db, 'users', targetId, 'profile', 'data'), profileDataPayload, { merge: true });
     return true;
   } catch (e) {
-    console.warn(`[firebase] saveUserToFirebase(${path}) skipped:`, e);
+    console.warn(`[firebase] saveUserToFirebase(${activePath}) failed:`, e);
+    handleFirestoreError(e, OperationType.WRITE, activePath);
+    return false;
+  }
+}
+
+export async function saveJoinedWardsToFirebase(
+  joinedWards: WardChannel[],
+  profileFallback?: { displayName?: string; position?: string; avatarUrl?: string | null; signatureDataUrl?: string | null }
+): Promise<boolean> {
+  const fbUid = auth.currentUser?.uid;
+  if (!fbUid) return false;
+  const targetId = normalizeFirestoreDocId(fbUid, 'usr');
+  const cleanJoinedWards = normalizeJoinedWardsList(joinedWards);
+  const nowIso = new Date().toISOString();
+  const isBootstrappedOwner =
+    Boolean(auth.currentUser?.emailVerified) &&
+    (auth.currentUser?.email || '').toLowerCase().trim() === 'time165311@gmail.com';
+
+  try {
+    const userRef = doc(db, 'users', targetId);
+    const snap = await getDoc(userRef).catch(() => null);
+    const existingData = snap && snap.exists() ? (snap.data() as Record<string, any>) : null;
+    const displayName =
+      String(
+        profileFallback?.displayName ||
+          existingData?.displayName ||
+          existingData?.name ||
+          auth.currentUser?.displayName ||
+          auth.currentUser?.email?.split('@')[0] ||
+          'เจ้าหน้าที่วิสัญญี'
+      )
+        .trim()
+        .slice(0, 150) || 'เจ้าหน้าที่วิสัญญี';
+    const position =
+      String(profileFallback?.position || existingData?.position || 'พยาบาลวิสัญญี')
+        .trim()
+        .slice(0, 150) || 'พยาบาลวิสัญญี';
+
+    const rootPatch: Record<string, any> = {
+      id: targetId,
+      uid: fbUid,
+      name: displayName,
+      displayName,
+      position,
+      joinedWards: cleanJoinedWards,
+      last: nowIso,
+      updatedAt: nowIso,
+    };
+    if (!existingData) {
+      rootPatch.email = (auth.currentUser?.email || '').trim().slice(0, 200) || null;
+      rootPatch.username =
+        String((auth.currentUser?.email || fbUid).split('@')[0] || 'staff')
+          .trim()
+          .slice(0, 80) || 'staff';
+      rootPatch.role = isBootstrappedOwner ? 'admin' : 'user';
+      rootPatch.active = true;
+      rootPatch.must = false;
+      rootPatch.created =
+        String(auth.currentUser?.metadata?.creationTime || nowIso)
+          .trim()
+          .slice(0, 100) || nowIso;
+    }
+
+    await setDoc(userRef, sanitizeForFirestore(rootPatch), { merge: true });
+    await setDoc(
+      doc(db, 'users', targetId, 'profile', 'data'),
+      sanitizeForFirestore({
+        displayName,
+        role: position,
+        joinedWards: cleanJoinedWards,
+        updatedAt: nowIso,
+      }),
+      { merge: true }
+    );
+    return true;
+  } catch (e) {
+    console.warn(`[firebase] saveJoinedWardsToFirebase(users/${targetId}) failed:`, e);
     return false;
   }
 }
@@ -2111,6 +2560,220 @@ export async function deleteWardAiMemoryInFirebase(
     return true;
   } catch {
     return false;
+  }
+}
+
+// --- WARD MEMBER PERMISSIONS (wards/{wardId}/members/{uid}) ---
+
+const WARD_OWNER_BOOTSTRAP_EMAIL = 'time165311@gmail.com';
+
+export async function upsertWardMemberPresence(
+  wardId: string,
+  user?: Partial<User> | null
+): Promise<boolean> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) return false;
+  const resolved = resolveWardId(wardId);
+  if (!resolved) return false;
+
+  const safeUid = normalizeFirestoreDocId(fbUser.uid, 'usr');
+  const memberRef = doc(db, 'wards', resolved, 'members', safeUid);
+  const path = `wards/${resolved}/members/${safeUid}`;
+  const nowIso = new Date().toISOString();
+  const cleanDisplayName =
+    String(
+      user?.displayName ||
+        user?.name ||
+        fbUser.displayName ||
+        fbUser.email?.split('@')[0] ||
+        'เจ้าหน้าที่วิสัญญี'
+    )
+      .trim()
+      .slice(0, 150) || 'เจ้าหน้าที่วิสัญญี';
+  const cleanEmail = (user?.email || fbUser.email || '').trim().slice(0, 200) || null;
+  const rawAvatar = user?.avatarUrl !== undefined ? user.avatarUrl : user?.avatar;
+  const cleanAvatar =
+    typeof rawAvatar === 'string' && rawAvatar.trim() && rawAvatar.length <= 490000
+      ? rawAvatar.trim()
+      : null;
+
+  try {
+    const existingSnap = await getDoc(memberRef).catch(() => null);
+    if (existingSnap && existingSnap.exists()) {
+      await updateDoc(
+        memberRef,
+        sanitizeForFirestore({
+          displayName: cleanDisplayName,
+          email: cleanEmail,
+          avatarUrl: cleanAvatar,
+          updatedAt: nowIso,
+        })
+      );
+      return true;
+    }
+
+    const isOwnerOrPersonal =
+      (fbUser.email || '').toLowerCase().trim() === WARD_OWNER_BOOTSTRAP_EMAIL ||
+      isPersonalScopeId(resolved);
+    const initialRole: WardMemberRole = isOwnerOrPersonal ? 'admin' : 'staff';
+
+    const payload: WardMemberRecord = {
+      uid: safeUid,
+      wardId: resolved,
+      role: initialRole,
+      displayName: cleanDisplayName,
+      email: cleanEmail,
+      avatarUrl: cleanAvatar,
+      updatedAt: nowIso,
+    };
+    await setDoc(memberRef, sanitizeForFirestore(payload));
+    return true;
+  } catch (e) {
+    console.warn(`[firebase] upsertWardMemberPresence(${path}) failed:`, e);
+    return false;
+  }
+}
+
+export async function saveWardMemberRole(
+  wardId: string,
+  targetUid: string,
+  role: WardMemberRole,
+  meta?: {
+    displayName?: string;
+    email?: string | null;
+    avatarUrl?: string | null;
+  }
+): Promise<boolean> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) return false;
+  const resolved = resolveWardId(wardId);
+  if (!resolved || !targetUid) return false;
+
+  const safeUid = normalizeFirestoreDocId(targetUid, 'usr');
+  const memberRef = doc(db, 'wards', resolved, 'members', safeUid);
+  const path = `wards/${resolved}/members/${safeUid}`;
+  const cleanRole: WardMemberRole = role === 'admin' ? 'admin' : 'staff';
+  const nowIso = new Date().toISOString();
+
+  try {
+    const existingSnap = await getDoc(memberRef).catch(() => null);
+    const existingData = existingSnap && existingSnap.exists() ? existingSnap.data() : {};
+    const displayName =
+      String(meta?.displayName || existingData?.displayName || 'เจ้าหน้าที่วิสัญญี')
+        .trim()
+        .slice(0, 150) || 'เจ้าหน้าที่วิสัญญี';
+    const email =
+      meta?.email !== undefined ? meta.email : existingData?.email ?? null;
+    const rawAvatar =
+      meta?.avatarUrl !== undefined ? meta.avatarUrl : existingData?.avatarUrl ?? null;
+    const avatarUrl =
+      typeof rawAvatar === 'string' && rawAvatar.trim() && rawAvatar.length <= 490000
+        ? rawAvatar.trim()
+        : null;
+
+    const payload: WardMemberRecord = {
+      uid: safeUid,
+      wardId: resolved,
+      role: cleanRole,
+      displayName,
+      email: email ? String(email).slice(0, 200) : null,
+      avatarUrl,
+      updatedAt: nowIso,
+    };
+    await setDoc(memberRef, sanitizeForFirestore(payload), { merge: true });
+    return true;
+  } catch (e) {
+    handleFirestoreError(e, OperationType.WRITE, path);
+    return false;
+  }
+}
+
+export function subscribeWardMemberDoc(
+  wardId: string,
+  uid: string | null | undefined,
+  callback: (member: WardMemberRecord | null) => void
+): () => void {
+  const resolved = resolveWardId(wardId);
+  const safeUid = uid ? normalizeFirestoreDocId(uid, 'usr') : '';
+  if (!resolved || !safeUid || !auth.currentUser || !auth.currentUser.emailVerified) {
+    callback(null);
+    return () => {};
+  }
+  const path = `wards/${resolved}/members/${safeUid}`;
+  try {
+    return onSnapshot(
+      doc(db, 'wards', resolved, 'members', safeUid),
+      (snap) => {
+        if (!snap.exists()) {
+          callback(null);
+          return;
+        }
+        const data = snap.data() as Record<string, any>;
+        callback({
+          uid: String(data.uid || safeUid),
+          wardId: String(data.wardId || resolved),
+          role: data.role === 'admin' ? 'admin' : 'staff',
+          displayName: typeof data.displayName === 'string' ? data.displayName : undefined,
+          email: typeof data.email === 'string' ? data.email : null,
+          avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : null,
+          updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+        });
+      },
+      (err) => {
+        console.warn(`[firebase] subscribeWardMemberDoc(${path}) warning:`, err);
+        callback(null);
+      }
+    );
+  } catch {
+    callback(null);
+    return () => {};
+  }
+}
+
+export function subscribeWardMembers(
+  wardId: string,
+  callback: (members: WardMemberRecord[]) => void
+): () => void {
+  const resolved = resolveWardId(wardId);
+  if (!resolved || !auth.currentUser || !auth.currentUser.emailVerified) {
+    callback([]);
+    return () => {};
+  }
+  const path = `wards/${resolved}/members`;
+  try {
+    const q = query(collection(db, 'wards', resolved, 'members'), where('wardId', '==', resolved));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list: WardMemberRecord[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as Record<string, any>;
+          list.push({
+            uid: String(data.uid || d.id),
+            wardId: String(data.wardId || resolved),
+            role: data.role === 'admin' ? 'admin' : 'staff',
+            displayName: typeof data.displayName === 'string' ? data.displayName : undefined,
+            email: typeof data.email === 'string' ? data.email : null,
+            avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : null,
+            updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+          });
+        });
+        list.sort((a, b) =>
+          String(a.displayName || a.email || a.uid).localeCompare(
+            String(b.displayName || b.email || b.uid),
+            'th'
+          )
+        );
+        callback(list);
+      },
+      (err) => {
+        console.warn(`[firebase] subscribeWardMembers(${path}) warning:`, err);
+        callback([]);
+      }
+    );
+  } catch {
+    callback([]);
+    return () => {};
   }
 }
 

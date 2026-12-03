@@ -5,7 +5,7 @@ import {
   getServerGeminiKey,
   withAbortTimeout,
   withChildAbortTimeout,
-} from '../lib/firebaseServer';
+} from '../lib/firebaseServer.ts';
 
 interface CompactInventoryEntry {
   id: string;

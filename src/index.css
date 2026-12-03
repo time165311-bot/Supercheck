@@ -51,7 +51,7 @@
   }
 
   body {
-    @apply bg-slate-50 text-slate-900 antialiased transition-colors duration-200;
+    @apply bg-slate-50 text-slate-900 antialiased transition-colors duration-300 ease-out;
     font-family: 'TH Sarabun New', 'TH Sarabun PSK', 'Sarabun', sans-serif !important;
     font-weight: 500;
     line-height: 1.5;

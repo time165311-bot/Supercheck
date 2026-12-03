@@ -371,8 +371,7 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
   const [internalWeekValues, setInternalWeekValues] = useState<{ [itemKey: string]: { [week: number]: string } }>({});
   const resolvedWeekValues = propWeekItemValues || internalWeekValues;
 
-  const effectiveStoredName = typeof window !== 'undefined' ? localStorage.getItem('user_display_name') : null;
-  const defaultInspector1 = (effectiveStoredName || inspector || currentUser?.name || 'สาธิต').trim();
+  const defaultInspector1 = (inspector || currentUser?.displayName || currentUser?.name || 'สาธิต').trim();
   const [inspectors1, setInspectors1] = useState<{ [week: number]: string }>(() => {
     const init: { [week: number]: string } = {};
     for (let w = 1; w <= 5; w++) init[w] = defaultInspector1;
@@ -773,8 +772,7 @@ export function generateEmergencyPrintHtml(
 
   const activeWeek = options.activeWeek && options.activeWeek <= 5 ? options.activeWeek : 1;
 
-  const effectiveStoredName = typeof window !== 'undefined' ? localStorage.getItem('user_display_name') : null;
-  const printInspectorRaw = (effectiveStoredName || inspector || currentUser?.name || 'สาธิต').trim();
+  const printInspectorRaw = (inspector || currentUser?.displayName || currentUser?.name || 'สาธิต').trim();
 
   const cleanPrintAgency = (() => {
     let a = String(agencyName || '').trim();

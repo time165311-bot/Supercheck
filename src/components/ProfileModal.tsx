@@ -14,7 +14,15 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { InspectionHistoryRecord, User } from '../types';
-import { saveUserToFirebase } from '../services/firebase';
+import {
+  auth,
+  fetchUserProfileFromFirebase,
+  saveUserToFirebase,
+} from '../services/firebase';
+import {
+  getKnownWardsForUid,
+  saveCachedUserProfileForUid,
+} from '../utils/wardUtils';
 import { compressImageForFirestore } from '../utils/helpers';
 
 const PRESET_AVATARS = [
@@ -135,24 +143,20 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   // Sync state when modal opens
   useEffect(() => {
     if (!isOpen) return;
+    const uid = currentUser?.uid || currentUser?.id || auth.currentUser?.uid || '';
     const activeName =
-      (typeof window !== 'undefined' ? localStorage.getItem('user_display_name') : null) ||
+      currentUser?.displayName ||
       currentUser?.name ||
+      auth.currentUser?.displayName ||
       '';
-    const activePos =
-      (typeof window !== 'undefined' ? localStorage.getItem('user_display_position') : null) ||
-      currentUser?.position ||
-      'พยาบาลวิสัญญี';
-    const savedSig =
-      currentUser?.signature ||
-      (currentUser?.id ? localStorage.getItem(`user_signature_${currentUser.id}`) : null) ||
-      localStorage.getItem('user_signature_default') ||
-      '';
+    const activePos = currentUser?.position || 'พยาบาลวิสัญญี';
+    const initialAvatar = currentUser?.avatarUrl ?? currentUser?.avatar ?? '';
+    const savedSig = currentUser?.signatureDataUrl ?? currentUser?.signature ?? '';
 
     setTempName(activeName);
     setTempPosition(POSITION_OPTIONS.includes(activePos) ? activePos : 'พยาบาลวิสัญญี');
-    setAvatar(currentUser?.avatar || '');
-    setSignature(savedSig);
+    setAvatar(initialAvatar || '');
+    setSignature(savedSig || '');
     setShowAvatarPicker(false);
     setRawImageForCrop(null);
     setNotice(null);
@@ -176,7 +180,27 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       }
     }, 40);
 
-    return () => window.clearTimeout(timer);
+    let cancelled = false;
+    if (uid && auth.currentUser?.uid === uid) {
+      void fetchUserProfileFromFirebase(uid).then((fsProfile) => {
+        if (cancelled || !fsProfile?.exists) return;
+        if (fsProfile.displayName) setTempName(fsProfile.displayName);
+        if (fsProfile.position && POSITION_OPTIONS.includes(fsProfile.position)) {
+          setTempPosition(fsProfile.position);
+        }
+        setAvatar(fsProfile.avatarUrl || '');
+        const remoteSig = fsProfile.signatureDataUrl || '';
+        setSignature(remoteSig);
+        if (!hasDrawnStrokeRef.current && !signatureClearedRef.current) {
+          drawSignatureOnCanvas(remoteSig);
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, currentUser]);
 
@@ -382,57 +406,55 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     }
 
     const trimmedPos = tempPosition || 'พยาบาลวิสัญญี';
-
-    try {
-      localStorage.setItem('user_display_name', trimmedName);
-      localStorage.setItem('user_display_position', trimmedPos);
-      localStorage.setItem('user_name_default', trimmedName);
-      localStorage.setItem('user_position_default', trimmedPos);
-      localStorage.setItem('operatorName', trimmedName);
-      localStorage.setItem('operatorRole', trimmedPos);
-      if (currentUser?.id) {
-        localStorage.setItem(`user_name_${currentUser.id}`, trimmedName);
-        localStorage.setItem(`user_position_${currentUser.id}`, trimmedPos);
-        if (nextSignature) {
-          localStorage.setItem(`user_signature_${currentUser.id}`, nextSignature);
-        } else {
-          localStorage.removeItem(`user_signature_${currentUser.id}`);
-        }
-      }
-      if (nextSignature) {
-        localStorage.setItem('user_signature_default', nextSignature);
-      } else {
-        localStorage.removeItem('user_signature_default');
-      }
-    } catch {
-      // Ignore storage errors
-    }
+    const uid = auth.currentUser?.uid || currentUser?.uid || currentUser?.id || '';
+    const joinedWards =
+      currentUser?.joinedWards && currentUser.joinedWards.length > 0
+        ? currentUser.joinedWards
+        : uid
+        ? getKnownWardsForUid(uid)
+        : [];
 
     const updatedUser: User = {
       ...(currentUser || {
-        id: 'usr_staff',
-        username: 'staff',
+        id: uid || 'usr_staff',
+        uid: uid || undefined,
+        email: auth.currentUser?.email || undefined,
+        username: (auth.currentUser?.email || uid || 'staff').split('@')[0],
         role: 'user',
         active: true,
         must: false,
         created: new Date().toISOString(),
         last: new Date().toISOString(),
       }),
+      id: uid || currentUser?.id || 'usr_staff',
+      uid: uid || currentUser?.uid,
       name: trimmedName,
+      displayName: trimmedName,
       position: trimmedPos,
       avatar: avatar || '',
+      avatarUrl: avatar || null,
       signature: nextSignature || '',
+      signatureDataUrl: nextSignature || null,
+      joinedWards,
+      last: new Date().toISOString(),
     };
 
-    try {
-      const sessionRaw = localStorage.getItem('anesthesia_session');
-      const sessionObj = sessionRaw ? JSON.parse(sessionRaw) : {};
-      localStorage.setItem('anesthesia_session', JSON.stringify({ ...sessionObj, ...updatedUser }));
-    } catch {
-      // Ignore session sync error
+    if (uid) {
+      saveCachedUserProfileForUid(uid, updatedUser);
     }
 
-    void saveUserToFirebase(updatedUser).catch(() => {});
+    try {
+      const ok = await saveUserToFirebase(updatedUser, { joinedWards });
+      if (!ok && auth.currentUser) {
+        setNotice('ไม่สามารถบันทึกข้อมูลลงระบบคลาวด์ได้ กรุณาลองใหม่อีกครั้ง');
+        setIsSaving(false);
+        return;
+      }
+    } catch (err: any) {
+      setNotice(err?.message || 'ไม่สามารถบันทึกโปรไฟล์ลงฐานข้อมูลได้');
+      setIsSaving(false);
+      return;
+    }
 
     onUpdateAvatar?.(avatar || '');
     onUpdatePosition?.(trimmedPos);
@@ -440,6 +462,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     onUpdateUser?.(updatedUser);
 
     window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: updatedUser }));
+    window.dispatchEvent(new CustomEvent('user_avatar_ring_updated'));
     window.dispatchEvent(new Event('storage'));
 
     setIsSaving(false);
@@ -765,7 +788,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </div>
             </div>
 
-            <div className="rounded-xl bg-white border border-gray-200 dark:border-white/10 overflow-hidden">
+            <div className="rounded-xl bg-white dark:bg-zinc-100 border border-gray-200 dark:border-zinc-300 overflow-hidden">
               <canvas
                 ref={signCanvasRef}
                 width={420}
@@ -777,36 +800,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 onTouchStart={handleStartSign}
                 onTouchMove={handleDrawSign}
                 onTouchEnd={handleEndSign}
-                className="w-full h-28 touch-none cursor-crosshair block bg-white"
+                className="w-full h-28 touch-none cursor-crosshair block bg-white dark:bg-zinc-100"
               />
             </div>
           </div>
 
-          {/* Section 4: Admin Unlock Single Row */}
-          {onOpenAdminCenter && (
-            <div className="py-3.5 border-b border-gray-100 dark:border-white/5">
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenAdminCenter();
-                }}
-                className="w-full py-1.5 flex items-center justify-between text-xs font-medium text-slate-700 dark:text-[#E3E3E3] hover:text-blue-600 dark:hover:text-[#A8C7FA] transition cursor-pointer"
-              >
-                <span className="flex items-center gap-2">
-                  {hasAdminAccess ? (
-                    <ShieldCheck className="w-4 h-4 text-emerald-500" />
-                  ) : (
-                    <Key className="w-4 h-4 text-slate-400" />
-                  )}
-                  <span>{hasAdminAccess ? 'เปิดศูนย์ควบคุม Admin' : 'ปลดล็อกสิทธิ์ Admin'}</span>
-                </span>
-                <span className="text-[11px] text-slate-400">
-                  {hasAdminAccess ? 'ปลดล็อกแล้ว' : '→'}
-                </span>
-              </button>
-            </div>
-          )}
         </div>
 
         {/* Minimal Footer: Only [ออกจากระบบ] (left) and [บันทึก] (right) */}

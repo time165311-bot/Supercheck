@@ -5,7 +5,7 @@ import {
   adminDb,
   ROOT_DIR,
   serverDatabaseId,
-} from '../lib/firebaseServer';
+} from '../lib/firebaseServer.ts';
 
 const SPARK_PLAN_QUOTA_MB = 1024;
 const GITHUB_RECOMMENDED_LIMIT_MB = 1024;

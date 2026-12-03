@@ -9,7 +9,13 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { db, ensureWardWorkspaceInitialized, sanitizeForFirestore } from './firebase';
+import {
+  db,
+  ensureWardWorkspaceInitialized,
+  sanitizeDrugForFirestore,
+  sanitizeEquipmentForFirestore,
+  sanitizeForFirestore,
+} from './firebase';
 import {
   DrugItem,
   DrugLotBatch,
@@ -72,15 +78,32 @@ export async function saveChannelEquipmentPatch(
   try {
     const resolved = resolveWardId(wardId);
     await ensureWardWorkspaceInitialized(resolved);
-    const ref = doc(db, 'wards', resolved, 'equipment', itemId);
-    const payload = sanitizeForFirestore({
-      ...patch,
-      id: itemId,
+    const fullSanitized = sanitizeEquipmentForFirestore(
+      { name: patch.name || 'รายการครุภัณฑ์', ...patch, id: itemId, wardId: resolved } as EquipmentItem,
+      itemId,
+      resolved
+    );
+    const ref = doc(db, 'wards', resolved, 'equipment', fullSanitized.id);
+    const patchOnly: Record<string, any> = {
       wardId: resolved,
-      channelId: resolved,
-      updatedAt: new Date().toISOString(),
+      updatedAt: fullSanitized.updatedAt,
+    };
+    Object.keys(patch || {}).forEach((k) => {
+      if (k !== 'id' && k in fullSanitized) {
+        patchOnly[k] = fullSanitized[k];
+      }
     });
-    await setDoc(ref, payload, { merge: true });
+    try {
+      await updateDoc(ref, patchOnly);
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      const msg = String(err?.message || '');
+      if (code === 'not-found' || msg.includes('No document to update')) {
+        await setDoc(ref, fullSanitized);
+      } else {
+        throw err;
+      }
+    }
     return true;
   } catch (err) {
     console.warn('[firestoreService] saveChannelEquipmentPatch failed:', err);
@@ -99,15 +122,31 @@ export async function saveDrugPatch(
   try {
     const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
     await ensureWardWorkspaceInitialized(resolved);
-    const ref = getDrugDocRef(resolved, drugId);
-    const payload = sanitizeForFirestore({
-      ...patch,
-      id: drugId,
+    const fullSanitized = sanitizeDrugForFirestore(
+      { name: patch.name || 'รายการยา', category: patch.category || 'monthly', ...patch, id: drugId, wardId: resolved } as DrugItem,
+      resolved
+    );
+    const ref = getDrugDocRef(resolved, fullSanitized.id);
+    const patchOnly: Record<string, any> = {
       wardId: resolved,
-      channelId: resolved,
-      updatedAt: new Date().toISOString(),
+      updatedAt: fullSanitized.updatedAt,
+    };
+    Object.keys(patch || {}).forEach((k) => {
+      if (k !== 'id' && k in fullSanitized) {
+        patchOnly[k] = fullSanitized[k];
+      }
     });
-    await setDoc(ref, payload, { merge: true });
+    try {
+      await updateDoc(ref, patchOnly);
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      const msg = String(err?.message || '');
+      if (code === 'not-found' || msg.includes('No document to update')) {
+        await setDoc(ref, fullSanitized);
+      } else {
+        throw err;
+      }
+    }
     return true;
   } catch (err) {
     console.warn('[firestoreService] saveDrugPatch failed:', err);
@@ -440,11 +479,7 @@ export async function receiveRestockRequisitionTransaction(params: {
         });
 
         updatedMap.set(entry.drugId, recomputed);
-        tx.set(
-          snapHolder.ref,
-          sanitizeForFirestore({ ...recomputed, wardId: resolved }),
-          { merge: true }
-        );
+        tx.set(snapHolder.ref, sanitizeDrugForFirestore(recomputed, resolved));
 
         stockAuditSummary.push({
           drugId: entry.drugId,

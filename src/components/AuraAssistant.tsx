@@ -474,6 +474,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
   const {
     activeChannelId,
     activeChannel,
+    userName,
     reRenderData,
   } = useDataContext();
   const [isOpen, setIsOpen] = useState(false);
@@ -1972,8 +1973,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       year: 'numeric',
     });
     const timeLabel = now.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
-    const nurseName =
-      (typeof window !== 'undefined' && localStorage.getItem('user_display_name')) || 'พยาบาลวิสัญญีเวรปัจจุบัน';
+    const nurseName = (userName || '').trim() || 'พยาบาลวิสัญญีเวรปัจจุบัน';
 
     // 1. อุปกรณ์ชำรุด / ผิดปกติ (ทุกห้อง OR, กระเป๋า, รถฉุกเฉิน - กรองข้อมูลขยะทดสอบ)
     const defectiveItems: string[] = [];

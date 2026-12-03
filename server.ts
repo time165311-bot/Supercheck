@@ -115,12 +115,12 @@ async function startServer() {
         { createSystemRouter },
         { createAdminRouter },
       ] = await Promise.all([
-        import('./server/middleware/auth'),
-        import('./server/routes/fhir'),
-        import('./server/routes/aiVision'),
-        import('./server/routes/aiChat'),
-        import('./server/routes/system'),
-        import('./server/routes/admin'),
+        import('./server/middleware/auth.ts'),
+        import('./server/routes/fhir.ts'),
+        import('./server/routes/aiVision.ts'),
+        import('./server/routes/aiChat.ts'),
+        import('./server/routes/system.ts'),
+        import('./server/routes/admin.ts'),
       ]);
 
       const router = express.Router();
@@ -145,12 +145,13 @@ async function startServer() {
       apiRouter = router;
 
       const distDir = path.resolve(ROOT_DIR, 'dist');
+      const hasDist = fs.existsSync(distDir) && fs.existsSync(path.join(distDir, 'index.html'));
       const isExplicitDev =
-        (process.env.npm_lifecycle_event === 'dev' ||
-          process.argv.includes('--dev') ||
-          process.env.NODE_ENV === 'development') &&
-        process.env.NODE_ENV !== 'production' &&
-        process.env.npm_lifecycle_event !== 'start';
+        process.env.npm_lifecycle_event === 'dev' ||
+        process.argv.includes('--dev') ||
+        (process.env.NODE_ENV === 'development' &&
+          process.env.npm_lifecycle_event !== 'start' &&
+          !hasDist);
 
       if (isExplicitDev) {
         console.log('[Server] Dev mode: Starting Vite middleware');
@@ -161,7 +162,6 @@ async function startServer() {
         });
         frontendHandler = vite.middlewares;
       } else {
-        const hasDist = fs.existsSync(distDir) && fs.existsSync(path.join(distDir, 'index.html'));
         if (hasDist) {
           console.log('[Server] Production mode: Serving static files from', distDir);
           const prodRouter = express.Router();

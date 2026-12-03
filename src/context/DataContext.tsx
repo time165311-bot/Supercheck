@@ -7,6 +7,7 @@ import React, {
   useRef,
   ReactNode,
 } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   User,
   WardChannel,
@@ -15,10 +16,13 @@ import {
   EquipmentItem,
   WardPermissionLocks,
   TrashItemRecord,
+  WardMemberRecord,
+  WardMemberRole,
 } from '../types';
 import {
   auth,
   saveUserToFirebase,
+  saveJoinedWardsToFirebase,
   saveWardWorkspacePatchToFirebase,
   fetchChannelDataFromFirebase,
   deleteChannelInFirebase,
@@ -28,6 +32,9 @@ import {
   subscribeWardAdminLocks,
   saveWardAdminLocksToFirebase,
   subscribeWardTrash,
+  upsertWardMemberPresence,
+  subscribeWardMemberDoc,
+  subscribeWardMembers,
 } from '../services/firebase';
 import { logAuditEvent } from '../services/auditLogger';
 import {
@@ -48,9 +55,9 @@ import { sanitizeItemName, sortItemsNaturally } from '../utils/itemUtils';
 import { buildResolvedListsMap } from '../utils/inventoryStats';
 import {
   DEFAULT_WARD_ID,
-  KNOWN_WARDS_STORAGE_KEY,
   generatePinSalt,
   getActiveWardIdFromStorage,
+  getCachedUserProfileForUid,
   getKnownWardsForUid,
   hashPinWithSalt,
   isDefaultWard,
@@ -59,8 +66,10 @@ import {
   isValidScopeId,
   isValidWardCodeInput,
   isWardSessionUnlocked,
+  makePersonalScopeId,
   resolveWardId,
   saveActiveWardIdToStorage,
+  saveCachedUserProfileForUid,
   saveKnownWardsForUid,
   saveLastWorkspaceForUid,
   setWardSessionUnlocked,
@@ -186,26 +195,22 @@ export interface DataContextType {
   ) => void;
   pinConfig: PinProtectionState;
 
-  // Owner / Super Admin Permission Locks & Restorable Trash
+  // Owner / Super Admin Permission Locks, Ward Member Permissions & Restorable Trash
   wardPermissionLocks: WardPermissionLocks;
   updatePermissionLocks: (
     patch: Partial<WardPermissionLocks>,
     options?: { superAdminToken?: string | null; operatorName?: string }
   ) => Promise<{ ok: boolean; error?: string }>;
   trashItems: TrashItemRecord[];
+  currentMemberRole: WardMemberRole | null;
+  wardMembers: WardMemberRecord[];
+  canAccessAdmin: boolean;
+  personalScopeId: string;
 }
 
 const DataContext = createContext<DataContextType | undefined>(undefined);
 
-const persistKnownWards = (list: WardChannel[]) => {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(KNOWN_WARDS_STORAGE_KEY, JSON.stringify(list));
-    localStorage.setItem(STORAGE_KEYS.CHANNELS, JSON.stringify(list));
-  } catch {
-    // Ignore storage quota issues
-  }
-};
+const OWNER_BOOTSTRAP_EMAIL = 'time165311@gmail.com';
 
 const normalizeMasterWardName = (id: string, name: string): string => {
   const trimmed = String(name || '').trim();
@@ -215,23 +220,24 @@ const normalizeMasterWardName = (id: string, name: string): string => {
   return trimmed;
 };
 
-const ensureMasterWardIncluded = (list: WardChannel[]): WardChannel[] => {
+const normalizeUidWardList = (list: WardChannel[]): WardChannel[] => {
   const seen = new Set<string>();
   const normalized: WardChannel[] = [];
   for (const ch of list || []) {
-    if (!ch || !ch.id || !ch.name) continue;
+    if (!ch || !ch.id) continue;
     const resolvedId = resolveWardId(ch.id);
-    if (seen.has(resolvedId)) continue;
+    if (!resolvedId || isPersonalScopeId(resolvedId) || seen.has(resolvedId)) continue;
     seen.add(resolvedId);
+    const label = normalizeMasterWardName(
+      resolvedId,
+      ch.name || (resolvedId === DEFAULT_WARD_ID ? 'ห้องวิสัญญี (ANES-MASTER)' : `ห้องวอร์ด ${resolvedId}`)
+    );
     normalized.push({
       ...ch,
       id: resolvedId,
-      name: normalizeMasterWardName(resolvedId, ch.name),
+      name: label,
       isDefault: resolvedId === DEFAULT_WARD_ID,
     });
-  }
-  if (!seen.has(DEFAULT_WARD_ID)) {
-    return [DEFAULT_CHANNELS[0], ...normalized];
   }
   return normalized;
 };
@@ -266,65 +272,50 @@ function buildEmptyListsSkeleton(): Record<'bag' | 'cart' | 'ambulance' | string
 }
 
 export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  // Device-local personal operator profile (never synced across devices)
+  const [currentAuthUid, setCurrentAuthUid] = useState<string | null>(() => auth.currentUser?.uid || null);
+
+  // Strict UID-isolated personal operator profile (loaded from Firestore / UID-scoped cache)
+  const [userProfile, setUserProfileState] = useState<User | null>(() => {
+    const uid = auth.currentUser?.uid;
+    return uid ? getCachedUserProfileForUid(uid) : null;
+  });
   const [userName, setUserNameState] = useState<string>(() => {
-    if (typeof window === 'undefined') return 'สาธิต';
-    return (
-      localStorage.getItem('user_display_name') ||
-      localStorage.getItem('user_name_default') ||
-      'สาธิต'
-    );
+    const uid = auth.currentUser?.uid;
+    const cached = uid ? getCachedUserProfileForUid(uid) : null;
+    return cached?.displayName || cached?.name || auth.currentUser?.displayName || '';
   });
   const [userPosition, setUserPositionState] = useState<string>(() => {
-    if (typeof window === 'undefined') return 'พยาบาลวิสัญญี';
-    return (
-      localStorage.getItem('user_display_position') ||
-      localStorage.getItem('user_position_default') ||
-      'พยาบาลวิสัญญี'
-    );
-  });
-  const [userProfile, setUserProfileState] = useState<User | null>(() => {
-    if (typeof window === 'undefined') return null;
-    try {
-      const raw = localStorage.getItem(STORAGE_KEYS.SESSION);
-      return raw ? (JSON.parse(raw) as User) : null;
-    } catch {
-      return null;
-    }
+    const uid = auth.currentUser?.uid;
+    const cached = uid ? getCachedUserProfileForUid(uid) : null;
+    return cached?.position || 'พยาบาลวิสัญญี';
   });
 
-  // Known ward codes stored locally on this device (always includes ANES-MASTER)
+  // Known ward codes strictly isolated per UID (never pre-populates ANES-MASTER for new accounts)
   const [channels, setChannels] = useState<WardChannel[]>(() => {
-    if (typeof window === 'undefined') return DEFAULT_CHANNELS;
-    try {
-      const raw =
-        localStorage.getItem(KNOWN_WARDS_STORAGE_KEY) ||
-        localStorage.getItem(STORAGE_KEYS.CHANNELS);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const normalized = ensureMasterWardIncluded(parsed);
-          persistKnownWards(normalized);
-          return normalized;
-        }
-      }
-    } catch {
-      // fallback to default
-    }
-    persistKnownWards(DEFAULT_CHANNELS);
-    return DEFAULT_CHANNELS;
+    const uid = auth.currentUser?.uid;
+    return uid ? normalizeUidWardList(getKnownWardsForUid(uid)) : [];
   });
 
-  // Auto-connect to ANES-MASTER (or user's last chosen Ward Code) with zero login required
+  // Active workspace scope ID (personal or selected ward; empty until user authenticates)
   const [activeChannelId, setActiveChannelIdState] = useState<string>(() => {
-    const resolved = getActiveWardIdFromStorage();
-    saveActiveWardIdToStorage(resolved);
-    return resolved;
+    if (!auth.currentUser?.uid) return '';
+    return getActiveWardIdFromStorage();
   });
   const [wardSyncReady, setWardSyncReady] = useState<boolean>(false);
 
+  const [currentMemberRole, setCurrentMemberRole] = useState<WardMemberRole | null>(null);
+  const [wardMembers, setWardMembers] = useState<WardMemberRecord[]>([]);
+
   const [channelData, setChannelData] = useState<ChannelData>(() => {
-    const initialWardId = getActiveWardIdFromStorage();
+    const initialWardId = auth.currentUser?.uid ? getActiveWardIdFromStorage() : '';
+    if (!initialWardId) {
+      return {
+        lists: buildEmptyListsSkeleton(),
+        globalChecks: {},
+        emergencyWeekDates: {},
+        deletedItemIds: [],
+      };
+    }
     const isMaster = isDefaultWard(initialWardId);
     const key = getChannelDbKey(initialWardId);
     const localTombstones = getDeletedItemIds(initialWardId);
@@ -382,6 +373,86 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   );
   const seededDefaultOnceRef = useRef<Set<string>>(new Set());
 
+  // Sync DataContext strictly with Firebase Auth UID transitions
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      const uid = fbUser?.uid || null;
+      setCurrentAuthUid(uid);
+      if (!uid) {
+        setChannels([]);
+        setActiveChannelIdState('');
+        setUserProfileState(null);
+        setUserNameState('');
+        setUserPositionState('พยาบาลวิสัญญี');
+        setCurrentMemberRole(null);
+        setWardMembers([]);
+        return;
+      }
+
+      const uidWards = normalizeUidWardList(getKnownWardsForUid(uid));
+      setChannels(uidWards);
+
+      const cached = getCachedUserProfileForUid(uid);
+      if (cached) {
+        setUserProfileState(cached);
+        setUserNameState(cached.displayName || cached.name || fbUser?.displayName || '');
+        setUserPositionState(cached.position || 'พยาบาลวิสัญญี');
+      } else {
+        setUserProfileState(null);
+        setUserNameState(fbUser?.displayName || fbUser?.email?.split('@')[0] || '');
+        setUserPositionState('พยาบาลวิสัญญี');
+      }
+
+      const activeFromStorage = getActiveWardIdFromStorage();
+      if (activeFromStorage) {
+        setActiveChannelIdState(activeFromStorage);
+      }
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  // Listen to UID ward list & profile updates dispatched by useAuth / SettingsModal
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onUidWardsUpdated = (e: Event) => {
+      const detail = (e as CustomEvent).detail as { uid?: string | null; wards?: WardChannel[] } | undefined;
+      if (!detail || !detail.uid) {
+        setChannels([]);
+        return;
+      }
+      if (currentAuthUid && detail.uid !== currentAuthUid) return;
+      setChannels(normalizeUidWardList(detail.wards || []));
+    };
+
+    const onProfileUpdated = (e: Event) => {
+      const detail = (e as CustomEvent).detail as User | null | undefined;
+      if (!detail) {
+        if (detail === null) {
+          setUserProfileState(null);
+          setUserNameState('');
+          setUserPositionState('พยาบาลวิสัญญี');
+        }
+        return;
+      }
+      if (currentAuthUid && detail.uid && detail.uid !== currentAuthUid) return;
+      setUserProfileState(detail);
+      if (detail.displayName || detail.name) {
+        setUserNameState(detail.displayName || detail.name);
+      }
+      if (detail.position) {
+        setUserPositionState(detail.position);
+      }
+    };
+
+    window.addEventListener('uid_wards_updated', onUidWardsUpdated);
+    window.addEventListener('user_profile_updated', onProfileUpdated);
+    return () => {
+      window.removeEventListener('uid_wards_updated', onUidWardsUpdated);
+      window.removeEventListener('user_profile_updated', onProfileUpdated);
+    };
+  }, [currentAuthUid]);
+
   // Sync session unlock state whenever wardId or pinHash changes
   useEffect(() => {
     if (!channelData.pinEnabled || !channelData.pinHash) {
@@ -418,25 +489,18 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
         if (!remoteDoc) return;
 
-        // Keep ward display name synced in local known-wards list
-        if (typeof remoteDoc.name === 'string' && remoteDoc.name.trim()) {
+        // Keep ward display name synced in this UID's known-wards list (only for non-personal wards the user joined)
+        if (!isPersonalScopeId(wardId) && typeof remoteDoc.name === 'string' && remoteDoc.name.trim()) {
           const syncedName = normalizeMasterWardName(wardId, remoteDoc.name);
           setChannels((prev) => {
-            const exists = prev.some((c) => c.id === wardId);
-            const next = exists
-              ? prev.map((c) =>
-                  c.id === wardId ? { ...c, name: syncedName } : c
-                )
-              : ensureMasterWardIncluded([
-                  ...prev,
-                  {
-                    id: wardId,
-                    name: syncedName,
-                    isDefault: isMaster,
-                    createdAt: new Date().toISOString(),
-                  },
-                ]);
-            persistKnownWards(next);
+            const exists = prev.some((c) => resolveWardId(c.id) === wardId);
+            if (!exists) return prev;
+            const next = prev.map((c) =>
+              resolveWardId(c.id) === wardId ? { ...c, name: syncedName } : c
+            );
+            if (currentAuthUid) {
+              saveKnownWardsForUid(currentAuthUid, next);
+            }
             return next;
           });
         }
@@ -582,7 +646,58 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         // Ignore cleanup failure
       }
     };
-  }, [activeChannelId]);
+  }, [activeChannelId, currentAuthUid]);
+
+  // Real-time Ward Member Permissions listener (`wards/{wardId}/members/{uid}`) + member presence
+  const personalScopeId = currentAuthUid ? makePersonalScopeId(currentAuthUid) : '';
+  const fbUser = auth.currentUser;
+  const isOwnerEmail = Boolean(
+    fbUser?.emailVerified && (fbUser.email || '').toLowerCase().trim() === OWNER_BOOTSTRAP_EMAIL
+  );
+  const resolvedActiveScope = resolveWardId(activeChannelId);
+  const isPersonalWorkspace = Boolean(
+    currentAuthUid &&
+      (resolvedActiveScope === personalScopeId ||
+        resolvedActiveScope === `PERSONAL_${currentAuthUid}`)
+  );
+  const canAccessAdmin = Boolean(
+    currentAuthUid && (isOwnerEmail || currentMemberRole === 'admin' || isPersonalWorkspace)
+  );
+
+  useEffect(() => {
+    const wardId = resolveWardId(activeChannelId);
+    if (!wardId || !currentAuthUid) {
+      setCurrentMemberRole(null);
+      return;
+    }
+
+    let cancelled = false;
+    void upsertWardMemberPresence(wardId, userProfile).catch(() => {});
+
+    const unsubMember = subscribeWardMemberDoc(wardId, currentAuthUid, (member) => {
+      if (cancelled) return;
+      setCurrentMemberRole(member?.role ?? null);
+    });
+
+    return () => {
+      cancelled = true;
+      unsubMember();
+    };
+  }, [activeChannelId, currentAuthUid]);
+
+  useEffect(() => {
+    const wardId = resolveWardId(activeChannelId);
+    if (!wardId || !currentAuthUid || !canAccessAdmin) {
+      setWardMembers([]);
+      return;
+    }
+    const unsubMembers = subscribeWardMembers(wardId, (members) => {
+      setWardMembers(members);
+    });
+    return () => {
+      unsubMembers();
+    };
+  }, [activeChannelId, currentAuthUid, canAccessAdmin]);
 
   // Write only the changed patch fields back to `wards/{wardId}` (prevents overwriting other clients' edits)
   const updateChannelData = useCallback(
@@ -679,43 +794,46 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     };
   }, [channels, activeChannelId]);
 
-  const setActiveChannelId = useCallback((id: string) => {
-    const resolved = saveActiveWardIdToStorage(id);
-    setActiveChannelIdState(resolved);
+  const setActiveChannelId = useCallback(
+    (id: string) => {
+      const resolved = saveActiveWardIdToStorage(id);
+      setActiveChannelIdState(resolved);
 
-    if (resolved && !isPersonalScopeId(resolved)) {
-      setChannels((prev) => {
-        if (prev.some((c) => resolveWardId(c.id) === resolved)) return prev;
-        const next = ensureMasterWardIncluded([
-          ...prev,
-          {
-            id: resolved,
-            name: resolved === DEFAULT_WARD_ID ? DEFAULT_CHANNELS[0].name : `ห้องวอร์ด ${resolved}`,
-            isDefault: resolved === DEFAULT_WARD_ID,
-            createdAt: new Date().toISOString(),
-          },
-        ]);
-        persistKnownWards(next);
-        return next;
-      });
-    }
-
-    if (typeof window !== 'undefined') {
-      const key = getChannelDbKey(resolved);
-      const localTombstones = getDeletedItemIds(resolved);
-      const stored = getStored<ChannelData | null>(key, null);
-      if (stored && stored.lists) {
-        setChannelData({
-          ...stored,
-          lists: filterListsMapByTombstones(stored.lists, localTombstones),
-          globalChecks: stored.globalChecks || {},
-          emergencyWeekDates: stored.emergencyWeekDates || {},
-          deletedItemIds: localTombstones,
+      if (resolved && !isPersonalScopeId(resolved) && currentAuthUid) {
+        setChannels((prev) => {
+          if (prev.some((c) => resolveWardId(c.id) === resolved)) return prev;
+          const next = normalizeUidWardList([
+            ...prev,
+            {
+              id: resolved,
+              name: resolved === DEFAULT_WARD_ID ? DEFAULT_CHANNELS[0].name : `ห้องวอร์ด ${resolved}`,
+              isDefault: resolved === DEFAULT_WARD_ID,
+              createdAt: new Date().toISOString(),
+            },
+          ]);
+          saveKnownWardsForUid(currentAuthUid, next);
+          return next;
         });
       }
-      window.dispatchEvent(new Event('storage'));
-    }
-  }, []);
+
+      if (typeof window !== 'undefined' && resolved) {
+        const key = getChannelDbKey(resolved);
+        const localTombstones = getDeletedItemIds(resolved);
+        const stored = getStored<ChannelData | null>(key, null);
+        if (stored && stored.lists) {
+          setChannelData({
+            ...stored,
+            lists: filterListsMapByTombstones(stored.lists, localTombstones),
+            globalChecks: stored.globalChecks || {},
+            emergencyWeekDates: stored.emergencyWeekDates || {},
+            deletedItemIds: localTombstones,
+          });
+        }
+        window.dispatchEvent(new Event('storage'));
+      }
+    },
+    [currentAuthUid]
+  );
 
   const switchWard = useCallback(
     async (
@@ -738,7 +856,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const isPersonal = isPersonalScopeId(targetWardId);
       const existingRemote = await fetchChannelDataFromFirebase(targetWardId).catch(() => null);
 
-      let displayName =
+      const displayName =
         options?.name?.trim() ||
         existingRemote?.name ||
         (isPersonal
@@ -763,32 +881,36 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         });
       }
 
-      if (!isPersonal) {
+      const uid = auth.currentUser?.uid || currentAuthUid;
+      if (!isPersonal && uid) {
         setChannels((prev) => {
           const hasWard = prev.some((c) => resolveWardId(c.id) === targetWardId);
-          const next = hasWard
-            ? prev.map((c) => (resolveWardId(c.id) === targetWardId ? { ...c, name: displayName } : c))
-            : ensureMasterWardIncluded([
-                ...prev,
-                {
-                  id: targetWardId,
-                  name: displayName,
-                  isDefault: targetWardId === DEFAULT_WARD_ID,
-                  createdAt: new Date().toISOString(),
-                },
-              ]);
-          persistKnownWards(next);
-          if (auth.currentUser?.uid) {
-            const uidKnown = getKnownWardsForUid(auth.currentUser.uid);
-            const mergedUidWards = ensureMasterWardIncluded([...uidKnown, ...next]);
-            saveKnownWardsForUid(auth.currentUser.uid, mergedUidWards);
-          }
+          const next = normalizeUidWardList(
+            hasWard
+              ? prev.map((c) =>
+                  resolveWardId(c.id) === targetWardId ? { ...c, name: displayName } : c
+                )
+              : [
+                  ...prev,
+                  {
+                    id: targetWardId,
+                    name: displayName,
+                    isDefault: targetWardId === DEFAULT_WARD_ID,
+                    createdAt: new Date().toISOString(),
+                  },
+                ]
+          );
+          saveKnownWardsForUid(uid, next);
+          void saveJoinedWardsToFirebase(next, {
+            displayName: userName,
+            position: userPosition,
+          }).catch(() => {});
           return next;
         });
       }
 
-      if (auth.currentUser?.uid) {
-        saveLastWorkspaceForUid(auth.currentUser.uid, {
+      if (uid) {
+        saveLastWorkspaceForUid(uid, {
           mode: isPersonal ? 'personal' : 'ward',
           scopeId: targetWardId,
           wardCode: isPersonal ? undefined : targetWardId,
@@ -800,7 +922,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setActiveChannelId(targetWardId);
       return { ok: true, wardId: targetWardId };
     },
-    [activeChannelId, channelData.lists, setActiveChannelId]
+    [activeChannelId, channelData.lists, currentAuthUid, setActiveChannelId, userName, userPosition]
   );
 
   const addChannel = (
@@ -821,9 +943,16 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       createdAt: new Date().toISOString(),
     };
 
-    const nextChannels = ensureMasterWardIncluded([...channels, newChan]);
+    const nextChannels = normalizeUidWardList([...channels, newChan]);
     setChannels(nextChannels);
-    persistKnownWards(nextChannels);
+    const uid = auth.currentUser?.uid || currentAuthUid;
+    if (uid) {
+      saveKnownWardsForUid(uid, nextChannels);
+      void saveJoinedWardsToFirebase(nextChannels, {
+        displayName: userName,
+        position: userPosition,
+      }).catch(() => {});
+    }
 
     const masterData = getStored<ChannelData | null>(getChannelDbKey(DEFAULT_WARD_ID), null);
     const sourceLists = masterData?.lists || channelData.lists || getInitialLists();
@@ -861,11 +990,18 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const resolved = resolveWardId(id);
     if (isDefaultWard(resolved)) return;
 
-    const nextChannels = ensureMasterWardIncluded(
+    const nextChannels = normalizeUidWardList(
       channels.filter((c) => resolveWardId(c.id) !== resolved)
     );
     setChannels(nextChannels);
-    persistKnownWards(nextChannels);
+    const uid = auth.currentUser?.uid || currentAuthUid;
+    if (uid) {
+      saveKnownWardsForUid(uid, nextChannels);
+      void saveJoinedWardsToFirebase(nextChannels, {
+        displayName: userName,
+        position: userPosition,
+      }).catch(() => {});
+    }
 
     if (typeof window !== 'undefined') {
       localStorage.removeItem(getChannelDbKey(resolved));
@@ -877,7 +1013,11 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     void deleteChannelInFirebase(resolved).catch(() => false);
 
     if (resolveWardId(activeChannelId) === resolved) {
-      setActiveChannelId(DEFAULT_WARD_ID);
+      const fallbackScope =
+        nextChannels[0]?.id || (uid ? makePersonalScopeId(uid) : '');
+      if (fallbackScope) {
+        setActiveChannelId(fallbackScope);
+      }
     }
   };
 
@@ -889,7 +1029,14 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       resolveWardId(c.id) === resolved ? { ...c, name: trimmed } : c
     );
     setChannels(nextChannels);
-    persistKnownWards(nextChannels);
+    const uid = auth.currentUser?.uid || currentAuthUid;
+    if (uid) {
+      saveKnownWardsForUid(uid, nextChannels);
+      void saveJoinedWardsToFirebase(nextChannels, {
+        displayName: userName,
+        position: userPosition,
+      }).catch(() => {});
+    }
     void saveWardWorkspacePatchToFirebase(resolved, { name: trimmed }).catch(() => {});
   };
 
@@ -1391,42 +1538,52 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     [activeChannelId, userName, userProfile, wardPermissionLocks]
   );
 
-  // Device-local Personal Operator Profile handlers
+  // Strict UID-isolated Personal Operator Profile handlers
   const setUserName = (name: string) => {
     const trimmed = name.trim();
     setUserNameState(trimmed);
+    setUserProfileState((prev) => {
+      if (!prev) return null;
+      const updated = { ...prev, name: trimmed, displayName: trimmed };
+      if (currentAuthUid) saveCachedUserProfileForUid(currentAuthUid, updated);
+      return updated;
+    });
     if (typeof window !== 'undefined') {
-      localStorage.setItem('user_display_name', trimmed);
-      localStorage.setItem('user_name_default', trimmed);
+      window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: { name: trimmed, uid: currentAuthUid } }));
     }
-    setUserProfileState((prev) => (prev ? { ...prev, name: trimmed } : null));
-    window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: { name: trimmed } }));
   };
 
   const setUserPosition = (pos: string) => {
     const trimmed = pos.trim();
     setUserPositionState(trimmed);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('user_display_position', trimmed);
-      localStorage.setItem('user_position_default', trimmed);
-    }
-    setUserProfileState((prev) => (prev ? { ...prev, position: trimmed } : null));
+    setUserProfileState((prev) => {
+      if (!prev) return null;
+      const updated = { ...prev, position: trimmed };
+      if (currentAuthUid) saveCachedUserProfileForUid(currentAuthUid, updated);
+      return updated;
+    });
   };
 
   const setUserProfile = (user: User | null) => {
     setUserProfileState(user);
     if (user) {
-      if (user.name) {
-        setUserNameState(user.name);
-        localStorage.setItem('user_display_name', user.name);
+      const resolvedName = user.displayName || user.name;
+      if (resolvedName) {
+        setUserNameState(resolvedName);
       }
       if (user.position) {
         setUserPositionState(user.position);
-        localStorage.setItem('user_display_position', user.position);
+      }
+      const uid = user.uid || user.id || currentAuthUid;
+      if (uid) {
+        saveCachedUserProfileForUid(uid, user);
       }
       try {
         localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(user));
       } catch {}
+    } else {
+      setUserNameState('');
+      setUserPositionState('พยาบาลวิสัญญี');
     }
   };
 
@@ -1435,18 +1592,17 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     position: string,
     avatar?: string
   ): Promise<User> => {
-    const trimmedName = name.trim() || 'สาธิต';
+    const uid = auth.currentUser?.uid || currentAuthUid || '';
+    const trimmedName = name.trim() || auth.currentUser?.displayName || 'เจ้าหน้าที่วิสัญญี';
     const trimmedPos = position.trim() || 'พยาบาลวิสัญญี';
-
-    localStorage.setItem('user_display_name', trimmedName);
-    localStorage.setItem('user_display_position', trimmedPos);
-    localStorage.setItem('user_name_default', trimmedName);
-    localStorage.setItem('user_position_default', trimmedPos);
+    const nextAvatar = avatar !== undefined ? avatar : userProfile?.avatarUrl ?? userProfile?.avatar ?? null;
 
     const updatedUser: User = {
       ...(userProfile || {
-        id: 'local_operator',
-        username: 'staff',
+        id: uid || 'local_operator',
+        uid: uid || undefined,
+        email: auth.currentUser?.email || undefined,
+        username: (auth.currentUser?.email || uid || 'staff').split('@')[0],
         role: 'user',
         active: true,
         must: false,
@@ -1454,27 +1610,35 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         last: new Date().toISOString(),
       }),
       name: trimmedName,
+      displayName: trimmedName,
       position: trimmedPos,
-      avatar: avatar !== undefined ? avatar : userProfile?.avatar || '',
+      avatar: nextAvatar || undefined,
+      avatarUrl: nextAvatar,
+      joinedWards: channels,
+      last: new Date().toISOString(),
     };
 
     setUserNameState(trimmedName);
     setUserPositionState(trimmedPos);
     setUserProfileState(updatedUser);
 
+    if (uid) {
+      saveCachedUserProfileForUid(uid, updatedUser);
+    }
     try {
       localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(updatedUser));
     } catch {}
 
-    try {
-      await saveUserToFirebase(updatedUser);
-    } catch {
-      // Optional cloud user save skipped when operating without Google Login
+    await saveUserToFirebase(updatedUser, { joinedWards: channels });
+    if (activeChannelId) {
+      void upsertWardMemberPresence(activeChannelId, updatedUser).catch(() => {});
     }
 
-    window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: updatedUser }));
-    window.dispatchEvent(new CustomEvent('user_avatar_ring_updated'));
-    window.dispatchEvent(new Event('storage'));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: updatedUser }));
+      window.dispatchEvent(new CustomEvent('user_avatar_ring_updated'));
+      window.dispatchEvent(new Event('storage'));
+    }
 
     return updatedUser;
   };
@@ -1510,6 +1674,10 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         wardPermissionLocks,
         updatePermissionLocks,
         trashItems,
+        currentMemberRole,
+        wardMembers,
+        canAccessAdmin,
+        personalScopeId,
       }}
     >
       {children}
@@ -1520,27 +1688,23 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 export const useDataContext = (): DataContextType => {
   const context = useContext(DataContext);
   if (!context) {
-    const fallbackName =
-      typeof window !== 'undefined' ? localStorage.getItem('user_display_name') || 'สาธิต' : 'สาธิต';
-    const fallbackPos =
-      typeof window !== 'undefined'
-        ? localStorage.getItem('user_display_position') || 'พยาบาลวิสัญญี'
-        : 'พยาบาลวิสัญญี';
+    const uid = auth.currentUser?.uid || '';
+    const cached = uid ? getCachedUserProfileForUid(uid) : null;
+    const fallbackName = cached?.displayName || cached?.name || auth.currentUser?.displayName || '';
+    const fallbackPos = cached?.position || 'พยาบาลวิสัญญี';
     return {
       userName: fallbackName,
-      setUserName: (n) => {
-        if (typeof window !== 'undefined') localStorage.setItem('user_display_name', n);
-      },
+      setUserName: () => {},
       userPosition: fallbackPos,
-      setUserPosition: (p) => {
-        if (typeof window !== 'undefined') localStorage.setItem('user_display_position', p);
-      },
-      userProfile: null,
+      setUserPosition: () => {},
+      userProfile: cached,
       setUserProfile: () => {},
       saveUserProfile: async (n, p, a) => ({
-        id: 'local_operator',
+        id: uid || 'local_operator',
+        uid: uid || undefined,
         username: 'staff',
         name: n,
+        displayName: n,
         role: 'user',
         position: p,
         active: true,
@@ -1548,10 +1712,16 @@ export const useDataContext = (): DataContextType => {
         created: '',
         last: '',
         avatar: a,
+        avatarUrl: a ?? null,
       }),
-      channels: DEFAULT_CHANNELS,
-      activeChannelId: DEFAULT_WARD_ID,
-      activeChannel: DEFAULT_CHANNELS[0],
+      channels: [],
+      activeChannelId: '',
+      activeChannel: {
+        id: '',
+        name: 'พื้นที่ส่วนตัว (Personal)',
+        isDefault: false,
+        createdAt: '',
+      },
       wardSyncReady: false,
       setActiveChannelId: () => {},
       switchWard: async (code) => ({ ok: true, wardId: resolveWardId(code) }),
@@ -1587,6 +1757,10 @@ export const useDataContext = (): DataContextType => {
       wardPermissionLocks: DEFAULT_WARD_PERMISSION_LOCKS,
       updatePermissionLocks: async () => ({ ok: true }),
       trashItems: [],
+      currentMemberRole: null,
+      wardMembers: [],
+      canAccessAdmin: false,
+      personalScopeId: uid ? makePersonalScopeId(uid) : '',
     };
   }
   return context;

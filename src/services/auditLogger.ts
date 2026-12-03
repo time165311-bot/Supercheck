@@ -1,6 +1,10 @@
-import { recordHaAuditLog, saveTrashItemToFirebase } from './firebase';
+import { auth, recordHaAuditLog, saveTrashItemToFirebase } from './firebase';
 import { HaAuditLogEntry, TrashItemRecord, TrashTargetType, User } from '../types';
-import { getActiveWardIdFromStorage, resolveWardId } from '../utils/wardUtils';
+import {
+  getActiveWardIdFromStorage,
+  getCachedUserProfileForUid,
+  resolveWardId,
+} from '../utils/wardUtils';
 
 export function stringifyAuditValue(val: any): string | undefined {
   if (val === undefined || val === null || val === '') return undefined;
@@ -21,13 +25,17 @@ export function stringifyAuditValue(val: any): string | undefined {
 
 export function resolveOperatorName(currentUser?: User | null, explicitName?: string): string {
   if (explicitName && explicitName.trim()) return explicitName.trim().slice(0, 150);
-  if (currentUser?.name && currentUser.name.trim()) return currentUser.name.trim().slice(0, 150);
-  if (typeof window !== 'undefined') {
-    const stored =
-      localStorage.getItem('user_display_name') || localStorage.getItem('user_name_default');
-    if (stored && stored.trim()) return stored.trim().slice(0, 150);
+  const directName = (currentUser?.displayName || currentUser?.name || '').trim();
+  if (directName) return directName.slice(0, 150);
+  const activeUid = currentUser?.uid || auth.currentUser?.uid || null;
+  if (activeUid) {
+    const cached = getCachedUserProfileForUid(activeUid);
+    const cachedName = (cached?.displayName || cached?.name || '').trim();
+    if (cachedName) return cachedName.slice(0, 150);
   }
-  return 'สาธิต';
+  const fbName = (auth.currentUser?.displayName || '').trim();
+  if (fbName) return fbName.slice(0, 150);
+  return 'ผู้ปฏิบัติงาน';
 }
 
 /**
@@ -58,19 +66,20 @@ export async function logAuditEvent(params: {
       params.wardId || (params.details?.channelId as string) || getActiveWardIdFromStorage()
     );
     if (!resolvedWard) return null;
+    const activeUid = user?.uid || auth.currentUser?.uid || null;
+    const cachedProfile = activeUid ? getCachedUserProfileForUid(activeUid) : null;
     const resolvedUserId =
       params.userId ||
       user?.uid ||
       user?.id ||
-      (typeof window !== 'undefined' ? localStorage.getItem('user_id_default') : null) ||
+      activeUid ||
       'usr_ward_staff';
     const resolvedUserName = resolveOperatorName(user, params.operatorName || params.userName);
     const resolvedRole =
       params.role ||
+      user?.position ||
       user?.role ||
-      (typeof window !== 'undefined'
-        ? localStorage.getItem('user_display_position') || localStorage.getItem('user_position_default')
-        : null) ||
+      cachedProfile?.position ||
       'พยาบาลวิสัญญี';
 
     const resolvedItemName =

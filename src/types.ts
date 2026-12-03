@@ -6,14 +6,18 @@ export interface User {
   email?: string;
   username: string;
   name: string;
+  displayName?: string;
   role: Role;
   position?: string; // e.g. 'วิสัญญีแพทย์' | 'พยาบาลวิสัญญี' | 'เจ้าหน้าที่'
   signature?: string; // Base64 data URL for digital signature
+  signatureDataUrl?: string | null;
   active: boolean;
   must: boolean;
   created: string;
   last: string;
   avatar?: string;
+  avatarUrl?: string | null;
+  joinedWards?: WardChannel[];
   ringColor?: string;
 }
 
@@ -22,6 +26,18 @@ export interface WardChannel {
   name: string;
   isDefault?: boolean;
   createdAt: string;
+}
+
+export type WardMemberRole = 'admin' | 'staff';
+
+export interface WardMemberRecord {
+  uid: string;
+  wardId: string;
+  role: WardMemberRole;
+  displayName?: string;
+  email?: string | null;
+  avatarUrl?: string | null;
+  updatedAt?: string;
 }
 
 export interface EquipmentItem {

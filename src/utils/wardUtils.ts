@@ -1,4 +1,4 @@
-import type { WardChannel } from '../types';
+import type { User, WardChannel } from '../types';
 
 export const DEFAULT_WARD_ID = 'ANES-MASTER';
 export const PERSONAL_SCOPE_PREFIX = 'PERSONAL__';
@@ -6,6 +6,7 @@ export const WARD_STORAGE_KEY = 'anesthesia_ward_id';
 export const KNOWN_WARDS_STORAGE_KEY = 'anesthesia_ward_codes';
 export const KNOWN_WARDS_UID_PREFIX = 'anesthesia_known_wards_';
 export const LAST_WORKSPACE_PREFIX = 'anesthesia_last_workspace_';
+export const USER_PROFILE_UID_PREFIX = 'anesthesia_user_profile_';
 export const ACTIVE_SESSION_UID_KEY = 'anesthesia_active_session_uid';
 export const WARD_PIN_UNLOCK_PREFIX = 'anesthesia_ward_pin_unlock_';
 
@@ -183,6 +184,66 @@ export function saveKnownWardsForUid(uid?: string | null, list?: WardChannel[]):
     localStorage.setItem(`${KNOWN_WARDS_UID_PREFIX}${uid}`, JSON.stringify(clean));
   } catch {
     // Ignore storage quota issues
+  }
+}
+
+export function getCachedUserProfileForUid(uid?: string | null): User | null {
+  if (typeof window === 'undefined' || !uid) return null;
+  try {
+    const raw = localStorage.getItem(`${USER_PROFILE_UID_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as User;
+    if (!parsed || (parsed.uid && parsed.uid !== uid) || (parsed.id && parsed.id !== uid)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedUserProfileForUid(uid?: string | null, user?: User | null): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    const key = `${USER_PROFILE_UID_PREFIX}${uid}`;
+    if (!user) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify({ ...user, id: uid, uid }));
+    }
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function clearGlobalProfileAndWardLeaks(): void {
+  if (typeof window === 'undefined') return;
+  const globalKeys = [
+    'user_display_name',
+    'user_display_position',
+    'user_name_default',
+    'user_position_default',
+    'user_signature_default',
+    'user_id_default',
+    'operatorName',
+    'operatorRole',
+    'isAdminUnlocked',
+    'anesthesia_session',
+    KNOWN_WARDS_STORAGE_KEY,
+    'anesthesia_channels',
+    WARD_STORAGE_KEY,
+    'anesthesia_active_channel_id',
+    'active_channel_id',
+    ACTIVE_SESSION_UID_KEY,
+    'super_admin_token',
+  ];
+  try {
+    for (const k of globalKeys) {
+      localStorage.removeItem(k);
+    }
+    sessionStorage.removeItem('super_admin_token');
+  } catch {
+    // Ignore storage access errors
   }
 }
 

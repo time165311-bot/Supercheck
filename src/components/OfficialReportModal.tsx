@@ -387,18 +387,12 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   const [weekDates, setWeekDates] = useState<{ [wk: number]: string }>({});
   const [weekItemValues] = useState<{ [itemKey: string]: { [week: number]: string } }>({});
 
-  const [inspectorNameInput, setInspectorNameInput] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('user_display_name') || currentUser?.name || inspector || 'สาธิต';
-    }
-    return currentUser?.name || inspector || 'สาธิต';
-  });
-  const [inspectorPosInput, setInspectorPosInput] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('user_display_position') || currentUser?.position || 'พยาบาลวิสัญญี';
-    }
-    return currentUser?.position || 'พยาบาลวิสัญญี';
-  });
+  const [inspectorNameInput, setInspectorNameInput] = useState<string>(
+    () => (currentUser?.displayName || currentUser?.name || inspector || '').trim()
+  );
+  const [inspectorPosInput, setInspectorPosInput] = useState<string>(
+    () => (currentUser?.position || 'พยาบาลวิสัญญี').trim()
+  );
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -512,32 +506,24 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   }, [historyRecords, selectedCategory]);
 
   useEffect(() => {
-    if (isOpen && typeof window !== 'undefined') {
-      const storedName = localStorage.getItem('user_display_name');
-      const storedPos = localStorage.getItem('user_display_position');
-      if (storedName) setInspectorNameInput(storedName);
-      if (storedPos) setInspectorPosInput(storedPos);
+    if (isOpen) {
+      const nextName = (currentUser?.displayName || currentUser?.name || inspector || '').trim();
+      const nextPos = (currentUser?.position || 'พยาบาลวิสัญญี').trim();
+      if (nextName) setInspectorNameInput(nextName);
+      if (nextPos) setInspectorPosInput(nextPos);
     }
-  }, [isOpen]);
+  }, [isOpen, currentUser?.displayName, currentUser?.name, currentUser?.position, inspector]);
 
   const handleInspectorNameChange = (val: string) => {
     setInspectorNameInput(val);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('user_display_name', val.trim() || 'สาธิต');
-      window.dispatchEvent(new Event('user_profile_updated'));
-    }
   };
 
   const handleInspectorPosChange = (val: string) => {
     setInspectorPosInput(val);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('user_display_position', val.trim() || 'พยาบาลวิสัญญี');
-      window.dispatchEvent(new Event('user_profile_updated'));
-    }
   };
 
   const activeUserName = useMemo(() => {
-    return (inspectorNameInput || currentUser?.name || inspector || 'สาธิต').trim();
+    return (inspectorNameInput || currentUser?.displayName || currentUser?.name || inspector || 'ผู้ใช้งาน').trim();
   }, [inspectorNameInput, currentUser, inspector]);
 
   const { activeItems, displayTitle, displayDate, displayInspector } = useMemo(() => {
@@ -655,13 +641,8 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   }, [selectedCategory, drugSubCategory, displayDate, activeChannel, isBlankForm]);
 
   const userSignature = useMemo(() => {
-    if (currentUser?.signature) return currentUser.signature;
-    if (currentUser?.id) {
-      const s = localStorage.getItem(`user_signature_${currentUser.id}`);
-      if (s) return s;
-    }
-    return localStorage.getItem('user_signature_default') || '';
-  }, [currentUser]);
+    return currentUser?.signatureDataUrl || currentUser?.signature || '';
+  }, [currentUser?.signatureDataUrl, currentUser?.signature]);
 
   if (!isOpen) return null;
 
