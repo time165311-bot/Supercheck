@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Printer,
   X,
@@ -10,8 +10,8 @@ import {
   SlidersHorizontal,
   CheckCircle2,
   Calendar,
-  Maximize2,
-  Minimize2,
+  Plus,
+  Minus,
 } from 'lucide-react';
 import { InspectionHistoryRecord, User, DrugItem } from '../types';
 import { INITIAL_DRUGS_DATA } from '../constants/initialDrugs';
@@ -378,7 +378,42 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   const [duplicateConfirmRecord, setDuplicateConfirmRecord] = useState<SubmittedReportRecord | null>(null);
   const [drugSubCategory, setDrugSubCategory] = useState<'all' | 'monthly' | 'quarterly' | 'adhoc'>(initialDrugSubCategory);
   const [drugHeaderNote, setDrugHeaderNote] = useState<string>('');
-  const [isFitToScreen, setIsFitToScreen] = useState<boolean>(true);
+  const [scale, setScale] = useState<number>(1.0);
+  const [sheetHeight, setSheetHeight] = useState<number>(1123);
+  const scaleRef = useRef<number>(1.0);
+  useEffect(() => {
+    scaleRef.current = scale;
+  }, [scale]);
+
+  const calculateFitScale = useCallback(() => {
+    const container = scrollContainerRef.current;
+    const viewportWidth = container ? container.clientWidth : (typeof window !== 'undefined' ? window.innerWidth : 794);
+    // User requested formula: fitScale = Math.min(1, (viewportWidth - 24) / 794)
+    const fit = Math.min(1, Math.max(0.4, Number(((viewportWidth - 24) / 794).toFixed(3))));
+    return fit;
+  }, []);
+
+  const handleFitToScreen = useCallback(() => {
+    const fit = calculateFitScale();
+    setScale(fit);
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+      scrollContainerRef.current.scrollLeft = 0;
+    }
+  }, [calculateFitScale]);
+
+  const handleZoomOut = useCallback(() => {
+    setScale((prev) => Math.max(0.4, Number((prev - 0.15).toFixed(2))));
+  }, []);
+
+  const handleZoomIn = useCallback(() => {
+    setScale((prev) => Math.min(2.0, Number((prev + 0.15).toFixed(2))));
+  }, []);
+
+  const handleZoom100 = useCallback(() => {
+    setScale(1.0);
+  }, []);
+
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [orientation] = useState<'landscape' | 'portrait'>('landscape');
 
@@ -401,6 +436,87 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   const [isMouseDragging, setIsMouseDragging] = useState(false);
   const dragStartRef = useRef({ x: 0, y: 0, scrollLeft: 0, scrollTop: 0 });
 
+  // Update sheet height whenever content or category changes
+  useEffect(() => {
+    if (!sheetRef.current) return;
+    const updateHeight = () => {
+      if (sheetRef.current) {
+        setSheetHeight(sheetRef.current.offsetHeight || 1123);
+      }
+    };
+    updateHeight();
+    const ro = new ResizeObserver(updateHeight);
+    ro.observe(sheetRef.current);
+    return () => ro.disconnect();
+  }, [selectedCategory, drugSubCategory, activeWeek, isOpen]);
+
+  // Handle window resize / orientation change to recalculate fit scale
+  useEffect(() => {
+    const handleResize = () => {
+      if (isOpen && scrollContainerRef.current) {
+        const fit = calculateFitScale();
+        // Keep fitted if user was at fit or lower
+        if (scaleRef.current <= fit + 0.05) {
+          setScale(fit);
+        }
+      }
+    };
+    window.addEventListener('resize', handleResize, { passive: true });
+    window.addEventListener('orientationchange', handleResize, { passive: true });
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+    };
+  }, [isOpen, calculateFitScale]);
+
+  // Touch Pinch-to-Zoom and smooth Pan gesture on mobile
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+
+    let touchStartDist = 0;
+    let touchStartScale = 1;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        touchStartDist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+        touchStartScale = scaleRef.current;
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && touchStartDist > 0) {
+        if (e.cancelable) e.preventDefault();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const currentDist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+        const ratio = currentDist / touchStartDist;
+        const target = Math.min(2.0, Math.max(0.4, Number((touchStartScale * ratio).toFixed(2))));
+        setScale(target);
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        touchStartDist = 0;
+      }
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, []);
+
   useEffect(() => {
     if (isOpen) {
       if (initialCategory) {
@@ -421,26 +537,20 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         setSelectedRoundId('current');
       }
       setFeedback(null);
-      setIsFitToScreen(true);
       setIsSettingsOpen(false);
-      if (scrollContainerRef.current) {
-        scrollContainerRef.current.scrollTop = 0;
-        scrollContainerRef.current.scrollLeft = 0;
-      }
-    }
-  }, [initialCategory, initialDrugSubCategory, initialWeek, initialWeekDates, initialRoundId, isOpen]);
 
-  // Reset scroll position to top-left corner whenever toggling paper width
-  useEffect(() => {
-    if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTop = 0;
-      scrollContainerRef.current.scrollLeft = 0;
+      // Automatic "Fit to Screen" on opening
+      const timer = setTimeout(() => {
+        const fit = calculateFitScale();
+        setScale(fit);
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTop = 0;
+          scrollContainerRef.current.scrollLeft = 0;
+        }
+      }, 40);
+      return () => clearTimeout(timer);
     }
-  }, [isFitToScreen]);
-
-  const handleToggleFitToScreen = () => {
-    setIsFitToScreen((prev) => !prev);
-  };
+  }, [initialCategory, initialDrugSubCategory, initialWeek, initialWeekDates, initialRoundId, isOpen, calculateFitScale]);
 
   const resolvedDrugs: DrugItem[] = useMemo(() => {
     if (propDrugs && propDrugs.length > 0) return propDrugs;
@@ -1357,15 +1467,12 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
-                  onClick={handleToggleFitToScreen}
-                  className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition active:scale-95 cursor-pointer ${
-                    isFitToScreen
-                      ? 'bg-blue-600 text-white border-blue-700'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-                  }`}
+                  onClick={handleFitToScreen}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition active:scale-95 cursor-pointer"
+                  title="ปรับขนาดกระดาษ A4 ให้พอดีความกว้างหน้าจอ"
                 >
                   <Scaling className="w-3.5 h-3.5" />
-                  <span>{isFitToScreen ? 'กระดาษ A4 มาตรฐาน' : 'กระดาษแนวนอนกว้าง'}</span>
+                  <span>รีเซ็ตขนาดพอดีจอ (Fit)</span>
                 </button>
 
                 {(selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance') && (
@@ -1400,11 +1507,11 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           </div>
         )}
 
-        {/* Full-Height Native Pinch-to-Zoom & Natural Scroll Document Viewer */}
+        {/* Full-Height GPU-Accelerated Pan & Pinch-to-Zoom Document Viewer */}
         <div
           ref={scrollContainerRef}
           onMouseDown={handleMouseDown}
-          className="paper-viewport-area paper-scroll-viewport report-viewport-area w-full flex-1 overflow-auto touch-pan-x touch-pan-y bg-slate-100 dark:bg-slate-900 p-2 sm:p-4"
+          className="paper-viewport-area paper-scroll-viewport report-viewport-area w-full flex-1 overflow-auto bg-slate-100 dark:bg-slate-900 p-2 sm:p-4"
           style={{
             flex: 1,
             overscrollBehavior: 'contain',
@@ -1412,37 +1519,44 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
             width: '100%',
             height: '100%',
             boxSizing: 'border-box',
-            paddingBottom: 'calc(88px + env(safe-area-inset-bottom, 0px))',
-            touchAction: 'pan-x pan-y pinch-zoom',
+            paddingBottom: 'calc(96px + env(safe-area-inset-bottom, 0px))',
+            touchAction: 'pan-x pan-y',
             cursor: isMouseDragging ? 'grabbing' : 'grab',
             userSelect: isMouseDragging ? 'none' : 'auto',
           }}
         >
-          {/* Normal-Flow Standard A4 Paper Holder (No transform:scale or CSS zoom -> zero mobile GPU freeze/flicker) */}
+          {/* Scalable Container ensuring natural scroll bounds matching scaled dimensions */}
           <div
-            className="a4-paper-holder mx-auto w-fit sm:w-full"
+            className="a4-scalable-container mx-auto"
             style={{
+              width: `${Math.round(794 * scale)}px`,
+              height: `${Math.round(sheetHeight * scale)}px`,
+              minHeight: `${Math.round(sheetHeight * scale)}px`,
               position: 'relative',
-              boxSizing: 'border-box',
+              margin: '0 auto',
+              flexShrink: 0,
             }}
           >
             <div
               id="printable-report"
               ref={sheetRef}
-              className={`a4-paper-sheet a4-paper-wrapper bg-white text-gray-900 rounded-xl space-y-6 mx-auto ${
-                isFitToScreen
-                  ? 'w-[210mm] min-w-[800px] lg:w-full lg:max-w-[1120px]'
-                  : 'w-[297mm] min-w-[1120px]'
-              }`}
+              className="a4-paper-sheet a4-paper-wrapper bg-white text-gray-900 rounded-xl space-y-6 shadow-md"
               style={{
+                width: '794px',
+                minWidth: '794px',
+                maxWidth: '794px',
+                minHeight: '1123px',
                 background: '#ffffff',
                 border: '1px solid #cbd5e1',
-                boxShadow: 'none',
                 borderRadius: '12px',
                 boxSizing: 'border-box',
-                padding: '20px',
-                position: 'relative',
-                minHeight: '794px',
+                padding: '24px',
+                position: 'absolute',
+                top: 0,
+                left: '50%',
+                transform: `translateX(-50%) scale(${scale})`,
+                transformOrigin: 'top center',
+                willChange: 'transform',
                 display: 'flex',
                 flexDirection: 'column',
                 justifyContent: 'space-between',
@@ -1522,48 +1636,86 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           </div>
         </div>
 
-        {/* Floating Bottom Action Bar (Fixed Bottom: Scale Toggle + Send Sheets + Print PDF) */}
+        {/* Floating Bottom Action Bar: GPU Zoom Controls + Send Sheets + Print PDF */}
         <div
           className="fixed bottom-0 left-0 right-0 z-30 pointer-events-none flex justify-center px-3"
           style={{
-            paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))',
+            paddingBottom: 'calc(10px + env(safe-area-inset-bottom, 0px))',
           }}
         >
-          <div className="pointer-events-auto flex items-center gap-2 p-1.5 rounded-2xl bg-white dark:bg-[#181A20] border border-slate-200 dark:border-slate-700 shadow-sm max-w-full">
-            <button
-              type="button"
-              onClick={handleToggleFitToScreen}
-              className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-bold border transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
-                isFitToScreen
-                  ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-                  : 'bg-indigo-600 text-white border-indigo-700'
-              }`}
-              title={isFitToScreen ? 'ขยายความกว้างกระดาษเต็มแนวนอน' : 'ปรับความกว้างเป็นขนาด A4 มาตรฐาน'}
-            >
-              {isFitToScreen ? <Maximize2 className="w-4 h-4 shrink-0" /> : <Minimize2 className="w-4 h-4 shrink-0" />}
-              <span>{isFitToScreen ? 'ขยายกว้าง' : 'ขนาด A4'}</span>
-            </button>
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 p-1.5 rounded-2xl bg-white/95 dark:bg-[#181A20]/95 backdrop-blur-md border border-slate-200 dark:border-white/10 shadow-lg max-w-full">
+            {/* GPU Zoom Toolbar */}
+            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 p-0.5 rounded-xl border border-slate-200/80 dark:border-white/5">
+              <button
+                type="button"
+                onClick={handleFitToScreen}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 active:scale-95 transition cursor-pointer whitespace-nowrap"
+                title="ย่อ A4 ให้พอดีความกว้างหน้าจอทันที"
+              >
+                พอดีจอ
+              </button>
 
-            <button
-              type="button"
-              onClick={() => handleSendReportToGas(false)}
-              disabled={isExportingGas}
-              className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-bold rounded-xl shadow-md shadow-emerald-600/20 transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
-              title={existingSubmission ? `ส่งไปแล้วเมื่อ ${existingSubmission.sentAt} (คลิกเพื่อส่งซ้ำ/อัปเดต)` : 'ส่งข้อมูลเข้า Google Sheets'}
-            >
-              {isExportingGas ? <RefreshCw className="w-4 h-4 animate-spin shrink-0" /> : <FileSpreadsheet className="w-4 h-4 shrink-0" />}
-              <span>{existingSubmission ? 'อัปเดต Sheets' : 'ส่ง Sheets'}</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleZoomOut}
+                disabled={scale <= 0.4}
+                className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 active:scale-95 disabled:opacity-40 transition cursor-pointer shrink-0"
+                title="ย่อลง 15%"
+              >
+                <Minus size={13} strokeWidth={2.5} />
+              </button>
 
-            <button
-              type="button"
-              onClick={handlePrintPdf}
-              disabled={isPrinting}
-              className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-xs font-bold rounded-xl shadow-md shadow-blue-600/20 transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
-            >
-              {isPrinting ? <RefreshCw className="w-4 h-4 animate-spin shrink-0" /> : <Printer className="w-4 h-4 shrink-0" />}
-              <span>พิมพ์ PDF</span>
-            </button>
+              <span className="w-12 text-center text-[11px] font-bold tabular-nums text-slate-800 dark:text-slate-200 select-none">
+                {Math.round(scale * 100)}%
+              </span>
+
+              <button
+                type="button"
+                onClick={handleZoomIn}
+                disabled={scale >= 2.0}
+                className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 active:scale-95 disabled:opacity-40 transition cursor-pointer shrink-0"
+                title="ขยายขึ้น 15%"
+              >
+                <Plus size={13} strokeWidth={2.5} />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleZoom100}
+                className={`px-2 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                  Math.round(scale * 100) === 100
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 active:scale-95'
+                }`}
+                title="ขนาดตัวอักษรจริง 100% (1:1)"
+              >
+                100%
+              </button>
+            </div>
+
+            {/* Actions: Sheets & PDF */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleSendReportToGas(false)}
+                disabled={isExportingGas}
+                className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                title={existingSubmission ? `ส่งไปแล้วเมื่อ ${existingSubmission.sentAt} (คลิกเพื่อส่งซ้ำ/อัปเดต)` : 'ส่งข้อมูลเข้า Google Sheets'}
+              >
+                {isExportingGas ? <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" /> : <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />}
+                <span>{existingSubmission ? 'อัปเดต Sheets' : 'ส่ง Sheets'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePrintPdf}
+                disabled={isPrinting}
+                className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                {isPrinting ? <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" /> : <Printer className="w-3.5 h-3.5 shrink-0" />}
+                <span>พิมพ์ PDF</span>
+              </button>
+            </div>
           </div>
         </div>
 
