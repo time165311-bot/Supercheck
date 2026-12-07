@@ -1,5 +1,5 @@
 import express from 'express';
-import { ThinkingLevel, Type } from '@google/genai';
+import { MediaResolution, Type } from '@google/genai';
 import multer from 'multer';
 import {
   createServerGeminiClient,
@@ -14,38 +14,59 @@ const upload = multer({
   limits: { fileSize: 25 * 1024 * 1024 },
 });
 
-function extractMediaFromRequest(req: express.Request): {
-  pureBase64: string;
-  mimeType: string;
-} {
-  let pureBase64 = '';
-  let mimeType =
-    String(
-      req.body?.mimeType ||
-        req.body?.attachment?.mimeType ||
-        'image/jpeg'
-    ).trim() || 'image/jpeg';
+function extractMediaPartsFromRequest(req: express.Request): Array<{
+  inlineData: { mimeType: string; data: string };
+}> {
+  const parts: Array<{ inlineData: { mimeType: string; data: string } }> = [];
+  const defaultMime =
+    String(req.body?.mimeType || req.body?.attachment?.mimeType || 'image/jpeg').trim() || 'image/jpeg';
+
+  const pushRaw = (rawCandidate: any, explicitMime?: string) => {
+    const rawStr = String(rawCandidate || '').trim();
+    if (!rawStr) return;
+    let mimeType = String(explicitMime || defaultMime || 'image/jpeg').trim() || 'image/jpeg';
+    const mimeMatch = rawStr.match(/^data:([^;]+);base64,/i);
+    if (mimeMatch?.[1]) {
+      mimeType = mimeMatch[1].trim();
+    }
+    const pureBase64 = rawStr.replace(/^data:[^;]+;base64,/i, '').trim();
+    if (pureBase64) {
+      parts.push({ inlineData: { mimeType, data: pureBase64 } });
+    }
+  };
 
   if (req.file) {
-    pureBase64 = req.file.buffer.toString('base64');
-    mimeType = req.file.mimetype || mimeType;
-  } else {
-    const rawCandidate =
-      req.body?.imageBase64 ||
-      req.body?.fileBase64 ||
-      req.body?.attachment?.base64 ||
-      '';
-    if (rawCandidate) {
-      const rawStr = String(rawCandidate).trim();
-      const mimeMatch = rawStr.match(/^data:([^;]+);base64,/i);
-      if (mimeMatch?.[1]) {
-        mimeType = mimeMatch[1].trim();
+    parts.push({
+      inlineData: {
+        mimeType: req.file.mimetype || defaultMime,
+        data: req.file.buffer.toString('base64'),
+      },
+    });
+  }
+
+  const arraySources = [req.body?.attachments, req.body?.images].filter(Array.isArray);
+  for (const arr of arraySources) {
+    for (const entry of arr) {
+      if (typeof entry === 'string') {
+        pushRaw(entry);
+      } else if (entry && typeof entry === 'object') {
+        pushRaw(entry.base64 || entry.data || entry.dataUrl, entry.mimeType);
       }
-      pureBase64 = rawStr.replace(/^data:[^;]+;base64,/i, '').trim();
     }
   }
 
-  return { pureBase64, mimeType };
+  if (parts.length === 0) {
+    pushRaw(
+      req.body?.imageBase64 ||
+        req.body?.fileBase64 ||
+        req.body?.attachment?.base64 ||
+        req.body?.attachment?.data ||
+        req.body?.attachment?.dataUrl,
+      req.body?.attachment?.mimeType || req.body?.mimeType
+    );
+  }
+
+  return parts;
 }
 
 export function createAiVisionRouter(): express.Router {
@@ -57,26 +78,20 @@ export function createAiVisionRouter(): express.Router {
       return res.json({
         success: false,
         isQuotaExceeded: true,
-        error: 'ยังไม่ได้ระบุ GEMINI_API_KEY ในระบบ น้องออร่าไม่สามารถประมวลผลไฟล์ได้ในขณะนี้ค่ะ',
-        message: 'ยังไม่ได้ระบุ GEMINI_API_KEY ในระบบ น้องออร่าไม่สามารถประมวลผลไฟล์ได้ในขณะนี้ค่ะ',
+        error: 'MISSING_GEMINI_API_KEY',
+        message: 'กรุณาตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ก่อนเริ่มใช้งานการสแกนภาพค่ะ ✨🌸',
         items: [],
       });
     }
 
-    const { pureBase64, mimeType } = extractMediaFromRequest(req);
+    const mediaParts = extractMediaPartsFromRequest(req);
 
-    if (!pureBase64) {
+    if (mediaParts.length === 0) {
       return res.status(400).json({ success: false, error: 'ไม่พบไฟล์รูปภาพหรือเอกสาร PDF' });
     }
 
     try {
       const aiClient = createServerGeminiClient(apiKey);
-      const imagePart = {
-        inlineData: {
-          mimeType,
-          data: pureBase64,
-        },
-      };
 
       const mode = req.body?.mode as string | undefined;
       const promptType = req.body?.promptType;
@@ -161,37 +176,24 @@ ${JSON.stringify(compactExisting)}
    - ดึงชื่อยา/อุปกรณ์ (รวมขนาด เช่น No. 7.5, 18G, 1 mg/ml), วันหมดอายุ (EXP แปลงเป็น ค.ศ. YYYY-MM-DD เสมอ ถ้าเป็น พ.ศ. ให้ลบ 543), และเลข Lot
 3. จับคู่ matchedId กับรายการในระบบให้แม่นยำตามชื่อสามัญ/ชื่อการค้าและขนาดเสมอ`;
 
-        const visionResp = await withAbortTimeout(110000, async (signal) => {
-          try {
-            return await withChildAbortTimeout(signal, 50000, (attemptSignal) =>
-              aiClient.models.generateContent({
-                model: 'gemini-4-hydrogen',
-                contents: { parts: [imagePart, { text: visionPrompt }] },
-                config: {
-                  abortSignal: attemptSignal,
-                  responseMimeType: 'application/json',
-                  responseSchema: visionSchema,
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-                  systemInstruction: 'คุณคือ AI ผู้เชี่ยวชาญการอ่านใบตรวจเช็กและฉลากยาวิสัญญี อ่านตัวเลขและวันที่แม่นยำ 100% ตอบตาม JSON Schema เท่านั้น',
-                },
-              })
-            );
-          } catch (e1: any) {
-            if (signal.aborted) throw e1;
-            return await withChildAbortTimeout(signal, 50000, (attemptSignal) =>
-              aiClient.models.generateContent({
-                model: 'gemini-3.1-flash-lite',
-                contents: { parts: [imagePart, { text: visionPrompt }] },
-                config: {
-                  abortSignal: attemptSignal,
-                  responseMimeType: 'application/json',
-                  responseSchema: visionSchema,
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-                },
-              })
-            );
-          }
-        });
+        const visionResp = await withAbortTimeout(110000, async (signal) =>
+          withChildAbortTimeout(signal, 85000, (attemptSignal) =>
+            aiClient.models.generateContent({
+              model: 'gemini-2.5-flash',
+              contents: { parts: [...mediaParts, { text: visionPrompt }] },
+              config: {
+                abortSignal: attemptSignal,
+                maxOutputTokens: 8192,
+                mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+                responseMimeType: 'application/json',
+                responseSchema: visionSchema,
+                thinkingConfig: { thinkingBudget: 0 },
+                systemInstruction:
+                  'คุณคือ AI ผู้เชี่ยวชาญการอ่านใบตรวจเช็กและฉลากยาวิสัญญี อ่านตัวเลขและวันที่แม่นยำ 100% (แปลง พ.ศ. 2 หลัก เช่น 69=2026, 70=2027, 71=2028) ตอบตาม JSON Schema เท่านั้น',
+              },
+            })
+          )
+        );
 
         const rawVisionText = visionResp?.text || '{}';
         const matchVision = rawVisionText.match(/\{[\s\S]*\}/);
@@ -224,36 +226,22 @@ ${JSON.stringify(compactExisting)}
 สกัดข้อมูลสำคัญออกมาเป็น JSON ตาม Schema เท่านั้น:
 - expDate แปลงเป็น ค.ศ. YYYY-MM-DD (ถ้ามี พ.ศ. ให้ลบ 543, ถ้ามีแค่เดือน/ปี ให้ใช้วันที่ 01)`;
 
-        const labelResp = await withAbortTimeout(90000, async (signal) => {
-          try {
-            return await withChildAbortTimeout(signal, 40000, (attemptSignal) =>
-              aiClient.models.generateContent({
-                model: 'gemini-4-hydrogen',
-                contents: { parts: [imagePart, { text: labelPrompt }] },
-                config: {
-                  abortSignal: attemptSignal,
-                  responseMimeType: 'application/json',
-                  responseSchema: drugLabelModeSchema,
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-                },
-              })
-            );
-          } catch (e1: any) {
-            if (signal.aborted) throw e1;
-            return await withChildAbortTimeout(signal, 40000, (attemptSignal) =>
-              aiClient.models.generateContent({
-                model: 'gemini-3.1-flash-lite',
-                contents: { parts: [imagePart, { text: labelPrompt }] },
-                config: {
-                  abortSignal: attemptSignal,
-                  responseMimeType: 'application/json',
-                  responseSchema: drugLabelModeSchema,
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-                },
-              })
-            );
-          }
-        });
+        const labelResp = await withAbortTimeout(90000, async (signal) =>
+          withChildAbortTimeout(signal, 75000, (attemptSignal) =>
+            aiClient.models.generateContent({
+              model: 'gemini-2.5-flash',
+              contents: { parts: [...mediaParts, { text: labelPrompt }] },
+              config: {
+                abortSignal: attemptSignal,
+                maxOutputTokens: 8192,
+                mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+                responseMimeType: 'application/json',
+                responseSchema: drugLabelModeSchema,
+                thinkingConfig: { thinkingBudget: 0 },
+              },
+            })
+          )
+        );
 
         const rawLabel = labelResp?.text || '{}';
         const matchObj = rawLabel.match(/\{[\s\S]*\}/);
@@ -369,41 +357,27 @@ ${JSON.stringify(compactExisting)}
 
       let response;
       try {
-        response = await withAbortTimeout(110000, async (signal) => {
-          try {
-            return await withChildAbortTimeout(signal, 50000, (attemptSignal) =>
-              aiClient.models.generateContent({
-                model: 'gemini-4-hydrogen',
-                contents: { parts: [imagePart, { text: prompt }] },
-                config: {
-                  abortSignal: attemptSignal,
-                  responseMimeType: 'application/json',
-                  responseSchema: checklistArraySchema,
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-                },
-              })
-            );
-          } catch (e1: any) {
-            if (signal.aborted) throw e1;
-            return await withChildAbortTimeout(signal, 50000, (attemptSignal) =>
-              aiClient.models.generateContent({
-                model: 'gemini-3.1-flash-lite',
-                contents: { parts: [imagePart, { text: prompt }] },
-                config: {
-                  abortSignal: attemptSignal,
-                  responseMimeType: 'application/json',
-                  responseSchema: checklistArraySchema,
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-                },
-              })
-            );
-          }
-        });
+        response = await withAbortTimeout(110000, async (signal) =>
+          withChildAbortTimeout(signal, 85000, (attemptSignal) =>
+            aiClient.models.generateContent({
+              model: 'gemini-2.5-flash',
+              contents: { parts: [...mediaParts, { text: prompt }] },
+              config: {
+                abortSignal: attemptSignal,
+                maxOutputTokens: 8192,
+                mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+                responseMimeType: 'application/json',
+                responseSchema: checklistArraySchema,
+                thinkingConfig: { thinkingBudget: 0 },
+              },
+            })
+          )
+        );
       } catch {
         return res.json({
-          success: true,
+          success: false,
           isQuotaExceeded: true,
-          message: 'โควตาโมเดล Vision เต็มชั่วคราว น้องออร่าขออภัยที่ไม่สามารถอ่านรูปได้ในขณะนี้ค่ะ ✨🌸',
+          message: 'การประมวลผลภาพใช้เวลานานหรือคิวหนาแน่นชั่วคราว กรุณากดลองใหม่อีกครั้งนะคะ ✨🌸',
           items: [],
         });
       }
@@ -431,9 +405,9 @@ ${JSON.stringify(compactExisting)}
       });
     } catch {
       return res.json({
-        success: true,
+        success: false,
         isQuotaExceeded: true,
-        message: 'ระบบวิเคราะห์ภาพด้วย AI เกิดข้อขัดข้องชั่วคราว น้องออร่าขออภัยที่ไม่สามารถอ่านรูปได้ในขณะนี้ค่ะ ✨🌸',
+        message: 'เกิดข้อขัดข้องระหว่างวิเคราะห์ภาพชั่วคราว กรุณากดลองใหม่อีกครั้งนะคะ ✨🌸',
         items: [],
       });
     }
@@ -530,8 +504,8 @@ ${JSON.stringify(compactExisting)}
     const targetType = req.body?.targetType || 'bag';
     const targetLabel = targetType === 'cart' ? 'รถฉุกเฉิน (Crash Cart)' : targetType === 'drug' ? 'คลังยาวิสัญญี' : 'กระเป๋ายาฉุกเฉิน (Emergency Bag)';
 
-    const { pureBase64, mimeType } = extractMediaFromRequest(req);
-    if (!pureBase64) {
+    const mediaParts = extractMediaPartsFromRequest(req);
+    if (mediaParts.length === 0) {
       return res.status(400).json({ success: false, error: 'NO_IMAGE', message: 'กรุณาแนบรูปภาพหรือไฟล์ PDF กระดาษตรวจเช็ก' });
     }
 
@@ -539,19 +513,13 @@ ${JSON.stringify(compactExisting)}
       return res.json({
         success: false,
         isQuotaExceeded: true,
-        message: 'ยังไม่ได้ระบุ GEMINI_API_KEY ในระบบ น้องออร่าไม่สามารถเปรียบเทียบข้อมูลจริงได้ในขณะนี้ค่ะ ✨🌸',
+        message: 'กรุณาตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ก่อนใช้งานการเทียบใบตรวจเช็กค่ะ ✨🌸',
         result: null,
       });
     }
 
     try {
       const aiClient = createServerGeminiClient(apiKey);
-      const imagePart = {
-        inlineData: {
-          mimeType,
-          data: pureBase64,
-        },
-      };
 
       const simplifiedWebItems = currentWebItems.map((item: any) => ({
         name: item.name,
@@ -587,48 +555,31 @@ ${JSON.stringify(simplifiedWebItems, null, 2)}
       const startTime = Date.now();
       try {
         response = await withAbortTimeout(110000, async (signal) => {
-          try {
-            const resp = await withChildAbortTimeout(signal, 50000, (attemptSignal) =>
-              aiClient.models.generateContent({
-                model: 'gemini-4-hydrogen',
-                contents: { parts: [imagePart, { text: promptText }] },
-                config: {
-                  abortSignal: attemptSignal,
-                  responseMimeType: 'application/json',
-                  responseSchema: auditResponseSchema,
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-                  systemInstruction: 'คุณคือน้องออร่า AI ผู้ช่วยตรวจสอบความถูกต้องของรายการอุปกรณ์และคลังยาวิสัญญีวิทยา มีความละเอียดรอบคอบ เปรียบเทียบข้อมูลแม่นยำ 100% สุภาพและน่ารัก อ่านภาพได้ทุกมุมมองแม้กลับหัวหรือเอียง',
-                },
-              })
-            );
-            console.log(`[AuditPaper] AI finished in ${Date.now() - startTime}ms (model: gemini-4-hydrogen)`);
-            return resp;
-          } catch (e1: any) {
-            if (signal.aborted) throw e1;
-            console.error('[AuditPaper] gemini-4-hydrogen error:', e1?.message || e1);
-            const resp2 = await withChildAbortTimeout(signal, 50000, (attemptSignal) =>
-              aiClient.models.generateContent({
-                model: 'gemini-3.1-flash-lite',
-                contents: { parts: [imagePart, { text: promptText }] },
-                config: {
-                  abortSignal: attemptSignal,
-                  responseMimeType: 'application/json',
-                  responseSchema: auditResponseSchema,
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-                  systemInstruction: 'คุณคือน้องออร่า AI ผู้ช่วยตรวจสอบความถูกต้องของรายการอุปกรณ์และคลังยาวิสัญญีวิทยา มีความละเอียดรอบคอบ เปรียบเทียบข้อมูลแม่นยำ 100% สุภาพและน่ารัก อ่านภาพได้ทุกมุมมองแม้กลับหัวหรือเอียง',
-                },
-              })
-            );
-            console.log(`[AuditPaper] AI finished in ${Date.now() - startTime}ms (model: gemini-3.1-flash-lite)`);
-            return resp2;
-          }
+          const resp = await withChildAbortTimeout(signal, 85000, (attemptSignal) =>
+            aiClient.models.generateContent({
+              model: 'gemini-2.5-flash',
+              contents: { parts: [...mediaParts, { text: promptText }] },
+              config: {
+                abortSignal: attemptSignal,
+                maxOutputTokens: 8192,
+                mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+                responseMimeType: 'application/json',
+                responseSchema: auditResponseSchema,
+                thinkingConfig: { thinkingBudget: 0 },
+                systemInstruction:
+                  'คุณคือน้องออร่า AI ผู้ช่วยตรวจสอบความถูกต้องของรายการอุปกรณ์และคลังยาวิสัญญีวิทยา มีความละเอียดรอบคอบ เปรียบเทียบข้อมูลแม่นยำ 100% สุภาพและน่ารัก อ่านภาพได้ทุกมุมมองแม้กลับหัวหรือเอียง',
+              },
+            })
+          );
+          console.log(`[AuditPaper] AI finished in ${Date.now() - startTime}ms (model: gemini-2.5-flash)`);
+          return resp;
         });
       } catch (e2: any) {
         console.error('[AuditPaper] Vision timeout/fallback error:', e2?.message || e2);
         return res.json({
-          success: true,
+          success: false,
           isQuotaExceeded: true,
-          message: 'โควตาโมเดล Vision เต็มชั่วคราว น้องออร่าขออภัยที่ไม่สามารถเปรียบเทียบข้อมูลได้ในขณะนี้ค่ะ ✨🌸',
+          message: 'การเปรียบเทียบภาพใช้เวลานานหรือคิวหนาแน่นชั่วคราว กรุณากดลองใหม่อีกครั้งนะคะ ✨🌸',
           result: null,
         });
       }
@@ -683,9 +634,9 @@ ${JSON.stringify(simplifiedWebItems, null, 2)}
   });
 
   router.post('/read-paper', upload.single('image'), async (req, res) => {
-    const { pureBase64, mimeType } = extractMediaFromRequest(req);
+    const mediaParts = extractMediaPartsFromRequest(req);
 
-    if (!pureBase64) {
+    if (mediaParts.length === 0) {
       return res.status(400).json({ success: false, error: 'NO_IMAGE_DATA', message: 'กรุณาส่งไฟล์รูปภาพหรือเอกสาร PDF' });
     }
 
@@ -693,7 +644,7 @@ ${JSON.stringify(simplifiedWebItems, null, 2)}
     if (!apiKey) {
       return res.json({
         success: false,
-        text: '⚠️ ยังไม่ได้ระบุ GEMINI_API_KEY ในระบบ น้องออร่าไม่สามารถประมวลผลภาพจริงได้ในขณะนี้ค่ะ ✨🌸',
+        text: '⚠️ กรุณาตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ก่อนใช้งานการสแกนเอกสารค่ะ ✨🌸',
       });
     }
 
@@ -701,12 +652,6 @@ ${JSON.stringify(simplifiedWebItems, null, 2)}
 
     try {
       const aiClient = createServerGeminiClient(apiKey);
-      const imagePart = {
-        inlineData: {
-          data: pureBase64,
-          mimeType,
-        },
-      };
 
       const groupInstruction = targetGroup
         ? `\nผู้ใช้ต้องการเน้นสแกนด่วนเฉพาะหมวด "${targetGroup}" กรุณาสกัดข้อมูลอุปกรณ์ที่อยู่ในหมวดนี้เป็นหลักอย่างแม่นยำ`
@@ -755,39 +700,22 @@ ${JSON.stringify(simplifiedWebItems, null, 2)}
       let rawAiResponse: string | undefined | null = null;
       try {
         rawAiResponse = await withAbortTimeout(110000, async (signal) => {
-          try {
-            const resp = await withChildAbortTimeout(signal, 50000, (attemptSignal) =>
-              aiClient.models.generateContent({
-                model: 'gemini-4-hydrogen',
-                contents: { parts: [imagePart, { text: promptText }] },
-                config: {
-                  abortSignal: attemptSignal,
-                  responseMimeType: 'application/json',
-                  responseSchema: readPaperSchema,
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-                },
-              })
-            );
-            console.log(`[ReadPaper] AI finished in ${Date.now() - startTime}ms (model: gemini-4-hydrogen)`);
-            return resp?.text;
-          } catch (e1: any) {
-            if (signal.aborted) throw e1;
-            console.error('[ReadPaper] gemini-4-hydrogen error:', e1?.message || e1);
-            const resp2 = await withChildAbortTimeout(signal, 50000, (attemptSignal) =>
-              aiClient.models.generateContent({
-                model: 'gemini-3.1-flash-lite',
-                contents: { parts: [imagePart, { text: promptText }] },
-                config: {
-                  abortSignal: attemptSignal,
-                  responseMimeType: 'application/json',
-                  responseSchema: readPaperSchema,
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-                },
-              })
-            );
-            console.log(`[ReadPaper] AI finished in ${Date.now() - startTime}ms (model: gemini-3.1-flash-lite)`);
-            return resp2?.text;
-          }
+          const resp = await withChildAbortTimeout(signal, 85000, (attemptSignal) =>
+            aiClient.models.generateContent({
+              model: 'gemini-2.5-flash',
+              contents: { parts: [...mediaParts, { text: promptText }] },
+              config: {
+                abortSignal: attemptSignal,
+                maxOutputTokens: 8192,
+                mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+                responseMimeType: 'application/json',
+                responseSchema: readPaperSchema,
+                thinkingConfig: { thinkingBudget: 0 },
+              },
+            })
+          );
+          console.log(`[ReadPaper] AI finished in ${Date.now() - startTime}ms (model: gemini-2.5-flash)`);
+          return resp?.text;
         });
       } catch {
         rawAiResponse = null;
@@ -909,9 +837,9 @@ ${JSON.stringify(simplifiedWebItems, null, 2)}
   };
 
   router.post('/scan-label', upload.single('image'), async (req, res) => {
-    const { pureBase64, mimeType } = extractMediaFromRequest(req);
+    const mediaParts = extractMediaPartsFromRequest(req);
 
-    if (!pureBase64) {
+    if (mediaParts.length === 0) {
       return res.status(400).json({ success: false, error: 'NO_IMAGE_DATA', message: 'กรุณาแนบรูปภาพฉลากยาหรือไฟล์ PDF' });
     }
 
@@ -920,7 +848,7 @@ ${JSON.stringify(simplifiedWebItems, null, 2)}
       return res.json({
         success: false,
         isQuotaExceeded: true,
-        message: 'ยังไม่ได้ระบุ GEMINI_API_KEY ในระบบ น้องออร่าไม่สามารถอ่านฉลากยาได้ในขณะนี้ค่ะ ✨🌸',
+        message: 'กรุณาตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ก่อนใช้งานการอ่านฉลากยาค่ะ ✨🌸',
       });
     }
 
@@ -928,12 +856,6 @@ ${JSON.stringify(simplifiedWebItems, null, 2)}
 
     try {
       const aiClient = createServerGeminiClient(apiKey);
-      const imagePart = {
-        inlineData: {
-          mimeType,
-          data: pureBase64,
-        },
-      };
 
       const promptText = `คุณคือน้องออร่า AI ผู้ช่วยพยาบาลวิสัญญีประจำห้องผ่าตัด
 งานของคุณ: วิเคราะห์ภาพนี้${forceLabelMode ? ' (โหมดสแกนฉลากยา/กล่องอุปกรณ์โดยตรง)' : ''}
@@ -952,36 +874,22 @@ ${JSON.stringify(simplifiedWebItems, null, 2)}
    - "categoryHint": เดาว่าเป็น "drug", "bag", "cart", หรือ "equipment"
    - "summaryText": สรุปสั้นๆ สไตล์น้องออร่า`;
 
-      const response = await withAbortTimeout(90000, async (signal) => {
-        try {
-          return await withChildAbortTimeout(signal, 40000, (attemptSignal) =>
-            aiClient.models.generateContent({
-              model: 'gemini-4-hydrogen',
-              contents: { parts: [imagePart, { text: promptText }] },
-              config: {
-                abortSignal: attemptSignal,
-                responseMimeType: 'application/json',
-                responseSchema: labelScanSchema,
-                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              },
-            })
-          );
-        } catch (e1: any) {
-          if (signal.aborted) throw e1;
-          return await withChildAbortTimeout(signal, 40000, (attemptSignal) =>
-            aiClient.models.generateContent({
-              model: 'gemini-3.1-flash-lite',
-              contents: { parts: [imagePart, { text: promptText }] },
-              config: {
-                abortSignal: attemptSignal,
-                responseMimeType: 'application/json',
-                responseSchema: labelScanSchema,
-                thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-              },
-            })
-          );
-        }
-      });
+      const response = await withAbortTimeout(90000, async (signal) =>
+        withChildAbortTimeout(signal, 75000, (attemptSignal) =>
+          aiClient.models.generateContent({
+            model: 'gemini-2.5-flash',
+            contents: { parts: [...mediaParts, { text: promptText }] },
+            config: {
+              abortSignal: attemptSignal,
+              maxOutputTokens: 8192,
+              mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+              responseMimeType: 'application/json',
+              responseSchema: labelScanSchema,
+              thinkingConfig: { thinkingBudget: 0 },
+            },
+          })
+        )
+      );
 
       const rawText = response?.text || '{}';
       const jsonMatch = rawText.match(/\{[\s\S]*\}/);
@@ -1005,7 +913,7 @@ ${JSON.stringify(simplifiedWebItems, null, 2)}
         success: false,
         imageType: 'LABEL_OR_BOX',
         items: [],
-        message: 'ไม่สามารถวิเคราะห์ฉลากจากภาพได้ กรุณาลองถ่ายให้เห็นตัวอักษร EXP / Lot ชัดขึ้นนะคะ ✨🌸',
+        message: 'การอ่านฉลากใช้เวลานานหรือภาพยังไม่ชัดเจน กรุณาขยับกล้องให้เห็น EXP / Lot ชัดขึ้นแล้วส่งใหม่อีกครั้งนะคะ ✨🌸',
       });
     }
   });
@@ -1041,7 +949,7 @@ ${JSON.stringify(simplifiedWebItems, null, 2)}
       return res.json({
         success: false,
         isQuotaExceeded: true,
-        message: 'ยังไม่ได้ระบุ GEMINI_API_KEY ในระบบ น้องออร่าไม่สามารถอ่านรูปภาพได้ในขณะนี้ค่ะ ✨🌸',
+        message: 'กรุณาตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ก่อนใช้งานการจับคู่รูปภาพค่ะ ✨🌸',
         mappings: [],
       });
     }
@@ -1083,36 +991,22 @@ ${catalogStr}
       });
       userParts.push({ text: promptText });
 
-      const response = await withAbortTimeout(60000, async (signal) => {
-        try {
-          return await withChildAbortTimeout(signal, 30000, (attemptSignal) =>
-            aiClient.models.generateContent({
-              model: 'gemini-4-hydrogen',
-              contents: { parts: userParts },
-              config: {
-                abortSignal: attemptSignal,
-                responseMimeType: 'application/json',
-                responseSchema: photoMatchSchema,
-                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              },
-            })
-          );
-        } catch (e1: any) {
-          if (signal.aborted) throw e1;
-          return await withChildAbortTimeout(signal, 25000, (attemptSignal) =>
-            aiClient.models.generateContent({
-              model: 'gemini-3.1-flash-lite',
-              contents: { parts: userParts },
-              config: {
-                abortSignal: attemptSignal,
-                responseMimeType: 'application/json',
-                responseSchema: photoMatchSchema,
-                thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-              },
-            })
-          );
-        }
-      });
+      const response = await withAbortTimeout(75000, async (signal) =>
+        withChildAbortTimeout(signal, 60000, (attemptSignal) =>
+          aiClient.models.generateContent({
+            model: 'gemini-2.5-flash',
+            contents: { parts: userParts },
+            config: {
+              abortSignal: attemptSignal,
+              maxOutputTokens: 8192,
+              mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+              responseMimeType: 'application/json',
+              responseSchema: photoMatchSchema,
+              thinkingConfig: { thinkingBudget: 0 },
+            },
+          })
+        )
+      );
 
       const rawText = response?.text || '{}';
       const jsonMatch = rawText.match(/\{[\s\S]*\}/);
@@ -1129,7 +1023,7 @@ ${catalogStr}
       return res.json({
         success: false,
         mappings: [],
-        message: 'ไม่สามารถประมวลผลรูปภาพได้ในขณะนี้ กรุณาลองใหม่อีกครั้งค่ะ ✨🌸',
+        message: 'การจับคู่ภาพใช้เวลานานชั่วคราว กรุณากดลองใหม่อีกครั้งนะคะ ✨🌸',
       });
     }
   });

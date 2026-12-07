@@ -211,9 +211,9 @@ function enhanceContrastAndSharpnessInPlace(
  */
 export async function compressImageToBase64(
   file: File,
-  maxWidth = 1600,
-  quality = 0.85,
-  maxCharLimit = 450000
+  maxWidth = 2048,
+  quality = 0.88,
+  maxCharLimit = 900000
 ): Promise<string> {
   const { drawable, width: rawW, height: rawH, cleanup } = await loadOrientedDrawable(file);
   try {
@@ -251,8 +251,9 @@ export async function compressImageToBase64(
     let compressedBase64 = renderAt(maxWidth, quality);
 
     if (compressedBase64.length > maxCharLimit) {
-      for (const q of [0.72, 0.58, 0.45]) {
-        compressedBase64 = renderAt(Math.min(maxWidth, 1100), q);
+      const fallbackDim = maxWidth >= 1200 ? Math.max(1200, Math.min(maxWidth, 1600)) : maxWidth;
+      for (const q of [0.76, 0.64, 0.52]) {
+        compressedBase64 = renderAt(fallbackDim, q);
         if (compressedBase64.length <= maxCharLimit) break;
       }
     }
@@ -361,8 +362,8 @@ export async function compressImage(
  */
 export async function prepareAttachmentForAura(
   file: File,
-  maxWidth = 1600,
-  quality = 0.85
+  maxWidth = 2048,
+  quality = 0.88
 ): Promise<{
   base64: string;
   dataUrl: string;
@@ -390,7 +391,7 @@ export async function prepareAttachmentForAura(
     };
   }
 
-  const dataUrl = await compressImageToBase64(file, maxWidth, quality, 900000);
+  const dataUrl = await compressImageToBase64(file, maxWidth, quality, 1_200_000);
   const cleanBase64 = dataUrl.replace(/^data:[^;]+;base64,/i, '');
   return {
     base64: cleanBase64,

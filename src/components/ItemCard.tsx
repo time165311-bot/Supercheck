@@ -31,6 +31,7 @@ export interface DrugItemCardProps {
   onSelectDetail: (item: DrugItem) => void;
   onOpenMobileDetail?: (item: DrugItem) => void;
   onSelectCardOnly?: (item: DrugItem) => void;
+  onHover?: () => void;
   onDeltaQty: (id: string, delta: number) => void;
   onEdit: (item: DrugItem) => void;
   onDelete: (item: DrugItem) => void;
@@ -55,6 +56,7 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
   onSelectDetail,
   onOpenMobileDetail,
   onSelectCardOnly,
+  onHover,
   onDeltaQty,
   onEdit,
   onDelete,
@@ -65,12 +67,12 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
   const isBad = weekStatus === 'defective';
 
   const surfaceTone = isOk
-    ? 'bg-emerald-50/75 border-emerald-300/80 dark:bg-emerald-950/30 dark:border-emerald-800/60'
+    ? 'bg-white border-emerald-400/70 dark:bg-[#1a1b1e] dark:border-emerald-500/45 card-minimal-dark'
     : isBad || isExpired
-    ? 'bg-white dark:bg-zinc-900 border-rose-300 dark:border-rose-500/40 hover:border-blue-400'
+    ? 'bg-white dark:bg-[#1a1b1e] card-minimal-dark border-rose-300 dark:border-rose-500/45 hover:border-blue-400'
     : isExpiringSoon || isLowStock
-    ? 'bg-white dark:bg-zinc-900 border-amber-200 dark:border-amber-500/35 hover:border-blue-400'
-    : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 hover:border-blue-400 dark:hover:border-[#A8C7FA]/60';
+    ? 'bg-white dark:bg-[#1a1b1e] card-minimal-dark border-amber-200 dark:border-amber-500/35 hover:border-blue-400'
+    : 'bg-white dark:bg-[#1a1b1e] card-minimal-dark border-slate-200 dark:border-zinc-800 hover:border-blue-400 dark:hover:border-[#A8C7FA]/60';
 
   const selectedRing = isSelected
     ? 'ring-2 ring-blue-500/70 dark:ring-[#A8C7FA]/70 z-10'
@@ -102,6 +104,7 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
 
   return (
     <div
+      onMouseEnter={onHover}
       onClick={() => onSelectDetail(item)}
       className={`w-full px-3 py-2.5 rounded-xl border transition-colors duration-150 space-y-2 text-slate-900 dark:text-zinc-100 relative cursor-pointer select-none card-perf ${surfaceTone} ${selectedRing}`}
     >
@@ -212,27 +215,37 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0" data-item-menu-root="true" onClick={(e) => e.stopPropagation()}>
-          <span
-            className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 pointer-events-none ${
-              isOk
-                ? 'bg-emerald-100/90 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400'
-                : 'border border-slate-200/80 dark:border-zinc-700/70 text-transparent'
-            }`}
-            aria-label={isOk ? 'ตรวจผ่านแล้ว' : undefined}
-            aria-hidden={!isOk}
+        <div className="flex items-center gap-1.5 lg:gap-1 shrink-0" data-item-menu-root="true" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectDetail(item);
+            }}
+            aria-label={isOk ? `ยกเลิกสถานะตรวจผ่าน: ${displayName}` : `ตรวจผ่าน: ${displayName}`}
+            aria-pressed={isOk}
+            title={isOk ? 'ตรวจผ่านแล้ว (แตะเพื่อยกเลิก)' : 'แตะเพื่อทำเครื่องหมายตรวจผ่าน'}
+            className="w-12 h-12 -my-2 mr-2 lg:w-5 lg:h-5 lg:my-0 lg:mr-0 rounded-full flex items-center justify-center shrink-0 touch-manipulation active:scale-95 transition cursor-pointer"
           >
-            <Check size={12} strokeWidth={2.75} />
-          </span>
+            <span
+              className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 pointer-events-none ${
+                isOk
+                  ? 'border border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                  : 'border border-slate-200/80 dark:border-zinc-700/70 text-transparent'
+              }`}
+            >
+              <Check size={12} strokeWidth={2.75} />
+            </span>
+          </button>
           <div className="relative lg:hidden">
             <button
               type="button"
               onClick={() => onToggleMenu?.(isMenuOpen ? null : item.id)}
               aria-label={`ตัวเลือก: ${displayName}`}
-              className="w-7 h-7 rounded-lg hover:bg-slate-100 dark:hover:bg-[#282A2C] text-slate-400 hover:text-slate-700 dark:hover:text-[#E3E3E3] flex items-center justify-center transition cursor-pointer"
+              className="w-9 h-9 lg:w-7 lg:h-7 rounded-lg hover:bg-slate-100 dark:hover:bg-[#282A2C] text-slate-400 hover:text-slate-700 dark:hover:text-[#E3E3E3] flex items-center justify-center transition cursor-pointer touch-manipulation"
               title="แก้ไข / ลบ"
             >
-              <MoreVertical size={14} />
+              <MoreVertical size={15} />
             </button>
 
             {isMenuOpen && (

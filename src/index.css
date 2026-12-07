@@ -279,6 +279,10 @@
   background-color: #18191c !important;
   border-color: rgba(39, 39, 42, 0.85) !important;
 }
+.dark .card-minimal-dark,
+[data-theme="dark"] .card-minimal-dark {
+  background-color: #1a1b1e !important;
+}
 
 /* 7. ยกเว้นหน้ากระดาษพิมพ์รายงาน (#printable-report) ให้เป็นสีขาวเสมอ */
 .dark #printable-report,
@@ -602,6 +606,9 @@
 .animate-in.fade-in.slide-in-from-bottom-3 {
   animation: panelEnterSlideUpFade var(--tw-enter-duration, 200ms) cubic-bezier(0.16, 1, 0.3, 1) both;
 }
+.animate-in.fade-in.slide-in-from-right-3 {
+  animation: panelEnterSlideRight4Fade var(--tw-enter-duration, 150ms) cubic-bezier(0.16, 1, 0.3, 1) both;
+}
 .animate-in.fade-in.slide-in-from-right-4 {
   animation: panelEnterSlideRight4Fade var(--tw-enter-duration, 200ms) cubic-bezier(0.16, 1, 0.3, 1) both;
 }
@@ -613,6 +620,9 @@
 }
 .duration-100 {
   --tw-enter-duration: 100ms;
+}
+.duration-150 {
+  --tw-enter-duration: 150ms;
 }
 .duration-200 {
   --tw-enter-duration: 200ms;

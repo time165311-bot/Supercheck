@@ -1,11 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   FileSpreadsheet,
   Check,
   Copy,
   ExternalLink,
   RefreshCw,
-  Sparkles,
   X,
   Code2,
 } from 'lucide-react';
@@ -18,11 +17,12 @@ export interface GoogleSheetsSettingsProps {
   onSave?: (newApiUrl: string, newSheetUrl: string) => void;
   isDark?: boolean;
   onClose?: () => void;
+  embeddedInDrawer?: boolean;
 }
 
 /**
  * GoogleSheetsSettings Component
- * High Contrast, Dark/Light Mode compatible, with Syntax Highlighted GAS V5 Script Preview
+ * Minimal Monochrome style for Light/Dark Mode with clean GAS V5 code block
  */
 export const GoogleSheetsSettings: React.FC<GoogleSheetsSettingsProps> = ({
   sheetUrl = '',
@@ -30,6 +30,7 @@ export const GoogleSheetsSettings: React.FC<GoogleSheetsSettingsProps> = ({
   onSave,
   isDark = true,
   onClose,
+  embeddedInDrawer = false,
 }) => {
   const [inputSheetUrl, setInputSheetUrl] = useState<string>(sheetUrl);
   const [inputApiUrl, setInputApiUrl] = useState<string>(apiUrl);
@@ -38,6 +39,14 @@ export const GoogleSheetsSettings: React.FC<GoogleSheetsSettingsProps> = ({
   const [gasTestResult, setGasTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [savedConfigMsg, setSavedConfigMsg] = useState<boolean>(false);
   const [showScriptPreview, setShowScriptPreview] = useState<boolean>(true);
+
+  useEffect(() => {
+    setInputSheetUrl(sheetUrl);
+  }, [sheetUrl]);
+
+  useEffect(() => {
+    setInputApiUrl(apiUrl);
+  }, [apiUrl]);
 
   const handleSave = () => {
     const trimmedSheet = inputSheetUrl.trim();
@@ -54,7 +63,7 @@ export const GoogleSheetsSettings: React.FC<GoogleSheetsSettingsProps> = ({
       await navigator.clipboard.writeText(GAS_SCRIPT_V5);
       setCopiedGasCode(true);
       setTimeout(() => setCopiedGasCode(false), 4000);
-    } catch (e) {
+    } catch {
       const ta = document.createElement('textarea');
       ta.value = GAS_SCRIPT_V5;
       document.body.appendChild(ta);
@@ -91,55 +100,63 @@ export const GoogleSheetsSettings: React.FC<GoogleSheetsSettingsProps> = ({
 
   return (
     <div
-      className={`w-full p-4 sm:p-5 rounded-2xl border transition-colors ${
-        isDark
-          ? 'bg-[#14161D] border-slate-700 text-white shadow-xl'
-          : 'bg-white border-slate-300 text-slate-900 shadow-lg'
+      className={`w-full transition-colors ${
+        embeddedInDrawer
+          ? isDark
+            ? 'text-zinc-100'
+            : 'text-slate-900'
+          : isDark
+          ? 'p-4 sm:p-5 rounded-2xl border bg-[#141416] border-white/[0.06] text-zinc-100 shadow-xl'
+          : 'p-4 sm:p-5 rounded-2xl border bg-white border-slate-200 text-slate-900 shadow-lg'
       }`}
     >
-      {/* Header */}
-      <div className="flex items-center justify-between pb-3 mb-4 border-b border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-2.5">
-          <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
-            <FileSpreadsheet className="w-5 h-5 text-emerald-500" />
-          </div>
-          <div>
-            <h3
-              className={`font-bold text-sm sm:text-base ${
-                isDark ? 'text-white' : 'text-slate-900'
+      {/* Header (omitted when embedded inside Drawer sub-view which already has a top bar) */}
+      {!embeddedInDrawer && (
+        <div
+          className={`flex items-center justify-between pb-3 mb-4 border-b ${
+            isDark ? 'border-white/[0.06]' : 'border-slate-200'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            <div
+              className={`p-2 rounded-xl border ${
+                isDark
+                  ? 'bg-white/[0.04] border-white/[0.08] text-zinc-200'
+                  : 'bg-slate-100 border-slate-200 text-slate-700'
               }`}
             >
-              ตั้งค่า Google Sheets & Apps Script
-            </h3>
-            <p
-              className={`text-xs font-medium ${
-                isDark ? 'text-slate-300' : 'text-slate-600'
+              <FileSpreadsheet className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className={`font-bold text-sm sm:text-base ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                ตั้งค่า Google Sheets & Apps Script
+              </h3>
+              <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
+                ซิงค์ข้อมูล 4 หมวดอัตโนมัติ
+              </p>
+            </div>
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className={`p-1.5 rounded-full transition-colors cursor-pointer ${
+                isDark
+                  ? 'hover:bg-white/[0.08] text-zinc-400'
+                  : 'hover:bg-slate-100 text-slate-500'
               }`}
             >
-              ซิงค์ข้อมูล 4 หมวดอัตโนมัติ
-            </p>
-          </div>
+              <X className="w-5 h-5" />
+            </button>
+          )}
         </div>
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 transition"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        )}
-      </div>
+      )}
 
       <div className="space-y-4">
         {/* Field 1: Google Sheets URL */}
         <div className="space-y-1.5">
-          <div className="flex justify-between items-center">
-            <label
-              className={`text-xs font-bold ${
-                isDark ? 'text-slate-100' : 'text-slate-900'
-              }`}
-            >
+          <div className="flex justify-between items-center gap-2">
+            <label className={`text-xs font-semibold ${isDark ? 'text-zinc-200' : 'text-slate-800'}`}>
               1. ลิงก์ Google Sheets
             </label>
             {inputSheetUrl && (
@@ -147,9 +164,11 @@ export const GoogleSheetsSettings: React.FC<GoogleSheetsSettingsProps> = ({
                 href={inputSheetUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="text-xs text-blue-500 dark:text-blue-400 hover:underline flex items-center gap-1 font-semibold"
+                className={`text-xs hover:underline flex items-center gap-1 font-medium ${
+                  isDark ? 'text-zinc-300' : 'text-slate-700'
+                }`}
               >
-                <span>เปิดดูชีตจริง</span>
+                <span>เปิดดูชีต</span>
                 <ExternalLink size={12} />
               </a>
             )}
@@ -159,10 +178,10 @@ export const GoogleSheetsSettings: React.FC<GoogleSheetsSettingsProps> = ({
             value={inputSheetUrl}
             onChange={(e) => setInputSheetUrl(e.target.value)}
             placeholder="https://docs.google.com/spreadsheets/d/..."
-            className={`w-full px-3.5 py-2.5 text-xs rounded-xl border outline-none focus:ring-2 focus:ring-blue-500 transition font-mono ${
+            className={`w-full px-3.5 py-2.5 text-xs rounded-xl border outline-none transition-colors font-mono ${
               isDark
-                ? 'bg-[#0E0F14] border-slate-700 text-slate-100 placeholder-slate-500'
-                : 'bg-slate-50 border-slate-300 text-slate-900 placeholder-slate-400'
+                ? 'bg-white/[0.04] border-white/[0.08] text-zinc-100 placeholder:text-zinc-500 focus:border-white/25'
+                : 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-slate-500'
             }`}
           />
         </div>
@@ -170,30 +189,19 @@ export const GoogleSheetsSettings: React.FC<GoogleSheetsSettingsProps> = ({
         {/* Field 2: Google Apps Script Web App URL */}
         <div className="space-y-1.5">
           <div className="flex justify-between items-center flex-wrap gap-1">
-            <label
-              className={`text-xs font-bold ${
-                isDark ? 'text-slate-100' : 'text-slate-900'
-              }`}
-            >
+            <label className={`text-xs font-semibold ${isDark ? 'text-zinc-200' : 'text-slate-800'}`}>
               2. Apps Script Web App URL (/exec)
             </label>
             <button
               type="button"
               onClick={handleTestGas}
               disabled={isTestingGas || !inputApiUrl.trim()}
-              className="text-xs text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 font-bold disabled:opacity-40 cursor-pointer"
+              className={`text-xs hover:underline flex items-center gap-1.5 font-medium disabled:opacity-40 cursor-pointer ${
+                isDark ? 'text-zinc-300' : 'text-slate-700'
+              }`}
             >
-              {isTestingGas ? (
-                <>
-                  <RefreshCw size={12} className="animate-spin" />
-                  <span>กำลังทดสอบ...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles size={12} />
-                  <span>ทดสอบการเชื่อมต่อ</span>
-                </>
-              )}
+              <RefreshCw size={12} className={isTestingGas ? 'animate-spin' : ''} />
+              <span>{isTestingGas ? 'กำลังทดสอบ...' : 'ทดสอบการเชื่อมต่อ'}</span>
             </button>
           </div>
           <input
@@ -201,124 +209,148 @@ export const GoogleSheetsSettings: React.FC<GoogleSheetsSettingsProps> = ({
             value={inputApiUrl}
             onChange={(e) => setInputApiUrl(e.target.value)}
             placeholder="https://script.google.com/macros/s/.../exec"
-            className={`w-full px-3.5 py-2.5 text-xs rounded-xl border outline-none focus:ring-2 focus:ring-blue-500 transition font-mono ${
+            className={`w-full px-3.5 py-2.5 text-xs rounded-xl border outline-none transition-colors font-mono ${
               isDark
-                ? 'bg-[#0E0F14] border-slate-700 text-slate-100 placeholder-slate-500'
-                : 'bg-slate-50 border-slate-300 text-slate-900 placeholder-slate-400'
+                ? 'bg-white/[0.04] border-white/[0.08] text-zinc-100 placeholder:text-zinc-500 focus:border-white/25'
+                : 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-slate-500'
             }`}
           />
           {gasTestResult && (
             <div
-              className={`p-2.5 rounded-xl text-xs font-bold flex items-center gap-2 mt-1.5 ${
+              className={`p-2.5 rounded-xl text-xs font-medium flex items-center gap-2 mt-1.5 border ${
                 gasTestResult.ok
-                  ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
-                  : 'bg-rose-50 text-rose-900 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-300 dark:border-rose-700'
+                  ? isDark
+                    ? 'bg-white/[0.04] border-white/[0.1] text-zinc-200'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : isDark
+                  ? 'bg-rose-500/10 border-rose-500/20 text-rose-300'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
               }`}
             >
-              {gasTestResult.ok ? <Check size={14} /> : <X size={14} />}
+              {gasTestResult.ok ? (
+                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+              ) : (
+                <X size={14} className="shrink-0" />
+              )}
               <span>{gasTestResult.msg}</span>
             </div>
           )}
         </div>
 
-        {/* Buttons Row */}
-        <div className="grid grid-cols-2 gap-3 pt-1">
+        {/* Monochrome Buttons Row */}
+        <div className="grid grid-cols-2 gap-2.5 pt-1">
           <button
             type="button"
             onClick={handleSave}
-            className="py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md transition flex items-center justify-center gap-2 cursor-pointer active:scale-95"
+            className={`py-2.5 px-3 rounded-xl font-semibold text-xs transition-colors flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] ${
+              isDark
+                ? 'keep-white-surface bg-white hover:bg-zinc-200 text-zinc-950'
+                : 'bg-zinc-900 hover:bg-zinc-800 text-white'
+            }`}
           >
             <Check size={15} />
-            <span>{savedConfigMsg ? '✓ บันทึกสำเร็จแล้ว!' : '💾 บันทึกการตั้งค่า'}</span>
+            <span>{savedConfigMsg ? 'บันทึกสำเร็จ' : 'บันทึกการตั้งค่า'}</span>
           </button>
 
           <button
             type="button"
             onClick={handleCopyGasCode}
-            className={`py-2.5 px-3 rounded-xl border font-bold text-xs shadow-xs transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 ${
+            className={`py-2.5 px-3 rounded-xl border font-semibold text-xs transition-colors flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] ${
               isDark
-                ? 'bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700'
-                : 'bg-slate-100 border-slate-300 text-slate-900 hover:bg-slate-200'
+                ? 'bg-white/[0.05] hover:bg-white/[0.09] border-white/[0.08] text-zinc-200'
+                : 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-900'
             }`}
           >
-            {copiedGasCode ? <Check size={15} className="text-emerald-500" /> : <Copy size={15} />}
-            <span>{copiedGasCode ? '✓ คัดลอกโค้ดแล้ว' : 'คัดลอกโค้ด GAS V5'}</span>
+            {copiedGasCode ? <Check size={15} className="text-emerald-400" /> : <Copy size={15} />}
+            <span>{copiedGasCode ? 'คัดลอกแล้ว' : 'คัดลอกโค้ด V5'}</span>
           </button>
         </div>
 
-        {/* Syntax Highlighted Code Preview Block */}
+        {/* Clean Monochrome Code Preview Block */}
         <div className="pt-2">
           <div className="flex items-center justify-between mb-2">
             <span
-              className={`text-xs font-bold flex items-center gap-1.5 ${
-                isDark ? 'text-slate-200' : 'text-slate-800'
+              className={`text-xs font-semibold flex items-center gap-1.5 ${
+                isDark ? 'text-zinc-300' : 'text-slate-700'
               }`}
             >
-              <Code2 size={14} className="text-emerald-500" />
+              <Code2 size={14} className={isDark ? 'text-zinc-400' : 'text-slate-500'} />
               <span>โค้ด Apps Script V5</span>
             </span>
             <button
               type="button"
               onClick={() => setShowScriptPreview(!showScriptPreview)}
-              className="text-xs text-blue-500 hover:underline cursor-pointer font-semibold"
+              className={`text-xs hover:underline cursor-pointer font-medium ${
+                isDark ? 'text-zinc-400 hover:text-zinc-200' : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              {showScriptPreview ? 'ย่อโค้ด' : 'ขยายดูโค้ด'}
+              {showScriptPreview ? 'ซ่อนโค้ด' : 'แสดงโค้ด'}
             </button>
           </div>
 
           {showScriptPreview && (
-            <div className="rounded-xl overflow-hidden border border-slate-800 bg-[#0B0F19] text-xs font-mono shadow-inner">
-              <div className="bg-[#131B2E] px-3 py-1.5 border-b border-slate-800 flex justify-between items-center text-[11px] text-slate-400">
-                <span className="font-semibold text-cyan-300">Code.gs (Apps Script V5)</span>
-                <span className="text-[10px] text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-800/80">
-                  Ready to Deploy
-                </span>
+            <div
+              className={`rounded-2xl overflow-hidden border text-xs font-mono ${
+                isDark
+                  ? 'border-white/[0.08] bg-[#0B0B0D]'
+                  : 'border-slate-200 bg-zinc-950'
+              }`}
+            >
+              <div
+                className={`px-3.5 py-2 border-b flex justify-between items-center text-[11px] ${
+                  isDark
+                    ? 'bg-white/[0.03] border-white/[0.06] text-zinc-300'
+                    : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+                }`}
+              >
+                <span className="font-medium text-zinc-200">Code.gs (Apps Script V5)</span>
+                <span className="text-[10px] text-zinc-400">พร้อมใช้งาน</span>
               </div>
-              <div className="p-3 max-h-48 overflow-y-auto space-y-1 text-[11px] leading-relaxed selection:bg-blue-600 selection:text-white">
-                <p className="text-slate-400">// --- 1. Main Entry Points: doGet & doPost ---</p>
+              <div className="p-3.5 max-h-52 overflow-y-auto space-y-1 text-[11px] leading-relaxed text-zinc-300 selection:bg-white/20 selection:text-white">
+                <p className="text-zinc-500">// --- 1. Main Entry Points: doGet & doPost ---</p>
                 <p>
-                  <span className="text-purple-400">function</span>{' '}
-                  <span className="text-emerald-300">doGet</span>(e) &#123;{' '}
-                  <span className="text-purple-400">return</span>{' '}
-                  <span className="text-cyan-300">ok_</span>(&#123; status:{' '}
-                  <span className="text-orange-300">'online'</span>, version:{' '}
-                  <span className="text-orange-300">'5.0'</span> &#125;); &#125;
+                  <span className="text-zinc-400">function</span>{' '}
+                  <span className="text-white font-semibold">doGet</span>(e) &#123;{' '}
+                  <span className="text-zinc-400">return</span>{' '}
+                  <span className="text-zinc-200">ok_</span>(&#123; status:{' '}
+                  <span className="text-zinc-300">'online'</span>, version:{' '}
+                  <span className="text-zinc-300">'5.0'</span> &#125;); &#125;
                 </p>
                 <p>
-                  <span className="text-purple-400">function</span>{' '}
-                  <span className="text-emerald-300">doPost</span>(e) &#123;
+                  <span className="text-zinc-400">function</span>{' '}
+                  <span className="text-white font-semibold">doPost</span>(e) &#123;
                 </p>
                 <p className="pl-4">
-                  <span className="text-purple-400">var</span> data = JSON.
-                  <span className="text-cyan-300">parse</span>(e.postData.contents);
+                  <span className="text-zinc-400">var</span> data = JSON.
+                  <span className="text-zinc-200">parse</span>(e.postData.contents);
                 </p>
-                <p className="pl-4 text-slate-400">// ตรวจสอบประเภทและแยกบันทึกตามหมวดอัตโนมัติ</p>
+                <p className="pl-4 text-zinc-500">// ตรวจสอบประเภทและแยกบันทึกตามหมวดอัตโนมัติ</p>
                 <p className="pl-4">
-                  <span className="text-purple-400">if</span> (data.type ==={' '}
-                  <span className="text-orange-300">'eq'</span>) writeEquipmentReport_(ss, data);
-                </p>
-                <p className="pl-4">
-                  <span className="text-purple-400">else if</span> (data.type ==={' '}
-                  <span className="text-orange-300">'bag'</span>) writeEmergencyReport_(ss, data,{' '}
-                  <span className="text-orange-300">'bag'</span>);
+                  <span className="text-zinc-400">if</span> (data.type ==={' '}
+                  <span className="text-zinc-300">'eq'</span>) writeEquipmentReport_(ss, data);
                 </p>
                 <p className="pl-4">
-                  <span className="text-purple-400">else if</span> (data.type ==={' '}
-                  <span className="text-orange-300">'cart'</span>) writeEmergencyReport_(ss, data,{' '}
-                  <span className="text-orange-300">'cart'</span>);
+                  <span className="text-zinc-400">else if</span> (data.type ==={' '}
+                  <span className="text-zinc-300">'bag'</span>) writeEmergencyReport_(ss, data,{' '}
+                  <span className="text-zinc-300">'bag'</span>);
                 </p>
                 <p className="pl-4">
-                  <span className="text-purple-400">else if</span> (data.type ==={' '}
-                  <span className="text-orange-300">'drug'</span>) writeDrugReport_(ss, data);
+                  <span className="text-zinc-400">else if</span> (data.type ==={' '}
+                  <span className="text-zinc-300">'cart'</span>) writeEmergencyReport_(ss, data,{' '}
+                  <span className="text-zinc-300">'cart'</span>);
                 </p>
                 <p className="pl-4">
-                  <span className="text-purple-400">return</span>{' '}
-                  <span className="text-cyan-300">ok_</span>(&#123; message:{' '}
-                  <span className="text-orange-300">'บันทึกข้อมูลเรียบร้อยแล้ว'</span> &#125;);
+                  <span className="text-zinc-400">else if</span> (data.type ==={' '}
+                  <span className="text-zinc-300">'drug'</span>) writeDrugReport_(ss, data);
+                </p>
+                <p className="pl-4">
+                  <span className="text-zinc-400">return</span>{' '}
+                  <span className="text-zinc-200">ok_</span>(&#123; message:{' '}
+                  <span className="text-zinc-300">'บันทึกข้อมูลเรียบร้อยแล้ว'</span> &#125;);
                 </p>
                 <p>&#125;</p>
-                <p className="text-slate-400 mt-2">// ฟังก์ชันสร้าง Sheet ย่อยอัตโนมัติ: getUniqueSheet_(ss, baseName)</p>
-                <p className="text-slate-400">// ปรับตั้งหน้ากระดาษ A4 Landscape + ตีกรอบเส้นขอบดำคมชัด</p>
+                <p className="text-zinc-500 mt-2">// ฟังก์ชันสร้าง Sheet ย่อยอัตโนมัติ: getUniqueSheet_(ss, baseName)</p>
+                <p className="text-zinc-500">// ปรับตั้งหน้ากระดาษ A4 Landscape + ตีกรอบเส้นขอบดำคมชัด</p>
               </div>
             </div>
           )}

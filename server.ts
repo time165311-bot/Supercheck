@@ -109,15 +109,14 @@ async function startServer() {
   const distDir = path.resolve(ROOT_DIR, 'dist');
   const hasDist = fs.existsSync(distDir) && fs.existsSync(path.join(distDir, 'index.html'));
   const kService = String(process.env.K_SERVICE || '').trim();
-  const isDevSandbox = kService.startsWith('ais-dev-');
-  const isCloudRun = Boolean((kService || process.env.K_REVISION) && !isDevSandbox);
+  const kRevision = String(process.env.K_REVISION || '').trim();
+  const isCloudRun = Boolean(kService || kRevision);
+
+  // Dev mode is exclusively active when running via `npm run dev` or explicit `--dev` argument
   const isExplicitDev =
-    !isCloudRun &&
-    process.env.npm_lifecycle_event !== 'start' &&
-    process.env.NODE_ENV !== 'production' &&
-    (process.env.npm_lifecycle_event === 'dev' ||
-      process.argv.includes('--dev') ||
-      (process.env.NODE_ENV === 'development' && (isDevSandbox || !hasDist)));
+    process.env.npm_lifecycle_event === 'dev' ||
+    process.argv.includes('--dev') ||
+    (!hasDist && !isCloudRun && process.env.NODE_ENV !== 'production');
 
   console.log(
     `[Server] Booting on port ${PORT} (mode=${isExplicitDev ? 'dev' : 'prod'}, hasDist=${hasDist}, cloudRun=${isCloudRun})`

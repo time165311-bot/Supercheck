@@ -544,59 +544,88 @@ export const buildStandard22BagListConfig = (): ListConfig => {
 };
 
 // ==========================================
-// 2. รายการอุปกรณ์ รถ Emergency (CAR)
+// 2. รายการอุปกรณ์ รถ Emergency (CAR - มาตรฐาน 44 รายการ)
 // ==========================================
-export const EMERGENCY_CAR_MASTER_ITEMS = [
-  // --- หมวดที่ 1: อุปกรณ์สำหรับใส่ท่อช่วยหายใจ ---
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 101, name: '1. Laryngoscope + blade No. 1, 2', amount: 'อย่างละ 1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 102, name: 'Laryngoscope + blade No. 3, 4', amount: 'อย่างละ 1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 103, name: '2. Endotracheal tube No. 4, 5, 5.5, 6', amount: 'อย่างละ 1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 104, name: 'Endotracheal tube No. 6.5, 7', amount: 'อย่างละ 1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 105, name: 'Endotracheal tube No. 7.5', amount: '1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 106, name: '3. LMA No. 2, 3, 4', amount: 'อย่างละ 1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 107, name: '4. Oral airway No. 2, 3, 4', amount: 'อย่างละ 1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 108, name: '5. Nasal airway No. 6.5, 7, 7.5', amount: 'อย่างละ 1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 109, name: '6. Ambu bag (เด็ก, ผู้ใหญ่)', amount: 'อย่างละ 1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 110, name: '7. Face Mask No. 1, 2', amount: 'อย่างละ 1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 111, name: 'Face Mask No. 3, 4', amount: 'อย่างละ 1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 112, name: '8. O2 Cannula (ผู้ใหญ่)', amount: '1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 113, name: '9. O2 mask (เด็ก, ผู้ใหญ่)', amount: 'อย่างละ 1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 114, name: '10. Set พ่นยา', amount: '1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 115, name: '11. สายท่อออกซิเจน', amount: '1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 116, name: '12. สาย Suction No. 10, 12, 14', amount: 'อย่างละ 1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 117, name: '13. Stylet (ใหญ่, กลาง, เล็ก)', amount: 'อย่างละ 1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 118, name: '14. Magill Forceps', amount: '1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 119, name: '15. K-Y jelly', amount: '1 หลอด', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 120, name: '16. Tape สำหรับยึดท่อช่วยหายใจ', amount: '4 เส้น', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 121, name: '17. Syringe blow cuff', amount: '2 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ', id: 122, name: '18. Stethoscope', amount: '1 อัน', defaultExp: '' },
+export const buildStandard44CrashCartItems = () => {
+  const air = 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ';
+  const iv = 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ';
+  const ready = 'วัสดุและอุปกรณ์เตรียมพร้อมใช้';
 
-  // --- หมวดที่ 2: อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ ---
-  { category: 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ', id: 201, name: '1. IV Catheter No. 18, 20', amount: 'อย่างละ 2 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ', id: 202, name: 'IV Catheter No. 22, 24', amount: 'อย่างละ 2 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ', id: 203, name: '2. IV Set (ใหญ่, เล็ก)', amount: 'อย่างละ 2 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ', id: 204, name: '3. Three way', amount: '3 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ', id: 205, name: '4. Tourniquet, ไม้บล็อก, Transpore', amount: 'อย่างละ 1 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ', id: 206, name: '5. Extension tube (ผู้ใหญ่, เด็ก) / Extension with T', amount: 'อย่างละ 1 อัน / 3 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ', id: 207, name: '6. เข็มเปิดยา No. 18, 20, 22', amount: 'อย่างละ 2 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ', id: 208, name: 'เข็มฉีดยา No. 22, 24', amount: 'อย่างละ 5 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ', id: 209, name: '7. Syringe ขนาด 3, 5, 10 cc', amount: 'อย่างละ 5 อัน', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ', id: 210, name: '8. สำลีสะอาด, เข็ม', amount: '1 กระปุก, 1 เส้น', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ', id: 211, name: '9. Alcohol', amount: '2 ขวด', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ', id: 212, name: '10. 5% D/N/2 500 ML', amount: '1 bag', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ', id: 213, name: '11. 0.9% NSS 1000 ML', amount: '1 bag', defaultExp: '' },
-  { category: 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ', id: 214, name: '12. Acetar 1000 ML / 5% D/W 500ml', amount: '1 bag / 3 bag', defaultExp: '' },
+  return [
+    // --- หมวดที่ 1: อุปกรณ์สำหรับใส่ท่อช่วยหายใจ (22 รายการ) ---
+    { id: 'CART-01', code: 'CART-01', no: '1', groupName: air, category: air, location: air, type: 'cart', name: '1. Laryngoscope + blade No. 1, 2', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'ชุดส่องกล่องเสียงด้ามพร้อมใบมีดเบอร์ 1 และ 2', source: 'เงินบำรุง', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-02', code: 'CART-02', no: '2', groupName: air, category: air, location: air, type: 'cart', name: 'Laryngoscope + blade No. 3, 4', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'ชุดส่องกล่องเสียงด้ามพร้อมใบมีดเบอร์ 3 และ 4', source: 'เงินบำรุง', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-03', code: 'CART-03', no: '3', groupName: air, category: air, location: air, type: 'cart', name: '2. Endotracheal tube No. 4, 5, 5.5, 6', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'ท่อช่วยหายใจเด็ก-ผู้ใหญ่ขนาดเล็กปลอดเชื้อ', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(180), img: '' },
+    { id: 'CART-04', code: 'CART-04', no: '4', groupName: air, category: air, location: air, type: 'cart', name: 'Endotracheal tube No. 6.5, 7', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'ท่อช่วยหายใจผู้ใหญ่เบอร์ 6.5 และ 7.0 ชนิดมี cuff', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(210), img: '' },
+    { id: 'CART-05', code: 'CART-05', no: '5', groupName: air, category: air, location: air, type: 'cart', name: 'Endotracheal tube No. 7.5', qty: '1 อัน', unitText: '1 อัน', spec: 'ท่อช่วยหายใจผู้ใหญ่เบอร์ 7.5 ชนิดมี cuff ปลอดเชื้อ', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(240), img: '' },
+    { id: 'CART-06', code: 'CART-06', no: '6', groupName: air, category: air, location: air, type: 'cart', name: '3. LMA No. 2, 3, 4', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'หน้ากากครอบกล่องเสียง LMA เบอร์ 2, 3, 4', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(150), img: '' },
+    { id: 'CART-07', code: 'CART-07', no: '7', groupName: air, category: air, location: air, type: 'cart', name: '4. Oral airway No. 2, 3, 4', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'ท่อเปิดทางเดินหายใจทางปากเบอร์ 2, 3, 4', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(300), img: '' },
+    { id: 'CART-08', code: 'CART-08', no: '8', groupName: air, category: air, location: air, type: 'cart', name: '5. Nasal airway No. 6.5, 7, 7.5', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'ท่อเปิดทางเดินหายใจทางจมูกเบอร์ 6.5, 7, 7.5', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(270), img: '' },
+    { id: 'CART-09', code: 'CART-09', no: '9', groupName: air, category: air, location: air, type: 'cart', name: '6. Ambu bag (เด็ก, ผู้ใหญ่)', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'ลูกสูบช่วยหายใจกู้ชีพพร้อมถุงสำรองออกซิเจน', source: 'เงินงบประมาณ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-10', code: 'CART-10', no: '10', groupName: air, category: air, location: air, type: 'cart', name: '7. Face Mask No. 1, 2', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'หน้ากากครอบจมูกและปากขนาดเด็กเบอร์ 1, 2', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-11', code: 'CART-11', no: '11', groupName: air, category: air, location: air, type: 'cart', name: 'Face Mask No. 3, 4', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'หน้ากากครอบจมูกและปากขนาดผู้ใหญ่เบอร์ 3, 4', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-12', code: 'CART-12', no: '12', groupName: air, category: air, location: air, type: 'cart', name: '8. O2 Cannula (ผู้ใหญ่)', qty: '1 อัน', unitText: '1 อัน', spec: 'สายออกซิเจนแคนนูลาสำหรับผู้ใหญ่', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(180), img: '' },
+    { id: 'CART-13', code: 'CART-13', no: '13', groupName: air, category: air, location: air, type: 'cart', name: '9. O2 mask (เด็ก, ผู้ใหญ่)', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'หน้ากากให้ออกซิเจนชนิดเด็กและผู้ใหญ่', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(240), img: '' },
+    { id: 'CART-14', code: 'CART-14', no: '14', groupName: air, category: air, location: air, type: 'cart', name: '10. Set พ่นยา', qty: '1 อัน', unitText: '1 อัน', spec: 'ชุดอุปกรณ์สำหรับพ่นยาขยายหลอดลม (Nebulizer kit)', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(120), img: '' },
+    { id: 'CART-15', code: 'CART-15', no: '15', groupName: air, category: air, location: air, type: 'cart', name: '11. สายท่อออกซิเจน', qty: '1 อัน', unitText: '1 อัน', spec: 'สายท่อยางต่อถังออกซิเจน', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-16', code: 'CART-16', no: '16', groupName: air, category: air, location: air, type: 'cart', name: '12. สาย Suction No. 10, 12, 14', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'สายดูดเสมหะปลอดเชื้อเบอร์ 10, 12, 14', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(200), img: '' },
+    { id: 'CART-17', code: 'CART-17', no: '17', groupName: air, category: air, location: air, type: 'cart', name: '13. Stylet (ใหญ่, กลาง, เล็ก)', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'ลวดนำทางท่อช่วยหายใจ (ใหญ่, กลาง, เล็ก)', source: 'เงินบำรุง', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-18', code: 'CART-18', no: '18', groupName: air, category: air, location: air, type: 'cart', name: '14. Magill Forceps', qty: '1 อัน', unitText: '1 อัน', spec: 'คีมคีบสิ่งแปลกปลอมในทางเดินหายใจสเตนเลส', source: 'เงินบำรุง', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-19', code: 'CART-19', no: '19', groupName: air, category: air, location: air, type: 'cart', name: '15. K-Y jelly', qty: '1 หลอด', unitText: '1 หลอด', spec: 'เจลหล่อลื่นปลอดเชื้อชนิดซอง/หลอด', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(150), img: '' },
+    { id: 'CART-20', code: 'CART-20', no: '20', groupName: air, category: air, location: air, type: 'cart', name: '16. Tape สำหรับยึดท่อช่วยหายใจ', qty: '4 เส้น', unitText: '4 เส้น', spec: 'สายยาง/เทปรัดยึดท่อช่วยหายใจ', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-21', code: 'CART-21', no: '21', groupName: air, category: air, location: air, type: 'cart', name: '17. Syringe blow cuff', qty: '2 อัน', unitText: '2 อัน', spec: 'กระบอกฉีดยาสำหรับสูบลม cuff ETT', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-22', code: 'CART-22', no: '22', groupName: air, category: air, location: air, type: 'cart', name: '18. Stethoscope', qty: '1 อัน', unitText: '1 อัน', spec: 'หูฟังตรวจฟังเสียงปอดและหัวใจ', source: 'เงินบำรุง', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
 
-  // --- หมวดที่ 3: วัสดุและอุปกรณ์เตรียมพร้อมใช้ ---
-  { category: 'วัสดุและอุปกรณ์เตรียมพร้อมใช้', id: 301, name: '13. ไม้ต้มแก้ว', amount: '3 amp', defaultExp: '' },
-  { category: 'วัสดุและอุปกรณ์เตรียมพร้อมใช้', id: 302, name: '1. เครื่องวัดสัญญาณชีพ', amount: '1 เครื่อง', defaultExp: '' },
-  { category: 'วัสดุและอุปกรณ์เตรียมพร้อมใช้', id: 303, name: '2. เครื่องดูดเสมหะ', amount: '1 เครื่อง', defaultExp: '' },
-  { category: 'วัสดุและอุปกรณ์เตรียมพร้อมใช้', id: 304, name: '3. Flow meter', amount: '1 อัน', defaultExp: '' },
-  { category: 'วัสดุและอุปกรณ์เตรียมพร้อมใช้', id: 305, name: '4. O2 tank (ถังออกซิเจน)', amount: '2 tank', defaultExp: '' },
-  { category: 'วัสดุและอุปกรณ์เตรียมพร้อมใช้', id: 306, name: '5. เครื่อง Defibrillator', amount: '1 เครื่อง', defaultExp: '' },
-  { category: 'วัสดุและอุปกรณ์เตรียมพร้อมใช้', id: 307, name: '6. กระเป๋ายาลูกหมาก Emergency drug', amount: '1 กล่อง', defaultExp: '' },
-  { category: 'วัสดุและอุปกรณ์เตรียมพร้อมใช้', id: 308, name: '7. กล่องยาสมุนไพร High alert and urgency drug', amount: '1 กล่อง', defaultExp: '' }
-];
+    // --- หมวดที่ 2: อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ (14 รายการ) ---
+    { id: 'CART-23', code: 'CART-23', no: '23', groupName: iv, category: iv, location: iv, type: 'cart', name: '1. IV Catheter No. 18, 20', qty: 'อย่างละ 2 อัน', unitText: 'อย่างละ 2 อัน', spec: 'เข็มเปิดเส้นหลอดเลือดดำเบอร์ 18 และ 20', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(90), img: '' },
+    { id: 'CART-24', code: 'CART-24', no: '24', groupName: iv, category: iv, location: iv, type: 'cart', name: 'IV Catheter No. 22, 24', qty: 'อย่างละ 2 อัน', unitText: 'อย่างละ 2 อัน', spec: 'เข็มเปิดเส้นหลอดเลือดดำเบอร์ 22 และ 24', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(120), img: '' },
+    { id: 'CART-25', code: 'CART-25', no: '25', groupName: iv, category: iv, location: iv, type: 'cart', name: '2. IV Set (ใหญ่, เล็ก)', qty: 'อย่างละ 2 อัน', unitText: 'อย่างละ 2 อัน', spec: 'ชุดให้สารน้ำทางหลอดเลือดดำ (หยดมาตรฐานและไมโคร)', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(180), img: '' },
+    { id: 'CART-26', code: 'CART-26', no: '26', groupName: iv, category: iv, location: iv, type: 'cart', name: '3. Three way', qty: '3 อัน', unitText: '3 อัน', spec: 'ข้อต่อ 3 ทางสำหรับให้สารน้ำและยา', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(210), img: '' },
+    { id: 'CART-27', code: 'CART-27', no: '27', groupName: iv, category: iv, location: iv, type: 'cart', name: '4. Tourniquet, ไม้บล็อก, Transpore', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'สายรัดแขน ไม้บล็อกแขน และพลาสเตอร์ทรานสพอร์', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-28', code: 'CART-28', no: '28', groupName: iv, category: iv, location: iv, type: 'cart', name: '5. Extension tube (ผู้ใหญ่, เด็ก) / Extension with T', qty: 'อย่างละ 1 อัน / 3 อัน', unitText: 'อย่างละ 1 อัน / 3 อัน', spec: 'สายต่อเพิ่มความยาวให้สารน้ำผู้ใหญ่และเด็ก', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(140), img: '' },
+    { id: 'CART-29', code: 'CART-29', no: '29', groupName: iv, category: iv, location: iv, type: 'cart', name: '6. เข็มเปิดยา No. 18, 20, 22', qty: 'อย่างละ 2 อัน', unitText: 'อย่างละ 2 อัน', spec: 'เข็มดูดยาเบอร์ 18, 20, 22 ปลอดเชื้อ', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(180), img: '' },
+    { id: 'CART-30', code: 'CART-30', no: '30', groupName: iv, category: iv, location: iv, type: 'cart', name: 'เข็มฉีดยา No. 22, 24', qty: 'อย่างละ 5 อัน', unitText: 'อย่างละ 5 อัน', spec: 'เข็มฉีดยาเบอร์ 22 และ 24 ปลอดเชื้อ', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(180), img: '' },
+    { id: 'CART-31', code: 'CART-31', no: '31', groupName: iv, category: iv, location: iv, type: 'cart', name: '7. Syringe ขนาด 3, 5, 10 cc', qty: 'อย่างละ 5 อัน', unitText: 'อย่างละ 5 อัน', spec: 'กระบอกฉีดยาปลอดเชื้อขนาด 3, 5, 10 มล.', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(240), img: '' },
+    { id: 'CART-32', code: 'CART-32', no: '32', groupName: iv, category: iv, location: iv, type: 'cart', name: '8. สำลีสะอาด, ก๊อซ (Gauze)', qty: '1 กระปุก, 1 ห่อ', unitText: '1 กระปุก, 1 ห่อ', spec: 'สำลีสะอาดและผ้าก๊อซปลอดเชื้อสำหรับทำแผล/เปิดเส้น', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(60), img: '' },
+    { id: 'CART-33', code: 'CART-33', no: '33', groupName: iv, category: iv, location: iv, type: 'cart', name: '9. Alcohol', qty: '2 ขวด', unitText: '2 ขวด', spec: 'เอทิลแอลกอฮอล์ 70% ฆ่าเชื้อขวดขนาด 450 มล.', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(150), img: '' },
+    { id: 'CART-34', code: 'CART-34', no: '34', groupName: iv, category: iv, location: iv, type: 'cart', name: '10. 5% D/N/2 500 ML', qty: '1 bag', unitText: '1 bag', spec: 'สารน้ำ 5% Dextrose in 0.45% NaCl ขนาด 500 มล.', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(120), img: '' },
+    { id: 'CART-35', code: 'CART-35', no: '35', groupName: iv, category: iv, location: iv, type: 'cart', name: '11. 0.9% NSS 1000 ML', qty: '1 bag', unitText: '1 bag', spec: 'สารน้ำ 0.9% Normal Saline Solution 1,000 มล.', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(150), img: '' },
+    { id: 'CART-36', code: 'CART-36', no: '36', groupName: iv, category: iv, location: iv, type: 'cart', name: '12. Acetar 1000 ML / 5% D/W 500ml', qty: '1 bag / 3 bag', unitText: '1 bag / 3 bag', spec: 'สารน้ำ Acetar 1,000 มล. และ 5% Dextrose in Water 500 มล.', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(180), img: '' },
+
+    // --- หมวดที่ 3: วัสดุและอุปกรณ์เตรียมพร้อมใช้ (8 รายการ) ---
+    { id: 'CART-37', code: 'CART-37', no: '37', groupName: ready, category: ready, location: ready, type: 'cart', name: '1. เครื่องวัดสัญญาณชีพ', qty: '1 เครื่อง', unitText: '1 เครื่อง', spec: 'เครื่องติดตามสัญญาณชีพผู้ป่วย (Vital Signs Monitor)', source: 'เงินงบประมาณ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-38', code: 'CART-38', no: '38', groupName: ready, category: ready, location: ready, type: 'cart', name: '2. เครื่องดูดเสมหะ', qty: '1 เครื่อง', unitText: '1 เครื่อง', spec: 'เครื่องดูดเสมหะชนิดเคลื่อนย้ายได้พร้อมกระบอกรองรับ', source: 'เงินงบประมาณ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-39', code: 'CART-39', no: '39', groupName: ready, category: ready, location: ready, type: 'cart', name: '3. Flow meter', qty: '1 อัน', unitText: '1 อัน', spec: 'อุปกรณ์ควบคุมอัตราการไหลของออกซิเจน', source: 'เงินบำรุง', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-40', code: 'CART-40', no: '40', groupName: ready, category: ready, location: ready, type: 'cart', name: '4. O2 tank (ถังออกซิเจน)', qty: '2 tank', unitText: '2 tank', spec: 'ถังออกซิเจนสำรองประจำรถ ปริมาณแรงดันไม่ต่ำกว่า 500 PSI (บันทึกค่าถัง 1/ถัง 2 เช่น 1400/1700)', source: 'เงินบำรุง', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-41', code: 'CART-41', no: '41', groupName: ready, category: ready, location: ready, type: 'cart', name: '5. เครื่อง Defibrillator', qty: '1 เครื่อง', unitText: '1 เครื่อง', spec: 'เครื่องกระตุกหัวใจไฟฟ้า Biphasic พร้อม Paddle', source: 'เงินงบประมาณ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-42', code: 'CART-42', no: '42', groupName: ready, category: ready, location: ready, type: 'cart', name: '6. กล่องยาฉุกเฉิน (Emergency Drug Box)', qty: '1 กล่อง', unitText: '1 กล่อง', spec: 'กล่องยากู้ชีพฉุกเฉินปิดผนึกพร้อมใช้งาน', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(90), img: '' },
+    { id: 'CART-43', code: 'CART-43', no: '43', groupName: ready, category: ready, location: ready, type: 'cart', name: '7. กล่องยาความเสี่ยงสูงและยาเร่งด่วน (High Alert & Urgency Drug)', qty: '1 กล่อง', unitText: '1 กล่อง', spec: 'กล่องยาที่มีความเสี่ยงสูงและยาเร่งด่วน', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(120), img: '' },
+    { id: 'CART-44', code: 'CART-44', no: '44', groupName: ready, category: ready, location: ready, type: 'cart', name: '8. ใบเลื่อยตัดแอมพูล / มีดตัดแก้ว (Ampoule Cutter)', qty: '3 อัน', unitText: '3 อัน', spec: 'อุปกรณ์ตัดหลอดยาแก้วฉุกเฉินปลอดอันตราย', source: 'พัสดุทั่วไป', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+  ];
+};
+
+export const INITIAL_CRASH_CART_ITEMS = buildStandard44CrashCartItems();
+
+export const EMERGENCY_CAR_MASTER_ITEMS = buildStandard44CrashCartItems().map((it, idx) => ({
+  category: it.groupName,
+  id: idx + 1,
+  name: it.name,
+  amount: it.qty,
+  defaultExp: it.exp,
+}));
+
+export const buildStandard44CrashCartListConfig = (): ListConfig => {
+  const groups: Record<string, any[]> = {};
+  buildStandard44CrashCartItems().forEach(({ groupName, ...item }) => {
+    if (!groups[groupName]) groups[groupName] = [];
+    groups[groupName].push(item);
+  });
+  return {
+    title: 'เช็ครถอีเมอร์เจนซี่',
+    sheet: 'รถ Emergency',
+    groups,
+  };
+};
 
 export const DEFAULT_LISTS: Record<'bag' | 'cart' | string, ListConfig> = {
   ambulance: {
@@ -626,62 +655,7 @@ export const DEFAULT_LISTS: Record<'bag' | 'cart' | string, ListConfig> = {
     },
   },
   bag: buildStandard22BagListConfig(),
-  cart: {
-    title: 'เช็ครถอีเมอร์เจนซี่',
-    sheet: 'รถ Emergency',
-    groups: {
-      'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ': [
-        { name: '1. Laryngoscope + blade No. 1, 2', code: 'CAR-101', qty: 'อย่างละ 1 อัน', spec: 'ชุดส่องกล่องเสียงด้ามพร้อมใบมีดเบอร์ 1 และ 2', source: 'เงินบำรุง', date: '1 ม.ค. 68', no: '1', exp: '', img: '' },
-        { name: 'Laryngoscope + blade No. 3, 4', code: 'CAR-102', qty: 'อย่างละ 1 อัน', spec: 'ชุดส่องกล่องเสียงด้ามพร้อมใบมีดเบอร์ 3 และ 4', source: 'เงินบำรุง', date: '1 ม.ค. 68', no: '2', exp: '', img: '' },
-        { name: '2. Endotracheal tube No. 4, 5, 5.5, 6', code: 'CAR-103', qty: 'อย่างละ 1 อัน', spec: 'ท่อช่วยหายใจเด็ก-ผู้ใหญ่ขนาดเล็กปลอดเชื้อ', source: 'คลังยา', date: '1 ม.ค. 68', no: '3', exp: getSampleExpDate(180), img: '' },
-        { name: 'Endotracheal tube No. 6.5, 7', code: 'CAR-104', qty: 'อย่างละ 1 อัน', spec: 'ท่อช่วยหายใจผู้ใหญ่เบอร์ 6.5 และ 7.0 ชนิดมี cuff', source: 'คลังยา', date: '1 ม.ค. 68', no: '4', exp: getSampleExpDate(210), img: '' },
-        { name: 'Endotracheal tube No. 7.5', code: 'CAR-105', qty: '1 อัน', spec: 'ท่อช่วยหายใจผู้ใหญ่เบอร์ 7.5 ชนิดมี cuff ปลอดเชื้อ', source: 'คลังยา', date: '1 ม.ค. 68', no: '5', exp: getSampleExpDate(240), img: '' },
-        { name: '3. LMA No. 2, 3, 4', code: 'CAR-106', qty: 'อย่างละ 1 อัน', spec: 'หน้ากากครอบกล่องเสียง LMA เบอร์ 2, 3, 4', source: 'คลังยา', date: '1 ม.ค. 68', no: '6', exp: getSampleExpDate(150), img: '' },
-        { name: '4. Oral airway No. 2, 3, 4', code: 'CAR-107', qty: 'อย่างละ 1 อัน', spec: 'ท่อเปิดทางเดินหายใจทางปากเบอร์ 2, 3, 4', source: 'คลังพัสดุ', date: '1 ม.ค. 68', no: '7', exp: getSampleExpDate(300), img: '' },
-        { name: '5. Nasal airway No. 6.5, 7, 7.5', code: 'CAR-108', qty: 'อย่างละ 1 อัน', spec: 'ท่อเปิดทางเดินหายใจทางจมูกเบอร์ 6.5, 7, 7.5', source: 'คลังพัสดุ', date: '1 ม.ค. 68', no: '8', exp: getSampleExpDate(270), img: '' },
-        { name: '6. Ambu bag (เด็ก, ผู้ใหญ่)', code: 'CAR-109', qty: 'อย่างละ 1 อัน', spec: 'ลูกสูบช่วยหายใจกู้ชีพพร้อมถุงสำรองออกซิเจน', source: 'เงินงบประมาณ', date: '1 ม.ค. 68', no: '9', exp: '', img: '' },
-        { name: '7. Face Mask No. 1, 2', code: 'CAR-110', qty: 'อย่างละ 1 อัน', spec: 'หน้ากากครอบจมูกและปากขนาดเด็กเบอร์ 1, 2', source: 'คลังพัสดุ', date: '1 ม.ค. 68', no: '10', exp: '', img: '' },
-        { name: 'Face Mask No. 3, 4', code: 'CAR-111', qty: 'อย่างละ 1 อัน', spec: 'หน้ากากครอบจมูกและปากขนาดผู้ใหญ่เบอร์ 3, 4', source: 'คลังพัสดุ', date: '1 ม.ค. 68', no: '11', exp: '', img: '' },
-        { name: '8. O2 Cannula (ผู้ใหญ่)', code: 'CAR-112', qty: '1 อัน', spec: 'สายออกซิเจนแคนนูลาสำหรับผู้ใหญ่', source: 'คลังพัสดุ', date: '1 ม.ค. 68', no: '12', exp: getSampleExpDate(180), img: '' },
-        { name: '9. O2 mask (เด็ก, ผู้ใหญ่)', code: 'CAR-113', qty: 'อย่างละ 1 อัน', spec: 'หน้ากากให้ออกซิเจนชนิดเด็กและผู้ใหญ่', source: 'คลังพัสดุ', date: '1 ม.ค. 68', no: '13', exp: getSampleExpDate(240), img: '' },
-        { name: '10. Set พ่นยา', code: 'CAR-114', qty: '1 อัน', spec: 'ชุดอุปกรณ์สำหรับพ่นยาขยายหลอดลม (Nebulizer kit)', source: 'คลังยา', date: '1 ม.ค. 68', no: '14', exp: getSampleExpDate(120), img: '' },
-        { name: '11. สายท่อออกซิเจน', code: 'CAR-115', qty: '1 อัน', spec: 'สายท่อยางต่อถังออกซิเจน', source: 'คลังพัสดุ', date: '1 ม.ค. 68', no: '15', exp: '', img: '' },
-        { name: '12. สาย Suction No. 10, 12, 14', code: 'CAR-116', qty: 'อย่างละ 1 อัน', spec: 'สายดูดเสมหะปลอดเชื้อเบอร์ 10, 12, 14', source: 'คลังยา', date: '1 ม.ค. 68', no: '16', exp: getSampleExpDate(200), img: '' },
-        { name: '13. Stylet (ใหญ่, กลาง, เล็ก)', code: 'CAR-117', qty: 'อย่างละ 1 อัน', spec: 'ลวดนำทางท่อช่วยหายใจ (ใหญ่, กลาง, เล็ก)', source: 'เงินบำรุง', date: '1 ม.ค. 68', no: '17', exp: '', img: '' },
-        { name: '14. Magill Forceps', code: 'CAR-118', qty: '1 อัน', spec: 'คีมคีบสิ่งแปลกปลอมในทางเดินหายใจสเตนเลส', source: 'เงินบำรุง', date: '1 ม.ค. 68', no: '18', exp: '', img: '' },
-        { name: '15. K-Y jelly', code: 'CAR-119', qty: '1 หลอด', spec: 'เจลหล่อลื่นปลอดเชื้อชนิดซอง/หลอด', source: 'คลังยา', date: '1 ม.ค. 68', no: '19', exp: getSampleExpDate(150), img: '' },
-        { name: '16. Tape สำหรับยึดท่อช่วยหายใจ', code: 'CAR-120', qty: '4 เส้น', spec: 'สายยาง/เทปรัดยึดท่อช่วยหายใจ', source: 'คลังพัสดุ', date: '1 ม.ค. 68', no: '20', exp: '', img: '' },
-        { name: '17. Syringe blow cuff', code: 'CAR-121', qty: '2 อัน', spec: 'กระบอกฉีดยาสำหรับสูบลม cuff ETT', source: 'คลังยา', date: '1 ม.ค. 68', no: '21', exp: '', img: '' },
-        { name: '18. Stethoscope', code: 'CAR-122', qty: '1 อัน', spec: 'หูฟังตรวจฟังเสียงปอดและหัวใจ', source: 'เงินบำรุง', date: '1 ม.ค. 68', no: '22', exp: '', img: '' },
-      ],
-      'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ': [
-        { name: '1. IV Catheter No. 18, 20', code: 'CAR-201', qty: 'อย่างละ 2 อัน', spec: 'เข็มเปิดเส้นหลอดเลือดดำเบอร์ 18 และ 20', source: 'คลังยา', date: '1 ม.ค. 68', no: '23', exp: getSampleExpDate(90), img: '' },
-        { name: 'IV Catheter No. 22, 24', code: 'CAR-202', qty: 'อย่างละ 2 อัน', spec: 'เข็มเปิดเส้นหลอดเลือดดำเบอร์ 22 และ 24', source: 'คลังยา', date: '1 ม.ค. 68', no: '24', exp: getSampleExpDate(120), img: '' },
-        { name: '2. IV Set (ใหญ่, เล็ก)', code: 'CAR-203', qty: 'อย่างละ 2 อัน', spec: 'ชุดให้สารน้ำทางหลอดเลือดดำ (หยดมาตรฐานและไมโคร)', source: 'คลังยา', date: '1 ม.ค. 68', no: '25', exp: getSampleExpDate(180), img: '' },
-        { name: '3. Three way', code: 'CAR-204', qty: '3 อัน', spec: 'ข้อต่อ 3 ทางสำหรับให้สารน้ำและยา', source: 'คลังยา', date: '1 ม.ค. 68', no: '26', exp: getSampleExpDate(210), img: '' },
-        { name: '4. Tourniquet, ไม้บล็อก, Transpore', code: 'CAR-205', qty: 'อย่างละ 1 อัน', spec: 'สายรัดแขน ไม้บล็อกแขน และพลาสเตอร์ทรานสพอร์', source: 'คลังพัสดุ', date: '1 ม.ค. 68', no: '27', exp: '', img: '' },
-        { name: '5. Extension tube (ผู้ใหญ่, เด็ก) / Extension with T', code: 'CAR-206', qty: 'อย่างละ 1 อัน / 3 อัน', spec: 'สายต่อเพิ่มความยาวให้สารน้ำผู้ใหญ่และเด็ก', source: 'คลังยา', date: '1 ม.ค. 68', no: '28', exp: getSampleExpDate(140), img: '' },
-        { name: '6. เข็มเปิดยา No. 18, 20, 22', code: 'CAR-207', qty: 'อย่างละ 2 อัน', spec: 'เข็มดูดยาเบอร์ 18, 20, 22 ปลอดเชื้อ', source: 'คลังยา', date: '1 ม.ค. 68', no: '29', exp: getSampleExpDate(180), img: '' },
-        { name: 'เข็มฉีดยา No. 22, 24', code: 'CAR-208', qty: 'อย่างละ 5 อัน', spec: 'เข็มฉีดยาเบอร์ 22 และ 24 ปลอดเชื้อ', source: 'คลังยา', date: '1 ม.ค. 68', no: '30', exp: getSampleExpDate(180), img: '' },
-        { name: '7. Syringe ขนาด 3, 5, 10 cc', code: 'CAR-209', qty: 'อย่างละ 5 อัน', spec: 'กระบอกฉีดยาปลอดเชื้อขนาด 3, 5, 10 มล.', source: 'คลังยา', date: '1 ม.ค. 68', no: '31', exp: getSampleExpDate(240), img: '' },
-        { name: '8. สำลีสะอาด, เข็ม', code: 'CAR-210', qty: '1 กระปุก, 1 เส้น', spec: 'สำลีแอลกอฮอล์และสายรัดเข็ม', source: 'คลังยา', date: '1 ม.ค. 68', no: '32', exp: getSampleExpDate(60), img: '' },
-        { name: '9. Alcohol', code: 'CAR-211', qty: '2 ขวด', spec: 'เอทิลแอลกอฮอล์ 70% ฆ่าเชื้อขวดขนาด 450 มล.', source: 'คลังยา', date: '1 ม.ค. 68', no: '33', exp: getSampleExpDate(150), img: '' },
-        { name: '10. 5% D/N/2 500 ML', code: 'CAR-212', qty: '1 bag', spec: 'สารน้ำ 5% Dextrose in 0.45% NaCl ขนาด 500 มล.', source: 'คลังยา', date: '1 ม.ค. 68', no: '34', exp: getSampleExpDate(120), img: '' },
-        { name: '11. 0.9% NSS 1000 ML', code: 'CAR-213', qty: '1 bag', spec: 'สารน้ำ 0.9% Normal Saline Solution 1,000 มล.', source: 'คลังยา', date: '1 ม.ค. 68', no: '35', exp: getSampleExpDate(150), img: '' },
-        { name: '12. Acetar 1000 ML / 5% D/W 500ml', code: 'CAR-214', qty: '1 bag / 3 bag', spec: 'สารน้ำ Acetar 1,000 มล. และ 5% Dextrose in Water 500 มล.', source: 'คลังยา', date: '1 ม.ค. 68', no: '36', exp: getSampleExpDate(180), img: '' },
-      ],
-      'วัสดุและอุปกรณ์เตรียมพร้อมใช้': [
-        { name: '13. ไม้ต้มแก้ว', code: 'CAR-301', qty: '3 amp', spec: 'หลอดแก้วไม้ต้มแก้วทดสอบอุณหภูมิความดัน', source: 'พัสดุทั่วไป', date: '1 ม.ค. 68', no: '37', exp: '', img: '' },
-        { name: '1. เครื่องวัดสัญญาณชีพ', code: 'CAR-302', qty: '1 เครื่อง', spec: 'เครื่องติดตามสัญญาณชีพผู้ป่วย (Vital Signs Monitor)', source: 'เงินงบประมาณ', date: '1 ม.ค. 68', no: '38', exp: '', img: '' },
-        { name: '2. เครื่องดูดเสมหะ', code: 'CAR-303', qty: '1 เครื่อง', spec: 'เครื่องดูดเสมหะชนิดเคลื่อนย้ายได้พร้อมกระบอกรองรับ', source: 'เงินงบประมาณ', date: '1 ม.ค. 68', no: '39', exp: '', img: '' },
-        { name: '3. Flow meter', code: 'CAR-304', qty: '1 อัน', spec: 'อุปกรณ์ควบคุมอัตราการไหลของออกซิเจน', source: 'เงินบำรุง', date: '1 ม.ค. 68', no: '40', exp: '', img: '' },
-        { name: '4. O2 tank (ถังออกซิเจน)', code: 'CAR-305', qty: '2 tank', spec: 'ถังออกซิเจนสำรองประจำรถ บันทึกค่าแรงดัน PSI (เช่น 1400/1700)', source: 'เงินบำรุง', date: '1 ม.ค. 68', no: '41', exp: '', img: '' },
-        { name: '5. เครื่อง Defibrillator', code: 'CAR-306', qty: '1 เครื่อง', spec: 'เครื่องกระตุกหัวใจไฟฟ้า Biphasic พร้อม Paddle', source: 'เงินงบประมาณ', date: '1 ม.ค. 68', no: '42', exp: '', img: '' },
-        { name: '6. กระเป๋ายาลูกหมาก Emergency drug', code: 'CAR-307', qty: '1 กล่อง', spec: 'กล่องยากู้ชีพฉุกเฉินปิดผนึกพร้อมใช้งาน', source: 'คลังยา', date: '1 ม.ค. 68', no: '43', exp: getSampleExpDate(90), img: '' },
-        { name: '7. กล่องยาสมุนไพร High alert and urgency drug', code: 'CAR-308', qty: '1 กล่อง', spec: 'กล่องยาที่มีความเสี่ยงสูงและยาเร่งด่วน', source: 'คลังยา', date: '1 ม.ค. 68', no: '44', exp: getSampleExpDate(120), img: '' },
-      ],
-    },
-  },
+  cart: buildStandard44CrashCartListConfig(),
 };
 
 export const GAS_SCRIPT_V5 = `/* ============================================================

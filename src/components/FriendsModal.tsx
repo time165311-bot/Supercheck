@@ -1,9 +1,8 @@
 import React, { useState } from 'react';
-import { Search, Users, X, Shield, Circle, UserCheck } from 'lucide-react';
+import { Search, Users, X, ShieldCheck } from 'lucide-react';
 import { User } from '../types';
 import { formatRelativeActiveTime } from '../utils/timeFormat';
 import { getEffectiveAvatarRing, RING_CONFIGS } from '../utils/avatarRings';
-import { UserAvatarBadge } from './UserAvatarBadge';
 
 interface FriendsModalProps {
   isOpen: boolean;
@@ -48,26 +47,31 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
   ).length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs select-none">
-      <div className="bg-white dark:bg-[#242526] rounded-2xl md:rounded-3xl w-full max-w-lg p-5 md:p-6 shadow-2xl border border-[#e4e6eb] dark:border-[#3a3b3c] animate-in fade-in slide-in-from-bottom-8 duration-300 ease-out flex flex-col max-h-[85vh]">
-        
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 select-none"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="keep-white-surface bg-white dark:bg-[#141416] rounded-2xl md:rounded-3xl w-full max-w-lg p-5 md:p-6 shadow-2xl border border-slate-200 dark:border-white/[0.06] animate-in fade-in slide-in-from-bottom-8 duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] flex flex-col max-h-[85vh]"
+      >
         {/* Modal Header */}
-        <div className="flex items-center justify-between pb-3.5 border-b border-[#e4e6eb] dark:border-[#3a3b3c] shrink-0">
+        <div className="flex items-center justify-between pb-3.5 border-b border-slate-200 dark:border-white/[0.06] shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-[#1877f2]/10 dark:bg-[#1877f2]/20 text-[#1877f2] flex items-center justify-center">
+            <div className="w-10 h-10 rounded-full bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.08] text-slate-700 dark:text-zinc-200 flex items-center justify-center">
               <Users className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-base font-bold text-[#050505] dark:text-[#e4e6eb]">
-                  ผู้ใช้งานในระบบ (เพื่อนร่วมงาน)
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  เพื่อนในวอร์ด
                 </h3>
-                <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 font-bold text-xs flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                  {totalOnline} Online
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-zinc-300 tabular-nums">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                  <span>ออนไลน์ {totalOnline}</span>
                 </span>
               </div>
-              <p className="text-xs text-[#65676b] dark:text-[#b0b3b8]">
+              <p className="text-xs text-slate-500 dark:text-zinc-400">
                 รายชื่อบุคลากรและสถานะการใช้งานปัจจุบัน
               </p>
             </div>
@@ -76,34 +80,34 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-full bg-[#e4e6eb] hover:bg-[#d8dadf] dark:bg-[#3a3b3c] dark:hover:bg-[#4e4f50] text-[#050505] dark:text-[#e4e6eb] flex items-center justify-center transition cursor-pointer shrink-0"
+            className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.05] dark:hover:bg-white/[0.1] text-slate-700 dark:text-zinc-300 flex items-center justify-center transition-colors cursor-pointer shrink-0"
             title="ปิดหน้าต่าง"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Search & Tabs */}
         <div className="pt-3.5 pb-2 shrink-0 space-y-3">
           <div className="relative">
-            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#65676b] dark:text-[#b0b3b8]" />
+            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-zinc-500" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="ค้นหาชื่อ, สังกัด, หรือตำแหน่ง..."
-              className="w-full pl-10 pr-4 py-2 rounded-xl bg-[#f0f2f5] dark:bg-[#18191a] border border-[#e4e6eb] dark:border-[#3a3b3c] text-[#050505] dark:text-[#e4e6eb] text-xs outline-none focus:ring-2 focus:ring-[#1877f2]"
+              className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/[0.08] text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 text-xs outline-none focus:border-slate-400 dark:focus:border-white/25 transition-colors"
             />
           </div>
 
-          <div className="flex gap-1.5 p-1 bg-[#f0f2f5] dark:bg-[#18191a] rounded-xl text-xs font-bold">
+          <div className="flex gap-1 p-1 bg-slate-100 dark:bg-white/[0.05] border border-slate-200/70 dark:border-white/[0.06] rounded-xl text-xs font-semibold">
             <button
               type="button"
               onClick={() => setActiveTab('all')}
-              className={`flex-1 py-1.5 rounded-lg transition cursor-pointer ${
+              className={`flex-1 py-1.5 rounded-lg transition-colors cursor-pointer tabular-nums ${
                 activeTab === 'all'
-                  ? 'bg-white dark:bg-[#242526] text-[#1877f2] shadow-xs'
-                  : 'text-[#65676b] dark:text-[#b0b3b8] hover:text-[#050505]'
+                  ? 'keep-white-surface bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 shadow-2xs'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
               ทั้งหมด ({users.length})
@@ -111,24 +115,24 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('online')}
-              className={`flex-1 py-1.5 rounded-lg transition cursor-pointer ${
+              className={`flex-1 py-1.5 rounded-lg transition-colors cursor-pointer tabular-nums ${
                 activeTab === 'online'
-                  ? 'bg-white dark:bg-[#242526] text-emerald-600 dark:text-emerald-400 shadow-xs'
-                  : 'text-[#65676b] dark:text-[#b0b3b8] hover:text-[#050505]'
+                  ? 'keep-white-surface bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 shadow-2xs'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
-              Online 🟢 ({totalOnline})
+              ออนไลน์ ({totalOnline})
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('admin')}
-              className={`flex-1 py-1.5 rounded-lg transition cursor-pointer ${
+              className={`flex-1 py-1.5 rounded-lg transition-colors cursor-pointer tabular-nums ${
                 activeTab === 'admin'
-                  ? 'bg-white dark:bg-[#242526] text-purple-600 dark:text-purple-400 shadow-xs'
-                  : 'text-[#65676b] dark:text-[#b0b3b8] hover:text-[#050505]'
+                  ? 'keep-white-surface bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 shadow-2xs'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
-              Admin 🟣 ({users.filter((u) => u.role === 'admin').length})
+              Admin ({users.filter((u) => u.role === 'admin').length})
             </button>
           </div>
         </div>
@@ -136,7 +140,7 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
         {/* User List */}
         <div className="flex-1 overflow-y-auto space-y-2 pr-1 my-1">
           {filteredUsers.length === 0 ? (
-            <div className="py-10 text-center text-[#65676b] dark:text-[#b0b3b8] text-xs">
+            <div className="py-10 text-center text-slate-500 dark:text-zinc-500 text-xs">
               ไม่พบบุคลากรตรงตามเงื่อนไขค้นหา
             </div>
           ) : (
@@ -145,18 +149,18 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
               const status = formatRelativeActiveTime(u.last, isCurrent);
               const avatarKey = getEffectiveAvatarRing(u);
               const ringConfig = RING_CONFIGS[avatarKey];
-
-              // Per-user avatar preview
               const storedAvatar = localStorage.getItem(`user_avatar_${u.username}`);
 
               return (
                 <div
                   key={u.id || u.username}
-                  className="p-3 rounded-xl bg-[#f0f2f5]/60 hover:bg-[#f0f2f5] dark:bg-[#18191a]/60 dark:hover:bg-[#18191a] border border-[#e4e6eb]/80 dark:border-[#3a3b3c]/80 flex items-center justify-between transition gap-3"
+                  className={`p-3 rounded-2xl bg-slate-50/80 hover:bg-slate-100/80 dark:bg-white/[0.03] dark:hover:bg-white/[0.06] border border-slate-200/80 dark:border-white/[0.06] flex items-center justify-between transition-colors gap-3 ${
+                    status.isOnline ? '' : 'opacity-80'
+                  }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
                     <div className="relative shrink-0">
-                      <div className={`w-11 h-11 rounded-full p-0.5 ${ringConfig.ringClasses} flex items-center justify-center bg-white dark:bg-[#242526]`}>
+                      <div className={`w-10 h-10 rounded-full p-0.5 ${ringConfig.ringClasses} flex items-center justify-center bg-white dark:bg-[#141416]`}>
                         {storedAvatar ? (
                           <img
                             src={storedAvatar}
@@ -164,49 +168,55 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
                             className="w-full h-full rounded-full object-cover"
                           />
                         ) : (
-                          <div className="w-full h-full rounded-full bg-[#1877f2] text-white flex items-center justify-center font-bold text-base">
+                          <div className="w-full h-full rounded-full bg-zinc-200 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 flex items-center justify-center font-bold text-sm">
                             {u.name ? u.name.charAt(0).toUpperCase() : 'U'}
                           </div>
                         )}
                       </div>
 
-                      {/* Online/Offline status dot */}
                       <span
-                        className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full border-2 border-white dark:border-[#242526] ${
-                          status.isOnline ? 'bg-emerald-500' : 'bg-slate-400'
+                        className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-white dark:border-[#141416] ${
+                          status.isOnline ? 'bg-emerald-400' : 'bg-slate-400 dark:bg-zinc-600'
                         }`}
                         title={status.label}
                       />
                     </div>
 
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-xs text-[#050505] dark:text-[#e4e6eb] truncate">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-semibold text-xs text-slate-900 dark:text-zinc-100 truncate">
                           {u.name}
                         </span>
                         {isCurrent && (
-                          <span className="px-1.5 py-0.2 rounded bg-[#1877f2]/10 text-[#1877f2] font-semibold text-[10px]">
-                            คุณ
+                          <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 shrink-0">
+                            · คุณ
                           </span>
                         )}
                         {u.role === 'admin' && (
-                          <span className="px-1.5 py-0.2 rounded bg-purple-600 text-white font-bold text-[10px]">
-                            Admin
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-slate-200/70 dark:bg-white/[0.07] border border-slate-300/70 dark:border-white/[0.1] text-slate-700 dark:text-zinc-300 font-semibold text-[9px] shrink-0">
+                            <ShieldCheck size={10} />
+                            <span>Admin</span>
                           </span>
                         )}
                       </div>
 
-                      <p className="text-[11px] text-[#65676b] dark:text-[#b0b3b8] truncate mt-0.5">
-                        {u.position || 'เจ้าหน้าที่'} {(u as any).department ? `• ${(u as any).department}` : ''}
-                      </p>
-
-                      <p className={`text-[10px] font-semibold mt-0.5 flex items-center gap-1 ${
-                        status.isOnline ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#65676b] dark:text-[#b0b3b8]'
-                      }`}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${status.isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
-                        {status.label}
+                      <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate mt-0.5">
+                        {u.position || 'เจ้าหน้าที่'} {(u as any).department ? `· ${(u as any).department}` : ''}
                       </p>
                     </div>
+                  </div>
+
+                  <div className="shrink-0 text-right">
+                    {status.isOnline ? (
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 dark:text-zinc-300 whitespace-nowrap">
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                        <span>{status.label}</span>
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-500 whitespace-nowrap tabular-nums">
+                        {status.label}
+                      </span>
+                    )}
                   </div>
                 </div>
               );
@@ -215,16 +225,15 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="pt-3 border-t border-[#e4e6eb] dark:border-[#3a3b3c] flex justify-end shrink-0">
+        <div className="pt-3 border-t border-slate-200 dark:border-white/[0.06] flex justify-end shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="px-5 py-2 rounded-xl bg-[#e4e6eb] hover:bg-[#d8dadf] dark:bg-[#3a3b3c] dark:hover:bg-[#4e4f50] text-[#050505] dark:text-[#e4e6eb] font-bold text-xs transition cursor-pointer"
+            className="px-5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.1] border border-transparent dark:border-white/[0.06] text-slate-800 dark:text-zinc-200 font-semibold text-xs transition-colors cursor-pointer"
           >
             ปิด
           </button>
         </div>
-
       </div>
     </div>
   );

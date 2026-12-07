@@ -142,27 +142,41 @@ export interface ApiTestResult {
 }
 
 export async function testGasConnection(apiUrl: string): Promise<ApiTestResult> {
-  if (!apiUrl || !apiUrl.trim()) {
+  const trimmed = String(apiUrl || '').trim();
+  if (!trimmed) {
     return { ok: false, message: 'ยังไม่ได้ระบุ Web App URL ของ Google Apps Script' };
+  }
+  if (!/^https:\/\/.+/i.test(trimmed)) {
+    return { ok: false, message: 'เชื่อมต่อไม่สำเร็จ: URL ต้องขึ้นต้นด้วย https://' };
   }
 
   try {
-    const res = await fetch(apiUrl, { method: 'GET' });
+    const res = await authorizedFetch('/api/system/test-gas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiUrl: trimmed }),
+    });
+    const data = await res.json().catch(() => null);
     if (!res.ok) {
-      return { ok: false, message: `เซิร์ฟเวอร์ตอบกลับรหัส: ${res.status} ${res.statusText}` };
+      return {
+        ok: false,
+        message: data?.message || `เชื่อมต่อไม่สำเร็จ: เซิร์ฟเวอร์ตอบกลับรหัส ${res.status}`,
+      };
     }
-    const data = await res.json();
     return {
-      ok: data.status === 'ok' || data.status === 'success',
-      message: data.message || 'เชื่อมต่อกับ Google Apps Script สำเร็จ',
-      spreadsheetUrl: data.spreadsheetUrl || '',
-      spreadsheetName: data.spreadsheetName || '',
+      ok: Boolean(data?.ok),
+      message:
+        data?.message ||
+        (data?.ok
+          ? 'เชื่อมต่อ Google Sheets สำเร็จ'
+          : 'เชื่อมต่อไม่สำเร็จ: กรุณาตรวจสอบ URL หรือสิทธิ์การเข้าถึงของ Apps Script'),
+      spreadsheetUrl: data?.spreadsheetUrl || '',
+      spreadsheetName: data?.spreadsheetName || '',
     };
   } catch (error: any) {
-    // If CORS blocks GET JSON, fallback with informative message
     return {
-      ok: true,
-      message: 'บันทึก URL แล้ว (อาจติดนโยบาย CORS ของเบราว์เซอร์ แต่ส่งข้อมูลแบบ POST ทำงานได้ปกติ)',
+      ok: false,
+      message: `เชื่อมต่อไม่สำเร็จ: ${error?.message || 'ไม่สามารถติดต่อเซิร์ฟเวอร์ทดสอบได้'}`,
     };
   }
 }

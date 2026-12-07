@@ -293,12 +293,13 @@ export function useAuraActions(params: UseAuraActionsParams) {
 
   // Aura Smart Bulk Auto-Check Engine (100% Pass with true sub-item quantities & auto-calculated Wednesdays)
   const handleAuraBulkAutoCheck = useCallback(
-    async (arg: { categories: ('bag' | 'cart' | 'ambulance')[]; weeks: number[] }) => {
+    async (arg: { categories: ('bag' | 'cart' | 'ambulance')[]; weeks: number[]; onlyUnchecked?: boolean }) => {
       const categories: ('bag' | 'cart' | 'ambulance')[] =
         arg.categories.length > 0 ? arg.categories : ['bag', 'cart', 'ambulance'];
       const wedIsoMap = getWednesdaysIsoDates(new Date());
       const wedInfo = getWednesdaysInfoForMonth(new Date());
       const weeks = arg.weeks.length > 0 ? arg.weeks : wedInfo.weeks;
+      const onlyUnchecked = Boolean(arg.onlyUnchecked);
 
       const nextWeekDates = { ...emergencyWeekDates };
       categories.forEach((cat) => {
@@ -325,11 +326,15 @@ export function useAuraActions(params: UseAuraActionsParams) {
           (groupItems as EquipmentItem[]).forEach((item, idx) => {
             const itemKey = item.id || `${cat}_${groupName}_${idx}`;
             const existing = currentCatChecks[itemKey] || { result: '', weekVals: {} };
+            if (onlyUnchecked && String(existing.result || '').trim().length > 0) {
+              return;
+            }
             const nextWeekVals = { ...(existing.weekVals || {}) };
 
             const realTargetVal = getRealTargetCheckValue(item);
 
             weeks.forEach((wk) => {
+              if (onlyUnchecked && String(nextWeekVals[wk] || '').trim().length > 0) return;
               nextWeekVals[wk] = realTargetVal;
             });
 
@@ -465,8 +470,8 @@ export function useAuraActions(params: UseAuraActionsParams) {
         setEquipment({});
         setStored(chKeys.EQ, {});
         if (isMaster) setStored(STORAGE_KEYS.EQ, {});
+        await persistClearedFlags({ equipmentCleared: true }, channelId).catch(() => {});
         await clearChannelEquipmentInFirebase(channelId, 'room').catch(() => {});
-        await persistClearedFlags({ equipmentCleared: true }, channelId);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new Event('storage'));
         }
@@ -580,6 +585,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
         }
 
         if (snapshot.equipment && JSON.stringify(snapshot.equipment) !== JSON.stringify(equipment)) {
+          equipmentRef.current = snapshot.equipment;
           setEquipment(snapshot.equipment);
           setStored(chKeys.EQ, snapshot.equipment);
           if (isMaster) setStored(STORAGE_KEYS.EQ, snapshot.equipment);
@@ -587,13 +593,11 @@ export function useAuraActions(params: UseAuraActionsParams) {
             (items || []).map((it) => ({ ...it, roomId: it.roomId || rId, type: it.type || 'room' }))
           );
           if (restoredRoomItems.length === 0) {
+            await persistClearedFlags({ equipmentCleared: true }, targetChannel).catch(() => {});
             await clearChannelEquipmentInFirebase(targetChannel, 'room').catch(() => {});
           } else {
-            await Promise.all(
-              restoredRoomItems
-                .slice(0, 100)
-                .map((it) => saveChannelEquipmentItemToFirebase(targetChannel, it).catch(() => null))
-            );
+            await persistClearedFlags({ equipmentCleared: false }, targetChannel).catch(() => {});
+            await saveChannelBatchEquipmentToFirebase(targetChannel, restoredRoomItems).catch(() => {});
           }
         }
 
@@ -700,7 +704,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
       };
     }
 
-    // 1. Clear UI State & LocalStorage immediately to 0 items
+    // 1. Clear UI State, LocalStorage & Cleared Flag immediately BEFORE deleting cloud docs (prevents onSnapshot re-seeding race)
     equipmentRef.current = {};
     setEquipment({});
     setStored(chKeys.EQ, {});
@@ -711,10 +715,10 @@ export function useAuraActions(params: UseAuraActionsParams) {
     let syncedToCloud = false;
     let cloudError: string | undefined;
 
-    // 2. Delete all ward equipment documents from Firestore (writeBatch) & persist cleared flag
+    // 2. Persist cleared flag first, then delete all ward room equipment documents from Firestore (writeBatch)
     try {
-      syncedToCloud = await clearChannelEquipmentInFirebase(channelId, 'room');
       await persistClearedFlags({ equipmentCleared: true }, channelId);
+      syncedToCloud = await clearChannelEquipmentInFirebase(channelId, 'room');
     } catch (err: any) {
       cloudError = err?.message || 'ไม่สามารถลบข้อมูลใน Firestore ได้';
       syncedToCloud = false;
@@ -3512,12 +3516,13 @@ export function useAuraActions(params: UseAuraActionsParams) {
     [activeChannel?.name, activeChannelId, createAuraSnapshot, currentUser, drugs, handleRestockRequest, setDrugs]
   );
 
-  // ✅ Universal Check Manager (mark single/multi items normal or abnormal, bulk pass W1-W5 or OR rooms, or clear checks)
+  // ✅ Universal Check Manager (mark single/multi items normal/abnormal/untick, bulk pass W1-W5 or onlyUnchecked, or clear checks)
   const handleAuraManageChecks = useCallback(
     async (arg: {
-      operation: 'mark_items' | 'bulk_pass' | 'clear_checks';
+      operation: 'mark_items' | 'bulk_pass' | 'clear_checks' | 'untick';
       categories?: string[];
       weeks?: number[];
+      onlyUnchecked?: boolean;
       status?: string;
       items?: Array<{
         itemName: string;
@@ -3551,6 +3556,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
       if (wantAll || rawCats.some((c) => /cart|รถฉุกเฉิน/.test(c))) emergencyCats.push('cart');
       if (wantAll || rawCats.some((c) => /amb|พยาบาล/.test(c))) emergencyCats.push('ambulance');
       const wantRoom = wantAll || rawCats.some((c) => /room|eq|ครุ|^or/.test(c));
+      const onlyUnchecked = Boolean(arg.onlyUnchecked);
 
       if (arg.operation === 'bulk_pass') {
         let totalUpdated = 0;
@@ -3558,10 +3564,11 @@ export function useAuraActions(params: UseAuraActionsParams) {
           const res = await handleAuraBulkAutoCheck({
             categories: emergencyCats,
             weeks: resolvedWeeks,
+            onlyUnchecked,
           });
           totalUpdated += res.totalItemsChecked;
           summaryLines.push(
-            `• ${emergencyCats.map((c) => (c === 'bag' ? 'กระเป๋าฉุกเฉิน' : c === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน')).join(', ')}: ติ๊กผ่าน ${res.totalItemsChecked} รายการ (W${resolvedWeeks.join(', W')})`
+            `• ${emergencyCats.map((c) => (c === 'bag' ? 'กระเป๋าฉุกเฉิน' : c === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน')).join(', ')}: ติ๊กผ่าน${onlyUnchecked ? 'รายการที่ยังไม่ตรวจ' : ''} ${res.totalItemsChecked} รายการ (W${resolvedWeeks.join(', W')})`
           );
         }
         if (wantRoom) {
@@ -3571,6 +3578,8 @@ export function useAuraActions(params: UseAuraActionsParams) {
             const roomChecks = { ...(nextGlobal[roomId] || {}) };
             (eqItems || []).forEach((it, idx) => {
               const key = it.id || `${roomId}_${idx}`;
+              const existingResult = String(roomChecks[key]?.result || '').trim();
+              if (onlyUnchecked && existingResult.length > 0) return;
               roomChecks[key] = {
                 ...(roomChecks[key] || { weekVals: {} }),
                 result: 'ปกติ',
@@ -3588,11 +3597,13 @@ export function useAuraActions(params: UseAuraActionsParams) {
               emergencyWeekDates,
             }).catch(() => {});
             totalUpdated += roomCount;
-            summaryLines.push(`• ครุภัณฑ์ทุกห้อง OR: ติ๊กปกติ ${roomCount} รายการ`);
+            summaryLines.push(
+              `• ครุภัณฑ์ทุกห้อง OR: ติ๊กปกติ${onlyUnchecked ? 'เฉพาะรายการที่เหลือ' : ''} ${roomCount} รายการ`
+            );
           }
         }
         reRenderData();
-        return { success: totalUpdated > 0, updatedCount: totalUpdated, summaryLines, failedNames, snapshot };
+        return { success: true, updatedCount: totalUpdated, summaryLines: summaryLines.length > 0 ? summaryLines : ['• ทุกรายการถูกตรวจเช็กครบแล้วค่ะ'], failedNames, snapshot };
       }
 
       if (arg.operation === 'clear_checks') {
@@ -3639,7 +3650,13 @@ export function useAuraActions(params: UseAuraActionsParams) {
         return { success: true, updatedCount: clearedCount, summaryLines, failedNames, snapshot };
       }
 
-      // mark_items (specific items in bag, cart, ambulance, or OR room)
+      // mark_items OR untick (specific items in bag, cart, ambulance, or OR room)
+      const isUntickStatus = (raw?: string): boolean => {
+        if (arg.operation === 'untick') return true;
+        const s = String(raw || '').trim().toLowerCase();
+        return s.includes('ยกเลิก') || s === 'untick' || s === 'clear' || s === 'รอตรวจ' || s === 'empty';
+      };
+
       const nextGlobal = { ...(globalChecksRef.current || globalChecks) };
       const nextWeekDates = { ...emergencyWeekDates };
       let updatedCount = 0;
@@ -3647,7 +3664,9 @@ export function useAuraActions(params: UseAuraActionsParams) {
       for (const reqItem of arg.items || []) {
         const queryName = String(reqItem.itemName || '').trim();
         if (!queryName) continue;
-        const normalizedResult = normalizeCheckResultStatus(reqItem.status || arg.status || 'ปกติ');
+        const rawStatus = reqItem.status || arg.status || 'ปกติ';
+        const doUntick = isUntickStatus(rawStatus);
+        const normalizedResult = doUntick ? '' : normalizeCheckResultStatus(rawStatus);
         const targetCatRaw = String(reqItem.category || '').toLowerCase();
         const targetRoomHint = String(reqItem.roomId || '').toLowerCase();
         let matched = false;
@@ -3672,25 +3691,34 @@ export function useAuraActions(params: UseAuraActionsParams) {
                 const catChecks = { ...(nextGlobal[cat] || {}) };
                 const prevCheck = catChecks[itemKey] || { result: '', weekVals: {} };
                 const nextWeekVals = { ...(prevCheck.weekVals || {}) };
-                resolvedWeeks.forEach((wk) => {
-                  nextWeekVals[wk] =
-                    normalizedResult === 'ปกติ' ? getRealTargetCheckValue(it) : 'ผิดปกติ';
-                });
+                if (doUntick) {
+                  resolvedWeeks.forEach((wk) => {
+                    delete nextWeekVals[wk];
+                  });
+                } else {
+                  resolvedWeeks.forEach((wk) => {
+                    nextWeekVals[wk] =
+                      normalizedResult === 'ปกติ' ? getRealTargetCheckValue(it) : 'ผิดปกติ';
+                  });
+                }
+                const hasRemainingWeeks = Object.values(nextWeekVals).some((v) => String(v || '').trim().length > 0);
                 catChecks[itemKey] = {
                   ...prevCheck,
-                  result: normalizedResult,
+                  result: doUntick ? (hasRemainingWeeks ? prevCheck.result : '') : normalizedResult,
                   weekVals: nextWeekVals,
-                  ...(reqItem.note ? { note: reqItem.note } : {}),
+                  ...(reqItem.note !== undefined ? { note: reqItem.note } : {}),
                 };
                 nextGlobal[cat] = catChecks;
-                const catDates = { ...(nextWeekDates[cat] || {}) };
-                resolvedWeeks.forEach((wk) => {
-                  if (!catDates[wk] && wedIsoMap[wk]) catDates[wk] = wedIsoMap[wk];
-                });
-                nextWeekDates[cat] = catDates;
+                if (!doUntick) {
+                  const catDates = { ...(nextWeekDates[cat] || {}) };
+                  resolvedWeeks.forEach((wk) => {
+                    if (!catDates[wk] && wedIsoMap[wk]) catDates[wk] = wedIsoMap[wk];
+                  });
+                  nextWeekDates[cat] = catDates;
+                }
                 updatedCount++;
                 summaryLines.push(
-                  `• ${it.name} (${cat === 'bag' ? 'กระเป๋า' : cat === 'ambulance' ? 'รถพยาบาล' : 'รถฉุกเฉิน'} · W${resolvedWeeks.join(', W')}) ➔ **${normalizedResult}**`
+                  `• ${it.name} (${cat === 'bag' ? 'กระเป๋า' : cat === 'ambulance' ? 'รถพยาบาล' : 'รถฉุกเฉิน'} · W${resolvedWeeks.join(', W')}) ➔ **${doUntick ? 'ยกเลิกการติ๊กแล้ว' : normalizedResult}**`
                 );
                 matched = true;
                 break;
@@ -3711,13 +3739,13 @@ export function useAuraActions(params: UseAuraActionsParams) {
               const roomChecks = { ...(nextGlobal[roomId] || {}) };
               roomChecks[key] = {
                 ...(roomChecks[key] || { weekVals: {} }),
-                result: normalizedResult,
-                ...(reqItem.note ? { note: reqItem.note } : {}),
+                result: doUntick ? '' : normalizedResult,
+                ...(reqItem.note !== undefined ? { note: reqItem.note } : {}),
               };
               nextGlobal[roomId] = roomChecks;
               updatedCount++;
               summaryLines.push(
-                `• ${it.name} (ห้อง ${roomId.toUpperCase()}) ➔ **${normalizedResult}**${reqItem.note ? ` (${reqItem.note})` : ''}`
+                `• ${it.name} (ห้อง ${roomId.toUpperCase()}) ➔ **${doUntick ? 'ยกเลิกการติ๊กแล้ว' : normalizedResult}**${reqItem.note ? ` (${reqItem.note})` : ''}`
               );
               matched = true;
               break;
@@ -4026,6 +4054,311 @@ export function useAuraActions(params: UseAuraActionsParams) {
     ]
   );
 
+  // 📦 Universal Multi-Category Batch Import & Update (Bag, Cart, Ambulance, Drugs, Equipment) with BE->CE normalization + Undo Snapshot
+  const handleAuraBatchImportToCategory = useCallback(
+    async (arg: {
+      targetCategory: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment';
+      items: Array<{
+        name: string;
+        expected?: string | number;
+        actual?: string | number;
+        qty?: string | number;
+        unit?: string;
+        groupName?: string;
+        roomId?: string;
+        exp?: string;
+        lotNumber?: string;
+        status?: string;
+        issue?: string;
+        note?: string;
+        spec?: string;
+      }>;
+    }): Promise<{
+      success: boolean;
+      importedCount: number;
+      updatedCount: number;
+      categoryLabel: string;
+      targetCategory: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment';
+      snapshot: AuraDataSnapshot;
+      error?: string;
+    }> => {
+      const cat = arg.targetCategory;
+      const categoryLabel =
+        cat === 'drug'
+          ? 'คลังยาวิสัญญี'
+          : cat === 'bag'
+          ? 'กระเป๋าฉุกเฉิน'
+          : cat === 'cart'
+          ? 'รถฉุกเฉิน'
+          : cat === 'ambulance'
+          ? 'รถพยาบาลฉุกเฉิน'
+          : 'ครุภัณฑ์ห้องผ่าตัด OR';
+      const snapshot = createAuraSnapshot(`ก่อนนำเข้าข้อมูลเข้า${categoryLabel}`);
+
+      if (!canEditStructure) {
+        return {
+          success: false,
+          importedCount: 0,
+          updatedCount: 0,
+          categoryLabel,
+          targetCategory: cat,
+          snapshot,
+          error: 'สิทธิ์ของผู้ปฏิบัติงานปัจจุบันถูกล็อกไม่ให้เพิ่มหรือแก้โครงสร้างรายการ (lockStaffEditStructure)',
+        };
+      }
+
+      const rows = (arg.items || []).filter((it) => it && String(it.name || '').trim().length > 0);
+      if (rows.length === 0) {
+        return {
+          success: false,
+          importedCount: 0,
+          updatedCount: 0,
+          categoryLabel,
+          targetCategory: cat,
+          snapshot,
+          error: 'ไม่พบรายการสำหรับบันทึก',
+        };
+      }
+
+      const channelId = resolveWardId(activeChannelId);
+      const isMaster = isDefaultWard(channelId);
+      const chKeys = getChannelStorageKeys(channelId);
+      let importedCount = 0;
+      let updatedCount = 0;
+
+      if (cat === 'drug') {
+        const nextDrugs = [...drugs];
+        const synced: DrugItem[] = [];
+        const baseTs = Date.now();
+        rows.forEach((r, idx) => {
+          const cleanName = String(r.name || '').trim();
+          const expNorm = r.exp && String(r.exp).trim() !== '-' ? normalizeExpDateToIso(String(r.exp)) || String(r.exp).trim() : '';
+          const qtyNum = parseFloat(String(r.actual ?? r.qty ?? r.expected ?? '1').replace(/[^0-9.]/g, '')) || 1;
+          const unitStr = String(r.unit || 'ชิ้น').trim() || 'ชิ้น';
+          const hitIdx = nextDrugs.findIndex((d) => matchMedicalItemName(d.name, cleanName));
+          if (hitIdx !== -1) {
+            const cur = nextDrugs[hitIdx];
+            const updated: DrugItem = {
+              ...cur,
+              remaining: qtyNum,
+              totalQty: Math.max(Number(cur.totalQty || 0), qtyNum),
+              unit: r.unit ? unitStr : cur.unit,
+              ...(expNorm ? { expDate: expNorm } : {}),
+              ...(r.lotNumber ? { lotNumber: r.lotNumber } : {}),
+              ...(r.issue || r.note ? { note: [cur.note, r.issue || r.note].filter(Boolean).join(' · ') } : {}),
+            };
+            nextDrugs[hitIdx] = updated;
+            synced.push(updated);
+            updatedCount++;
+          } else {
+            const newDrug: DrugItem = {
+              id: `drug_ai_${baseTs}_${idx}`,
+              name: cleanName,
+              spec: String(r.spec || unitStr).trim(),
+              category: 'monthly',
+              receivedDate: new Date().toISOString().split('T')[0],
+              receivedQty: qtyNum,
+              remaining: qtyNum,
+              totalQty: qtyNum,
+              minStock: Math.max(1, Math.floor(qtyNum / 2)),
+              unit: unitStr,
+              expDate: expNorm || '-',
+              batchRequest: '',
+              ...(r.lotNumber ? { lotNumber: r.lotNumber } : {}),
+              note: String(r.issue || r.note || '').trim(),
+            };
+            nextDrugs.push(newDrug);
+            synced.push(newDrug);
+            importedCount++;
+          }
+        });
+        setDrugs(nextDrugs);
+        setStored(chKeys.DRUGS, nextDrugs);
+        if (isMaster) setStored(STORAGE_KEYS.DRUGS, nextDrugs);
+        await persistClearedFlags({ drugsCleared: false }, channelId).catch(() => {});
+        await saveChannelBatchDrugsToFirebase(channelId, synced).catch(() => {});
+      } else if (cat === 'equipment') {
+        const nextEq: Record<string, EquipmentItem[]> = {};
+        Object.entries(equipmentRef.current || {}).forEach(([rId, arr]) => {
+          nextEq[rId] = [...(arr || [])];
+        });
+        const syncedEq: EquipmentItem[] = [];
+        const baseTs = Date.now();
+        rows.forEach((r, idx) => {
+          const cleanName = String(r.name || '').trim();
+          const roomId = resolveRoomIdFromLocation(r.roomId || r.groupName, r.status, r.note);
+          if (!nextEq[roomId]) nextEq[roomId] = [];
+          const hitIdx = nextEq[roomId].findIndex((it) => matchMedicalItemName(it.name, cleanName));
+          const qtyStr = String(r.actual ?? r.qty ?? r.expected ?? '1').trim() || '1';
+          const statusStr = r.status === 'INCOMPLETE' || /ชำรุด|ผิด/.test(String(r.status || '')) ? 'ชำรุด' : 'ปกติ';
+          if (hitIdx !== -1) {
+            const cur = nextEq[roomId][hitIdx];
+            const updated: EquipmentItem = {
+              ...cur,
+              qty: qtyStr,
+              status: statusStr,
+              ...(r.note || r.issue ? { note: String(r.note || r.issue).trim() } : {}),
+            };
+            nextEq[roomId][hitIdx] = updated;
+            syncedEq.push(updated);
+            updatedCount++;
+          } else {
+            const newEq: EquipmentItem = {
+              id: `eq_ai_${baseTs}_${idx}`,
+              no: String(nextEq[roomId].length + 1),
+              name: cleanName,
+              spec: String(r.spec || '').trim(),
+              qty: qtyStr,
+              roomId,
+              type: 'room',
+              status: statusStr,
+              note: String(r.note || r.issue || '').trim(),
+            };
+            nextEq[roomId].push(newEq);
+            syncedEq.push(newEq);
+            importedCount++;
+          }
+        });
+        equipmentRef.current = nextEq;
+        setEquipment(nextEq);
+        setStored(chKeys.EQ, nextEq);
+        if (isMaster) setStored(STORAGE_KEYS.EQ, nextEq);
+        await persistClearedFlags({ equipmentCleared: false }, channelId).catch(() => {});
+        await saveChannelBatchEquipmentToFirebase(channelId, syncedEq).catch(() => {});
+      } else {
+        // bag | cart | ambulance
+        const defaultTitle =
+          cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+        const curConfig = lists[cat] || { title: defaultTitle, sheet: defaultTitle, groups: {} };
+        const nextGroups: Record<string, EquipmentItem[]> = {};
+        Object.entries(curConfig.groups || {}).forEach(([g, arr]) => {
+          nextGroups[g] = [...((arr as EquipmentItem[]) || [])];
+        });
+        const fallbackGroupName = Object.keys(nextGroups)[0] || 'รายการทั่วไป';
+        const nextGlobal = { ...(globalChecksRef.current || globalChecks) };
+        const catChecks = { ...(nextGlobal[cat] || {}) };
+        const wedInfo = getWednesdaysInfoForMonth(new Date());
+        const currentWk = Math.min(Math.max(1, Math.ceil(new Date().getDate() / 7)), Math.max(1, wedInfo.totalWednesdays));
+        const baseTs = Date.now();
+
+        rows.forEach((r, idx) => {
+          const cleanName = String(r.name || '').trim();
+          const expNorm = r.exp && String(r.exp).trim() !== '-' ? normalizeExpDateToIso(String(r.exp)) || String(r.exp).trim() : '';
+          const qtyStr = String(r.expected ?? r.qty ?? r.actual ?? '1').trim() || '1';
+          const unitStr = String(r.unit || '').trim();
+          const checkRes = r.status === 'EXPIRED' || r.status === 'INCOMPLETE' || /ผิด|หมด/.test(String(r.status || '')) ? 'ผิดปกติ' : 'ปกติ';
+          let matched = false;
+
+          for (const [gName, gArr] of Object.entries(nextGroups)) {
+            const hitIdx = gArr.findIndex((it) => matchMedicalItemName(it.name, cleanName));
+            if (hitIdx !== -1) {
+              const cur = gArr[hitIdx];
+              const itemKey = cur.id || `${cat}_${gName}_${hitIdx}`;
+              const updated: EquipmentItem = {
+                ...cur,
+                id: itemKey,
+                ...(expNorm ? { exp: expNorm } : {}),
+                ...(r.qty || r.expected ? { unitText: `${qtyStr}${unitStr ? ` ${unitStr}` : ''}`, qty: qtyStr } : {}),
+                ...(r.issue || r.note ? { note: String(r.issue || r.note).trim() } : {}),
+              };
+              gArr[hitIdx] = updated;
+              const prevChk = catChecks[itemKey] || { result: '', weekVals: {} };
+              catChecks[itemKey] = {
+                ...prevChk,
+                result: checkRes,
+                ...(expNorm ? { exp: expNorm } : {}),
+                weekVals: { ...(prevChk.weekVals || {}), [currentWk]: String(r.actual ?? qtyStr) },
+              };
+              updatedCount++;
+              matched = true;
+              break;
+            }
+          }
+
+          if (!matched) {
+            const targetG = String(r.groupName || '').trim() || fallbackGroupName;
+            if (!nextGroups[targetG]) nextGroups[targetG] = [];
+            const newId = `${cat}_ai_${baseTs}_${idx}`;
+            const newItem: EquipmentItem = {
+              id: newId,
+              no: String(nextGroups[targetG].length + 1),
+              name: cleanName,
+              spec: String(r.spec || '').trim(),
+              qty: qtyStr,
+              unitText: `${qtyStr}${unitStr ? ` ${unitStr}` : ''}`,
+              exp: expNorm || undefined,
+              type: cat,
+              note: String(r.issue || r.note || '').trim(),
+            };
+            nextGroups[targetG].push(newItem);
+            catChecks[newId] = {
+              result: checkRes,
+              weekVals: { [currentWk]: String(r.actual ?? qtyStr) },
+              ...(expNorm ? { exp: expNorm } : {}),
+            };
+            importedCount++;
+          }
+        });
+
+        const nextLists = {
+          ...lists,
+          [cat]: { ...curConfig, groups: nextGroups },
+        };
+        nextGlobal[cat] = catChecks;
+        setLists(nextLists);
+        setStored(getChannelListsKey(channelId), nextLists);
+        if (isMaster) setStored(STORAGE_KEYS.CUSTOM_LISTS, nextLists);
+        setGlobalChecks(nextGlobal);
+        setStored(getChannelChecksKey(channelId), nextGlobal);
+        await persistClearedFlags(
+          cat === 'bag' ? { bagCleared: false } : cat === 'cart' ? { cartCleared: false } : { ambulanceCleared: false },
+          channelId
+        ).catch(() => {});
+        await saveChannelDataToFirebase(channelId, {
+          lists: nextLists,
+          globalChecks: nextGlobal,
+          emergencyWeekDates,
+        }).catch(() => {});
+      }
+
+      reRenderData();
+      void logAuditEvent({
+        action: 'AURA_ACTION',
+        targetCollection: cat === 'drug' ? 'medicine' : cat,
+        targetId: channelId,
+        itemName: `นำเข้า/อัปเดต ${importedCount + updatedCount} รายการ (${categoryLabel})`,
+        category: categoryLabel,
+        newValue: `เพิ่มใหม่ ${importedCount} · อัปเดต ${updatedCount}`,
+        details: { channelId, importedCount, updatedCount, source: 'AuraAssistant_DirectCategoryImport' },
+        currentUser,
+      });
+
+      return {
+        success: importedCount + updatedCount > 0,
+        importedCount,
+        updatedCount,
+        categoryLabel,
+        targetCategory: cat,
+        snapshot,
+      };
+    },
+    [
+      activeChannelId,
+      canEditStructure,
+      createAuraSnapshot,
+      currentUser,
+      drugs,
+      emergencyWeekDates,
+      globalChecks,
+      lists,
+      reRenderData,
+      setDrugs,
+      setEquipment,
+      setGlobalChecks,
+      setLists,
+    ]
+  );
+
   return {
     handleAuraBulkAutoCheck,
     handleAuraClearInventory,
@@ -4048,5 +4381,6 @@ export function useAuraActions(params: UseAuraActionsParams) {
     handleAuraRestockDirectItems,
     handleAuraManageChecks,
     handleAuraAssignPhotoToItems,
+    handleAuraBatchImportToCategory,
   };
 }

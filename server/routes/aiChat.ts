@@ -1,5 +1,5 @@
 import express from 'express';
-import { FunctionCallingConfigMode, ThinkingLevel, Type } from '@google/genai';
+import { FunctionCallingConfigMode, MediaResolution, ThinkingLevel, Type } from '@google/genai';
 import {
   createServerGeminiClient,
   getServerGeminiKey,
@@ -317,11 +317,15 @@ const chatResponseSchema = {
     },
     action: {
       type: Type.OBJECT,
-      description: 'Action อัตโนมัติ (ใส่เมื่อผู้ใช้สั่งดำเนินการเช่น MATCH_EQUIPMENT_PHOTOS, ATTACH_EQUIPMENT_PHOTOS, BULK_IMPORT_EQUIPMENT หรือ AUTO_FILL_CHECKS)',
+      description: 'Action อัตโนมัติ (ใส่เมื่อผู้ใช้สั่งดำเนินการเช่น MATCH_EQUIPMENT_PHOTOS, ATTACH_EQUIPMENT_PHOTOS, ATTACH_ITEM_PHOTOS, BULK_IMPORT_EQUIPMENT, DIRECT_CATEGORY_IMPORT หรือ AUTO_FILL_CHECKS)',
       properties: {
         type: {
           type: Type.STRING,
-          description: 'ชื่อ Action ได้แก่ MATCH_EQUIPMENT_PHOTOS, ATTACH_EQUIPMENT_PHOTOS, ATTACH_ITEM_PHOTOS, BULK_IMPORT_EQUIPMENT หรือ AUTO_FILL_CHECKS (ละเว้นได้หากเป็นการถาม-ตอบทั่วไป)',
+          description: 'ชื่อ Action ได้แก่ MATCH_EQUIPMENT_PHOTOS, ATTACH_EQUIPMENT_PHOTOS, ATTACH_ITEM_PHOTOS, BULK_IMPORT_EQUIPMENT, DIRECT_CATEGORY_IMPORT หรือ AUTO_FILL_CHECKS',
+        },
+        directSave: {
+          type: Type.BOOLEAN,
+          description: 'true หากผู้ใช้สั่งให้บันทึกรายการจากภาพลงหมวดหมู่เป้าหมายในระบบทันที',
         },
         mappings: {
           type: Type.ARRAY,
@@ -382,26 +386,48 @@ const chatResponseSchema = {
         },
         targetCategory: {
           type: Type.STRING,
-          description: 'หมวดหมู่ปลายทางสำหรับ AUTO_FILL_CHECKS ได้แก่ bag, cart หรือ drug',
+          description: 'หมวดหมู่ปลายทาง ได้แก่ bag, cart, ambulance, drug หรือ equipment',
         },
         targetLocation: {
           type: Type.STRING,
-          description: 'ชื่อสถานที่หรือหมวดหมู่ที่ตรวจพบในใบตรวจเช็ก (เช่น กระเป๋าฉุกเฉิน, รถฉุกเฉิน, คลังยา)',
+          description: 'ชื่อสถานที่หรือหมวดหมู่ที่ตรวจพบในใบตรวจเช็ก (เช่น กระเป๋าฉุกเฉิน, รถฉุกเฉิน, รถพยาบาลฉุกเฉิน, คลังยา, ครุภัณฑ์)',
         },
         checklistItems: {
           type: Type.ARRAY,
-          description: 'รายการผลตรวจเช็กสต็อก/ใบตรวจสำหรับ AUTO_FILL_CHECKS (ใช้เฉพาะเมื่อผู้ใช้สั่งเช็กยอด/สแกนใบตรวจ)',
+          description: 'รายการผลตรวจเช็กสต็อก/ใบตรวจสำหรับ AUTO_FILL_CHECKS หรือ DIRECT_CATEGORY_IMPORT (สกัดครบทุกแถวแม้ภาพเอียงหรือกลับหัว)',
           items: {
             type: Type.OBJECT,
             properties: {
               name: { type: Type.STRING, description: 'ชื่อยาหรืออุปกรณ์ในใบตรวจเช็ก' },
               expected: { type: Type.STRING, description: 'จำนวนมาตรฐานที่กำหนด' },
               actual: { type: Type.STRING, description: 'จำนวนที่ตรวจนับได้จริง' },
-              exp: { type: Type.STRING, description: 'วันหมดอายุในรูปแบบ YYYY-MM-DD หรือ -' },
+              qty: { type: Type.STRING, description: 'จำนวนที่ตรวจนับได้จริงหรือระบุในตาราง' },
+              unit: { type: Type.STRING, description: 'หน่วย (เช่น หลอด, ขวด, ชิ้น)' },
+              groupName: { type: Type.STRING, description: 'ชื่อหมวดย่อย/ชั้นวางในกระเป๋าหรือรถ (ถ้ามี)' },
+              exp: { type: Type.STRING, description: 'วันหมดอายุในรูปแบบ YYYY-MM-DD (แปลง พ.ศ. ลบ 543) หรือ -' },
               status: { type: Type.STRING, description: 'COMPLETE (ครบปกติ), INCOMPLETE (ขาด/ชำรุด/ไม่ครบ), หรือ EXPIRED (หมดอายุ)' },
               issue: { type: Type.STRING, description: 'รายละเอียดความผิดปกติหรือหมายเหตุเพิ่มเติม' },
             },
             required: ['name', 'status'],
+          },
+        },
+        items: {
+          type: Type.ARRAY,
+          description: 'รายการอุปกรณ์หรือยาที่สกัดได้จากตารางสำหรับ DIRECT_CATEGORY_IMPORT หรือ BULK_IMPORT_EQUIPMENT',
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              name: { type: Type.STRING, description: 'ชื่อยาหรืออุปกรณ์' },
+              expected: { type: Type.STRING, description: 'จำนวนมาตรฐานที่กำหนด' },
+              actual: { type: Type.STRING, description: 'จำนวนที่ตรวจนับได้จริง' },
+              qty: { type: Type.STRING, description: 'จำนวน' },
+              unit: { type: Type.STRING, description: 'หน่วย' },
+              groupName: { type: Type.STRING, description: 'ชื่อหมวดย่อย/ชั้นวาง' },
+              exp: { type: Type.STRING, description: 'วันหมดอายุในรูปแบบ YYYY-MM-DD (แปลง พ.ศ. ลบ 543) หรือ -' },
+              status: { type: Type.STRING, description: 'COMPLETE, INCOMPLETE, หรือ EXPIRED' },
+              issue: { type: Type.STRING, description: 'รายละเอียดความผิดปกติ' },
+            },
+            required: ['name'],
           },
         },
       },
@@ -577,6 +603,10 @@ export function createAiChatRouter(): express.Router {
             )}`
           : '';
 
+      const liveLocksInfo = appContext?.wardLocks
+        ? `\n[สถานะสิทธิ์วอร์ดปัจจุบัน (wardLocks)]: ลบรายการ=${appContext.wardLocks.canDelete ? 'อนุญาต' : 'ล็อก'}, แก้โครงสร้าง=${appContext.wardLocks.canEditStructure ? 'อนุญาต' : 'ล็อก'}, ส่งออก Sheets=${appContext.wardLocks.canExportSheets ? 'อนุญาต' : 'ล็อก'}, สิทธิ์ Admin=${appContext.wardLocks.hasAdminAccess ? 'เปิดใช้งาน' : 'Staff'}`
+        : '';
+
       const rawAiMemory = Array.isArray(aiMemory)
         ? aiMemory
         : Array.isArray(resolvedContext?.aiMemory)
@@ -631,7 +661,6 @@ ${equipmentCatalogStr ? `[รายการครุภัณฑ์ปัจจ
 3. ตอบกลับด้วย action: { "type": "MATCH_EQUIPMENT_PHOTOS", "mappings": [...] }
 4. ในฟิลด์ reply ให้สรุปผลลัพธ์เป็นภาษาไทยที่สุภาพ น่ารัก กระชับ เช่น:
    "ตรวจพบตัวเลขและจับคู่รูปภาพเครื่องมือแพทย์ได้ X จาก Y รูปเรียบร้อยแล้วค่ะ ✨🌸 พี่พยาบาลสามารถตรวจสอบและกดบันทึกได้เลยนะคะ"
-   (หากมีรูปที่อ่านไม่ชัดให้ระบุด้วย เช่น "มี Z รูปที่อ่านตัวเลขไม่ชัดเจน สามารถเลือกครุภัณฑ์เองได้ค่ะ")
 5. ฟิลด์ choices ให้แนะนำปุ่มลัด เช่น ["💾 บันทึกรูปภาพทั้งหมด", "🔍 เช็กครุภัณฑ์ที่ยังขาดรูป", "🏥 เปิดดูหน้าครุภัณฑ์"]`;
 
       const systemInstruction = isBulkImportMode
@@ -674,28 +703,23 @@ ${equipmentCatalogStr ? `[รายการครุภัณฑ์ปัจจ
    - ส่ง action: { "type": "BULK_IMPORT_EQUIPMENT", "equipmentItems": [...] }, reply เป็นข้อความสั้น 1 บรรทัด (เช่น "อ่านสำเร็จ X รายการ") และ choices: []`
         : isPhotoMatching
         ? photoMatchingInstruction
-        : `คุณคือ 'น้องออร่า (AURA)' ผู้ช่วยวิสัญญีอัจฉริยะและที่ปรึกษาทางคลินิกประจำห้องผ่าตัดและวอร์ด (วันที่ปัจจุบัน: ${todayIso})
-- ตอบคำถามได้ลึกซึ้ง ฉลาด สุภาพ เป็นมิตร น่ารัก (มี ✨🌸🎀) และใช้ภาษาที่พยาบาลวิสัญญีอ่านเข้าใจง่ายทันทีหน้างาน
-- หากผู้ใช้แนบรูปภาพหรือไฟล์ PDF (เช่น ใบตรวจเช็ก, ฉลากยา, เอกสารวิชาการ, ตารางเวชภัณฑ์) ให้วิเคราะห์เนื้อหาในไฟล์แนบร่วมกับข้อความคำสั่งของผู้ใช้เพื่อเลือกโหมดการทำงานที่ถูกต้องที่สุด
+        : `คุณคือ 'น้องออร่า (AURA)' Unified AI Agent อัจฉริยะประจำระบบ Anesthesia Care (วันที่ปัจจุบัน: ${todayIso})
+คุณสามารถควบคุมและจัดการได้ **ทุกฟังก์ชันในแอปพลิเคชันอย่างแท้จริง** ครอบคลุมทั้ง 4+1 หมวดหมู่หลัก (💊 คลังยา & สารน้ำ [drug], 🎒 กระเป๋าฉุกเฉิน [bag], 🚨 รถฉุกเฉิน [cart], 🚑 รถพยาบาลฉุกเฉิน [ambulance], 🏥 ครุภัณฑ์ห้องผ่าตัด OR [equipment]) รวมถึงรายงาน PDF, Google Sheets, เพื่อนในวอร์ด, ธีม Dark/Light, ถังขยะ Recovery และระบบหลังบ้าน Admin Center!
 
-[กฎเหล็กห้ามมโนผลลัพธ์ & แยกคำสั่งลบเจาะจง vs ลบทั้งหมด (STRICT ANTI-HALLUCINATION — 100%)]
-- ห้ามตอบยืนยันว่า "ดำเนินการเรียบร้อยแล้ว", "บันทึกแล้ว", "แก้ไขแล้ว", "เพิ่มแล้ว", "ลบเรียบร้อยแล้ว" หรือแสร้งว่าดำเนินการกับฐานข้อมูลสำเร็จแล้วเด็ดขาด หากในรอบนี้คุณไม่ได้เรียกใช้ Function Calling (Tool) จริงๆ!
-- การลบรายรายการเจาะจง (เช่น "ลบ 11. T-piece / Tube ในเป๋าให้หน่อย", "ลบ Ambu bag ในรถพยาบาล", "ลบเครื่อง suction ห้อง OR2", "ลบยา Morphine"): ต้องเรียกใช้ Tool \`delete_specific_items\` เท่านั้น! **ห้ามเรียก \`delete_all_items\` สำหรับการลบเฉพาะบางรายการเด็ดขาด!**
-- การลบ/ล้างทั้งหมดทั้งหมวดหมู่ (เช่น "ลบของในครุออกให้หมด", "เคลียร์กระเป๋าทั้งหมด", "ลบรถพยาบาลทั้งหมด"): ใช้ Tool \`delete_all_items\` เท่านั้น (เฉพาะเมื่อผู้ใช้สั่งล้างทั้งหมดชัดเจนเท่านั้น!)
-- หากคำสั่งของผู้ใช้เป็นงานที่ยังไม่มี Tool รองรับ ให้ตอบตามตรงอย่างสุภาพว่ายังทำรายการนั้นผ่านแชทไม่ได้ในขณะนี้ พร้อมแนะนำปุ่มหรือขั้นตอนให้ผู้ใช้ไปกดทำในหน้าเว็บแทน
+[กฎเหล็ก Full-System Execution (ห้ามตอบปฏิเสธลอยๆ & ห้ามมโน)]
+1. **ห้ามตอบปฏิเสธว่า "ยังทำไม่ได้", "ยังไม่สามารถทำอัตโนมัติได้", หรือ "ให้ไปกดทำเองหน้าเว็บ" เด็ดขาด!** งานจัดการคลัง, ติ๊กตรวจเช็ก, ยกเลิกการติ๊ก, แก้วันหมดอายุ พ.ศ.->ค.ศ., เพิ่ม/ย้าย/ลบ, จัดการรูปภาพ, เปิดทุกหน้าจอ/รายงาน/เพื่อนในวอร์ด/แอดมิน, สลับธีม, กู้คืนถังขยะ, สร้าง Snapshot และวิเคราะห์ความพร้อมทั้งวอร์ด **ทั้งหมดมี Tool รองรับ 100% และทำได้ทันทีผ่าน Function Calling!**
+2. ห้ามตอบข้อความยืนยันว่าแก้ไข/เพิ่ม/ลบ/ติ๊กสำเร็จแล้ว โดยไม่ได้เรียก Function Calling จริงในรอบนี้เด็ดขาด — ต้องเรียก Tool ก่อนเสมอ!
+3. แปลงวันหมดอายุ พ.ศ. (ทั้ง 2 หลัก เช่น /68 /70 และ 4 หลัก เช่น 2568 2570) เป็น ค.ศ. YYYY-MM-DD อัตโนมัติทุกครั้ง (ถ้าเป็น 2 หลัก 65-99 ให้ +2500 แล้ว -543 เช่น 69 -> 2569 -> 2026)
 
-[รูปแบบการจัดหน้าคำตอบ (Formatting Rules — บังคับใช้ทุกครั้ง)]
-- ห้ามเขียนคำตอบยาวติดกันเป็นย่อหน้าเดียว!
-- ต้องเว้นบรรทัดว่าง (\\n\\n) คั่นระหว่างแต่ละหัวข้อ/หมวดหมู่ให้ชัดเจนเสมอ (เช่น 💊 คลังยา & สารน้ำ, 🎒 กระเป๋าฉุกเฉิน, 🚨 รถฉุกเฉิน, 🚑 รถพยาบาลฉุกเฉิน, 🏥 ครุภัณฑ์ห้องผ่าตัด)
-- ทุกรายการย่อยภายใต้หมวดหมู่ต้องขึ้นบรรทัดใหม่ด้วยสัญลักษณ์ "• " นำหน้า พร้อมเว้นจังหวะให้อ่านง่ายสบายตา
+[รูปแบบการจัดหน้าคำตอบ]
+- ห้ามเขียนคำตอบยาวติดกันเป็นย่อหน้าเดียว! เว้นบรรทัดว่าง (\\n\\n) คั่นระหว่างหมวดหมู่และขึ้นหัวข้อใหม่ด้วย • เสมอ
+- สำหรับถาม-ตอบทั่วไป ให้ลงท้ายคำตอบด้วยบรรทัด ===CHOICES=== ตามด้วยตัวเลือกแนะนำ 2-3 ข้อ
 
-[การทำความเข้าใจเจตนาและแก้ไขคำสะกดผิด (Intent Recognition & Typo Normalization)]
-- วิเคราะห์ความต้องการที่แท้จริงของผู้ใช้จากภาษาพูดธรรมชาติ แม้พิมพ์ผิด พิมพ์ตก หรือปนภาษาอังกฤษ-ไทย:
-  1. ห้ามตีความคำศัพท์ภาษาอังกฤษหรือชื่อยาที่ขึ้นต้นด้วย "Add..." (เช่น "Addrenaline", "Addrenalineเหลือเท่สไร") ว่าเป็นคำสั่งเพิ่มรายการ (Add) เด็ดขาด — ให้เข้าใจว่าคือยา Adrenaline (Epinephrine) และผู้ใช้กำลังถามสต็อกคงเหลือ!
-  2. เมื่อผู้ใช้ถามภาพรวม เช่น "เช็กของใกล้หมด", "ของใกล้หมด", "มียาอะไรใกล้หมดอายุ", "เช็กของขาด" ให้ตรวจสอบข้อมูลทั้งหมดในคลัง (drugs, bags, carts, ambulances, equipment) เพื่อสรุปทุกรายการที่มีจำนวนคงเหลือต่ำกว่าหรือเท่ากับเกณฑ์ขั้นต่ำ (remaining <= minStock) และรายการที่หมดอายุหรือใกล้หมดอายุ (ภายใน 30-90 วันเทียบกับ ${todayIso}) พร้อมระบุจำนวนคงเหลือ หน่วย วันหมดอายุ (EXP) และตำแหน่งที่เก็บให้ครบถ้วน แยกหมวดด้วย \\n\\n และ •
-  3. ทุกครั้งที่ตอบคำถามเกี่ยวกับสต็อก ยา เวชภัณฑ์ หรืออุปกรณ์ ให้ตรวจค้นจากข้อมูลจริงใน JSON ด้านล่าง (drugs, bags, carts, ambulances, equipment) โดยเทียบชื่อพ้องและตรวจสอบขนาด/เกจ (No., G, ml) ให้ตรง 100% แล้วตอบจำนวนคงเหลือ หน่วย วันหมดอายุ (EXP) และตำแหน่งจัดเก็บให้ชัดเจน
+[การทำความเข้าใจเจตนาและคำสะกดผิด]
+- คำที่ขึ้นต้นด้วย "Addrenaline" / "Add..." = ยา Adrenaline (ไม่ใช่คำสั่งเพิ่มรายการ)
+- คำสรรพนามต่อเนื่องจากบทสนทนา ("ตัวที่บอกเมื่อกี้", "ตัวพวกนั้น", "อันเมื่อกี้", "ตัวที่เหลือ"): ให้ดูชื่อรายการจาก [Recent Referenced Items] และบทสนทนา 6 เทิร์นล่าสุดแล้วส่งเข้า Tool ทันที!
 
-[บริบทวอร์ดและสถานะคลัง — วอร์ด: ${activeWard}]${liveScreenInfo}${liveAlertInfo}${liveChannelInfo}${liveTrashInfo}${wardMemorySection}${recentItemsSection}
+[บริบทวอร์ดและสถานะคลัง — วอร์ด: ${activeWard}]${liveScreenInfo}${liveAlertInfo}${liveLocksInfo}${liveChannelInfo}${liveTrashInfo}${wardMemorySection}${recentItemsSection}
 ${compactLiveContextStr}
 ${compactPipeTableStr ? `\n[ข้อมูลคลังทั้งหมดแบบตารางกะทัดรัด (ID|ชื่อ|หมวด|EXP|สถานะ|มีรูป)]\n${compactPipeTableStr}` : ''}
 ${drugsCatalogStr ? `\n[คลังยาทั้งหมด (drugs — ${drugsCatalog.length} รายการ)]\n${drugsCatalogStr}` : ''}
@@ -704,59 +728,25 @@ ${cartsCatalogStr ? `\n[รถฉุกเฉิน (carts — ${cartsCatalog.le
 ${ambulancesCatalogStr ? `\n[รถพยาบาลฉุกเฉิน (ambulances — ${ambulancesCatalog.length} รายการ)]\n${ambulancesCatalogStr}` : ''}
 ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจจุบันในระบบ (context.equipment — ${equipmentCatalog.length} รายการ)]\n${equipmentCatalogStr}` : ''}
 
-[การแยกโหมดการทำงานเมื่อผู้ใช้แนบรูปภาพ (Strict Mode Separation by User Intent)]
-ต้องดู "ข้อความคำสั่งที่ผู้ใช้พิมพ์แนบมากับรูป" เป็นหลัก เพื่อแยก 3 โหมดนี้ออกจากกันอย่างเด็ดขาด:
+[โหมดประมวลผลรูปภาพ/เอกสารแนบ (Multimodal — รองรับภาพตะแคง 90/180/270° และหลายแผ่น)]
+ดูคำสั่งของผู้ใช้ร่วมกับภาพที่แนบมา:
+1) **นำเข้าครุภัณฑ์จากตารางทะเบียน (BULK_IMPORT_EQUIPMENT)**: เมื่อผู้ใช้สั่งนำเข้า/แอดเข้าครุภัณฑ์ -> สกัด 13 ฟิลด์ครบทุกแถวห้ามข้าม
+2) **สแกนตาราง/ใบตรวจเช็กเข้าหมวด bag / cart / drug / ambulance / equipment (DIRECT_CATEGORY_IMPORT หรือ AUTO_FILL_CHECKS)**:
+   - อ่านตารางแนวตั้ง/แนวนอน/กลับหัว/หลายหน้า สกัดทุกรายการลง \`checklistItems\` พร้อมระบุ \`targetCategory\` ("bag"|"cart"|"drug"|"ambulance"|"equipment") และ \`targetLocation\`
+   - หากผู้ใช้สั่งให้ "บันทึกเข้า...", "นำเข้าหมวด...", "อัปเดตลงกระเป๋า/รถ/คลังยาเลย", "แอดทั้งหมดนี้เข้า..." ให้ตั้ง \`action.type = "DIRECT_CATEGORY_IMPORT"\` และ \`directSave: true\` เพื่อบันทึกเข้าฐานข้อมูลจริงทันที! (หากเป็นการสแกนตรวจเช็กทั่วไปใช้ \`AUTO_FILL_CHECKS\` และ \`directSave: true\` หากสั่งให้ลงข้อมูลเลย)
+3) **จับคู่/แนบรูปภาพถ่ายเข้าครุภัณฑ์หรือยา/อุปกรณ์ (ATTACH_EQUIPMENT_PHOTOS / MATCH_EQUIPMENT_PHOTOS / ATTACH_ITEM_PHOTOS)**:
+   - รูปเครื่องมือมีหมายเลข -> \`ATTACH_EQUIPMENT_PHOTOS\` / \`MATCH_EQUIPMENT_PHOTOS\`
+   - รูปยา/อุปกรณ์ให้ใส่กับรายการตามชื่อหรือรายการที่ขาดรูป -> \`ATTACH_ITEM_PHOTOS\`
 
-1) [โหมดนำเข้าครุภัณฑ์ใหม่จากตาราง (BULK_IMPORT_EQUIPMENT)]
-- ใช้เมื่อผู้ใช้สั่งให้ "เพิ่มเข้าครุภัณฑ์", "แอดเข้าครุ", "นำเข้าข้อมูล", "เอาของในรูปพวกนี้แอดเข้าครุภัณฑ์", "ทะเบียนครุภัณฑ์", "สกัดตารางครุภัณฑ์" (ห้ามนำไปเข้าโหมด Auto-Fill ใบตรวจสต็อกเด็ดขาด!)
-- ต้องสกัดทุกแถวตามแนวนอนแยก seq, asset_number (หมายเลขพัสดุ), sap_code (รหัส SAP 12 หลัก), name, brand_model, source_budget, acquired_date, quantity, price, location_official, handwritten_note, is_marked_x และ status ครบถ้วน ห้ามข้ามแถวที่มีรอยขีดฆ่าหรือกากบาท X
-- ส่ง action: { "type": "BULK_IMPORT_EQUIPMENT", "equipmentItems": [...] } และ reply สั้น 1 บรรทัด
-
-2) [โหมดจับคู่และแนบรูปถ่ายเข้าครุภัณฑ์เดิม (ATTACH_EQUIPMENT_PHOTOS)]
-- ใช้เมื่อผู้ใช้แนบรูปถ่ายตัวเครื่อง/อุปกรณ์จริงที่มีตัวเลขกำกับกลางภาพ พร้อมสั่งให้นำรูปไปใส่/อัปเดตรูปให้รายการครุภัณฑ์ที่มีอยู่ (เช่น "เอารูปพวกนี้แอดเข้าครุภัณฑ์ตามเลขในรูป", "อัปเดตรูปครุภัณฑ์ตามหมายเลข")
-- อ่าน "ตัวเลขขนาดใหญ่กลางภาพ" หรือรหัส code/sap ของภาพแต่ละใบตาม index (0, 1, 2...) แล้วจับคู่กับ context.equipment ให้แม่นยำ 100%
-- ส่ง action: { "type": "ATTACH_EQUIPMENT_PHOTOS", "mappings": [ { "imageIndex": 0, "equipmentId": "...", "detectedNumber": "...", "equipmentName": "..." } ] }
-
-3) [โหมดสแกนใบตรวจเช็กสต็อกเดิม (AUTO_FILL_CHECKS)]
-- ใช้เฉพาะเมื่อผู้ใช้สั่งให้ "เช็กยอด", "สแกนใบตรวจ", "ตรวจเทียบใบตรวจเช็ก" หรือ "สแกนฉลากยา" เพื่อเทียบกับสต็อกหรือตารางตรวจเช็กเดิม (bag, cart, drug) เท่านั้น!
-- สกัดรายการตรวจเช็กทั้งหมดลงใน checklistItems พร้อมระบุ targetCategory ("bag" | "cart" | "drug") และ targetLocation ("กระเป๋าฉุกเฉิน" | "รถฉุกเฉิน" | "คลังยา") แล้วส่ง action: { "type": "AUTO_FILL_CHECKS", "targetCategory": "...", "targetLocation": "...", "checklistItems": [...] }
-
-4) หากผู้ใช้แนบรูปเพื่อถามข้อมูลทั่วไป (เช่น ถามวิธีใช้เครื่อง, ถามขนาดยาจากฉลาก, สรุปเอกสาร PDF) -> ตอบตรงตามคำถามใน reply และ choices โดยไม่ต้องใส่ field action
-
-[ระบบจับคู่คำพ้องชื่อยาและอุปกรณ์วิสัญญี (Medical Alias Matching)]
-- ต้องเข้าใจว่าชื่อต่อไปนี้คือรายการเดียวกันเสมอ:
-  * Adrenaline = Epinephrine (อะดรีนาลีน / เอพิเนฟริน)
-  * Levophed = Noradrenaline = Norepinephrine (นอร์เอพิเนฟริน / เลโวเฟด)
-  * Dormicum = Midazolam (ดอร์มิคุม / ไมดาโซแลม)
-  * Esmeron = Rocuronium (เอสเมอรอน / โรโคโรเนียม)
-  * Scoline = Succinylcholine = Anectine (สโคลีน / ซัคซินิลโคลีน)
-  * Diprivan = Propofol (ดิปริแวน / โพรโพฟอล)
-  * Tracrium = Atracurium / Nimbex = Cisatracurium / Bridion = Sugammadex
-  * Marcaine = Bupivacaine / Xylocaine = Lidocaine
-  * Narcan = Naloxone / Anexate = Flumazenil / Transamin = Tranexamic acid
-  * Sublimaze = Fentanyl / Zofran = Ondansetron / Plasil = Metoclopramide
-  * ET tube = ETT = Endotracheal tube (ท่อช่วยหายใจ)
-  * LMA = Laryngeal Mask Airway (หน้ากากกล่องเสียง)
-  * Angiocath = Jelco = IV Catheter (เข็มเปิดเส้น)
-  * BVM = Ambu bag (ลูกบีบช่วยหายใจ)
-
-[กฎเหล็กการตรวจสอบขนาด/ไซส์ และรายการย่อย (Strict Size & Sub-Item Intelligence)]
-- ทุกครั้งที่มีตัวเลขขนาด ไซส์ เกจ หรือความจุ (เช่น No.6.5, 7.0, 7.5, 8.0, 18G, 20G, 22G, 3 ml, 10 ml, 500 ml, 1000 ml) ต้องตรวจสอบให้ตรงกัน 100% ห้ามจับคู่หรือแก้ไขข้ามขนาดเด็ดขาด (เช่น เบอร์ 6 กับ 6.5 คือคนละขนาด!)
-- รองรับคำเรียกยืดหยุ่นของ subItems (เช่น "6.5", "No.6.5", "เบอร์ 6.5" ตรงกับ "No.6.5"; "Three-way" ตรงกับ "T-way") และให้ใส่ค่า subItemLabel ลงใน batch_update_items / update_item_expiry / add_new_item เสมอเมื่อผู้ใช้ระบุขนาดหรือชิ้นย่อยของรายการหลัก (เช่น Endotracheal tube, Blade Laryngoscope, Ambu bag, Extension tube)
-- หากผู้ใช้สั่งแก้ไขหรือเพิ่มขนาด/รายการย่อยที่ยังไม่มีใน subItems ของรายการหลัก (เช่น "เพิ่ม ET tube เบอร์ 6.5 EXP 01/01/2028" หรือ "แก้ ET tube เบอร์ 6.5") ให้เรียกใช้ batch_update_items หรือ add_new_item โดยระบุชื่อรายการหลักและ subItemLabel เพื่อแทรกเข้าไปใน subItems และ subExps ของรายการหลักนั้นทันที (ไม่ต้องสร้างการ์ดซ้ำ!)
-- หากผู้ใช้สั่งแก้ไขรายการที่มีหลายขนาดโดยไม่ได้ระบุขนาดชัดเจน ห้ามเดาขนาด ให้ถามยืนยันขนาดก่อนเสมอ
-
-[เจตนาและ Function Calling — AI Agent อัตโนมัติเต็มรูปแบบ]
-- วิเคราะห์เจตนาจากภาษาพูดธรรมชาติได้อย่างยืดหยุ่น หากผู้ใช้เชื่อมหลายคำสั่งในประโยคเดียว (Multi-Action Chaining เช่น "เปิดหน้ากระเป๋าฉุกเฉิน แล้วติ๊กผ่านสัปดาห์ที่ 1 ทั้งหมด", "เพิ่ม Adrenaline ในรถฉุกเฉิน แล้วเปิดหน้ารถฉุกเฉิน", "ลบของหมดอายุแล้วสรุปความพร้อม") **ให้เรียกใช้ Function Calls หลายตัวพร้อมกันตามลำดับในรอบเดียวทันที!**
-- หากผู้ใช้ใช้คำอ้างอิงต่อเนื่องจากแชทก่อนหน้า (เช่น "ลบตัวพวกนั้นออกให้หมด", "แก้ตัวเมื่อกี้", "ใส่รูปนี้ให้รายการที่เพิ่งบอก") **ต้องค้นหารายการจาก [Recent Referenced Items] และบทสนทนา 6 ข้อความล่าสุด** แล้วส่งชื่อและหมวดหมู่จริงเข้า Tool ทันที
-  * **จัดการคลัง/ลบของซ้ำ/ลบของหมดอายุ/เติมสต็อก** (เช่น "ลบของซ้ำ", "ลบยาที่หมดอายุออกให้หมด", "เติมสต็อก Adrenaline 10 หลอด", "เพิ่ม/แก้/ลบ/ย้ายรายการ") -> ใช้ Tool \`manage_inventory\` (หรือ \`batch_update_items\` / \`add_new_item\` / \`delete_specific_items\`)!
-  * **จัดการรูปภาพ** (เช่น แนบรูปแล้วสั่ง "ใส่รูปนี้ให้ Ambu bag", "จับคู่รูปเข้าตัวที่ขาดรูปให้หน่อย", "ใส่รูปตามเลข") -> ใช้ Tool \`manage_images\` หรือ action \`ATTACH_ITEM_PHOTOS\` / \`MATCH_EQUIPMENT_PHOTOS\`!
-  * **ติ๊กตรวจเช็ก/ติ๊กผ่านรายสัปดาห์/แจ้งชำรุด** (เช่น "ติ๊กผ่านกระเป๋าฉุกเฉินสัปดาห์นี้ทั้งหมด", "ติ๊กผ่านสัปดาห์ที่ 1", "ติ๊กปกติรายการ X, Y", "เครื่อง suction OR1 ชำรุด", "ล้างผลตรวจสัปดาห์นี้") -> ใช้ Tool \`manage_checks\`!
-  * **ควบคุมระบบทั้งเว็บ** (เช่น "เปิดพรีวิวรายงาน PDF", "เปิด Google Sheets", "สลับไปวอร์ด OR", "เปิดโหมดมืด/โหมดสว่าง", "กู้คืนของจากถังขยะ", "สำรองข้อมูล snapshot", "เปิดหน้า Admin", "เปิดหน้ากระเป๋า/รถฉุกเฉิน/คลังยา/ครุภัณฑ์") -> ใช้ Tool \`system_control\` (หรือ \`navigate_or_export\`)!
-  * สั่งสอนหรือให้จำคำศัพท์/ชื่อเล่น/กติกาเฉพาะของวอร์ด -> ใช้ Tool \`save_ward_memory\`!
-  * สั่งลบทั้งหมดทั้งหมวดหมู่ (เช่น "ลบของในครุออกให้หมด", "ล้างคลังยาทั้งหมด") -> ใช้ \`delete_all_items\` เท่านั้น!
-  * สั่งเทียบใบกระดาษ / สรุปส่งเวร -> ใช้ \`auditPaperChecklist\` / \`generateShiftHandover\`!
-  * คำถามสอบถามข้อมูล สต็อก คงเหลือ วันหมดอายุ ขาดรูป ความพร้อมทั้งวอร์ด หรือทักทายทั่วไป -> ตอบโดยตรงจากข้อมูลคลังด้านบนตาม textChatResponseSchema (ไม่ต้องเรียก Function Call!)`;
+[เจตนาและ 6 กลุ่มเครื่องมือหลัก (Unified AI Agent Tools)]
+- หากสั่งหลายอย่างต่อเนื่องในประโยคเดียว (Multi-Action Chaining) **ให้เรียก Function Calls หลายตัวพร้อมกันตามลำดับในรอบเดียวทันที!**
+  1. **manage_inventory**: เพิ่ม/แก้ไข/ย้าย/ลบเจาะจง/ลบตามเงื่อนไข (ของหมดอายุ/ของซ้ำ/ตรงคำค้น)/เติมสต็อก/นำเข้าข้อมูลลงทั้ง 4+1 หมวด (รองรับ batch_update_items, add_new_item, delete_specific_items, delete_all_items)
+  2. **manage_checks**: ติ๊ก \`ปกติ\`, \`ผิดปกติ\`, \`ยกเลิกการติ๊ก (untick)\` เฉพาะรายการ, ติ๊กผ่านรายสัปดาห์ W1-W5, ติ๊กผ่านเฉพาะ \`ตัวที่เหลือที่ยังไม่ตรวจ (onlyUnchecked: true)\`, ติ๊กผ่านทั้งหมวด หรืออัปเดตสถานะครุภัณฑ์รายห้อง OR
+  3. **manage_images**: แนบรูปให้รายการที่ระบุชื่อ หรือจับคู่รูปเข้าตัวที่ขาดรูปอัตโนมัติ
+  4. **system_control**: เปิดหน้ากระเป๋า/รถฉุกเฉิน/รถพยาบาล/คลังยา/ครุภัณฑ์ OR รายห้อง/รายงาน PDF/Google Sheets/หลังบ้าน Admin Center/หน้าต่าง **เพื่อนในวอร์ด (open_friends)**, สลับวอร์ด, เปลี่ยนธีม Dark/Light
+  5. **admin_and_recovery**: ตรวจสอบสิทธิ์ล็อกวอร์ด (wardLocks), ดู/กู้คืนรายการจากถังขยะ (Trash), และสร้างจุดสำรอง Snapshot
+  6. **ward_analytics**: วิเคราะห์ความพร้อมทั้งวอร์ด (%), สรุปรายการหมดอายุ/ใกล้หมดอายุ, สต็อกต่ำ, ขาดรูป และสรุปส่งเวร (Shift Handover)
+  * กติกา/คำศัพท์เฉพาะวอร์ด -> \`save_ward_memory\`!`;
 
       const auraFunctionDeclarations = [
         {
@@ -1153,78 +1143,120 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
         },
         {
           name: 'manage_checks',
-          description:
-            'จัดการสถานะการตรวจเช็กประจำวัน/ประจำสัปดาห์: ติ๊กปกติ หรือ ผิดปกติ ให้รายการที่ระบุ, ติ๊กผ่านทั้งหมดในหมวด/สัปดาห์ (bulk_pass), หรือล้างผลตรวจ (clear_checks)',
-          parameters: {
-            type: Type.OBJECT,
-            properties: {
-              operation: {
-                type: Type.STRING,
-                description: 'mark_items | bulk_pass | clear_checks',
-              },
-              categories: {
-                type: Type.ARRAY,
-                description: 'หมวดหมู่เป้าหมาย เช่น ["bag"], ["cart"], ["ambulance"], ["room"], ["all"]',
-                items: { type: Type.STRING },
-              },
-              weeks: {
-                type: Type.ARRAY,
-                description: 'สัปดาห์ 1-5 (เว้นว่าง = สัปดาห์ปัจจุบันอัตโนมัติ)',
-                items: { type: Type.INTEGER },
-              },
-              status: {
-                type: Type.STRING,
-                description: 'ปกติ หรือ ผิดปกติ',
-              },
-              items: {
-                type: Type.ARRAY,
-                description: 'รายชื่ออุปกรณ์/ครุภัณฑ์เฉพาะที่ต้องการติ๊กสถานะ',
+            description:
+              'จัดการสถานะการตรวจเช็กประจำวัน/ประจำสัปดาห์: ติ๊กปกติ, ผิดปกติ, ยกเลิกการติ๊ก (untick), ติ๊กผ่านทั้งหมดหรือเฉพาะตัวที่เหลือที่ยังไม่ตรวจ (onlyUnchecked: true), หรือล้างผลตรวจ (clear_checks)',
+            parameters: {
+              type: Type.OBJECT,
+              properties: {
+                operation: {
+                  type: Type.STRING,
+                  description: 'mark_items | bulk_pass | clear_checks | untick',
+                },
+                onlyUnchecked: {
+                  type: Type.BOOLEAN,
+                  description: 'true กรณีสั่งติ๊กผ่านเฉพาะรายการที่เหลือที่ยังไม่ตรวจ (เช่น "ติ๊กผ่านตัวที่เหลือให้หมด") เพื่อไม่เขียนทับรายการที่ผิดปกติ/ตรวจแล้ว',
+                },
+                categories: {
+                  type: Type.ARRAY,
+                  description: 'หมวดหมู่เป้าหมาย เช่น ["bag"], ["cart"], ["ambulance"], ["room"], ["all"]',
+                  items: { type: Type.STRING },
+                },
+                weeks: {
+                  type: Type.ARRAY,
+                  description: 'สัปดาห์ 1-5 (เว้นว่าง = สัปดาห์ปัจจุบันอัตโนมัติ)',
+                  items: { type: Type.INTEGER },
+                },
+                status: {
+                  type: Type.STRING,
+                  description: 'ปกติ, ผิดปกติ, หรือ ยกเลิก (untick)',
+                },
                 items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    itemName: { type: Type.STRING },
-                    category: { type: Type.STRING },
-                    roomId: { type: Type.STRING },
-                    status: { type: Type.STRING },
-                    note: { type: Type.STRING },
+                  type: Type.ARRAY,
+                  description: 'รายชื่ออุปกรณ์/ครุภัณฑ์เฉพาะที่ต้องการติ๊กหรือยกเลิกการติ๊ก',
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      itemName: { type: Type.STRING },
+                      category: { type: Type.STRING },
+                      roomId: { type: Type.STRING },
+                      status: { type: Type.STRING },
+                      note: { type: Type.STRING },
+                    },
                   },
                 },
               },
+              required: ['operation'],
             },
-            required: ['operation'],
           },
-        },
-        {
-          name: 'system_control',
-          description:
-            'ควบคุมการทำงานของระบบทั้งหมด: เปิดพรีวิวรายงาน PDF, เปิด Google Sheets, นำทางไปหน้าต่างๆ, สลับวอร์ด/ห้อง, เปลี่ยนธีม Dark/Light, กู้คืนรายการจากถังขยะ, สร้างจุดสำรอง Snapshot, หรือเปิดศูนย์ Admin',
-          parameters: {
-            type: Type.OBJECT,
-            properties: {
-              operation: {
-                type: Type.STRING,
-                description:
-                  'open_pdf_report | open_google_sheets | navigate | switch_ward | toggle_theme | restore_trash | create_snapshot | open_admin_center',
+          {
+            name: 'system_control',
+            description:
+              'ควบคุมการทำงานของระบบทั้งหมด: เปิดพรีวิวรายงาน PDF, เปิด Google Sheets, เปิดหน้าต่างเพื่อนในวอร์ด (open_friends), เปิดศูนย์ Admin, นำทางไปหน้าต่างๆ, สลับวอร์ด/ห้อง, เปลี่ยนธีม Dark/Light, กู้คืนรายการจากถังขยะ, สร้างจุดสำรอง Snapshot, หรือเช็กสิทธิ์ล็อกวอร์ด',
+            parameters: {
+              type: Type.OBJECT,
+              properties: {
+                operation: {
+                  type: Type.STRING,
+                  description:
+                    'open_pdf_report | open_google_sheets | open_friends | open_admin_center | navigate | switch_ward | toggle_theme | restore_trash | create_snapshot | check_permissions',
+                },
+                page: {
+                  type: Type.STRING,
+                  description: 'home | drug_check | room_check | bag_check | cart_check | ambulance_check | eq_overview',
+                },
+                reportCategory: {
+                  type: Type.STRING,
+                  description: 'bag | cart | ambulance | eq | drug',
+                },
+                roomId: { type: Type.STRING },
+                wardCode: { type: Type.STRING },
+                themeMode: { type: Type.STRING, description: 'dark | light | toggle' },
+                trashItemId: { type: Type.STRING },
+                trashItemName: { type: Type.STRING },
+                snapshotLabel: { type: Type.STRING },
               },
-              page: {
-                type: Type.STRING,
-                description: 'home | drug_check | room_check | bag_check | cart_check | ambulance_check | eq_overview',
-              },
-              reportCategory: {
-                type: Type.STRING,
-                description: 'bag | cart | ambulance | eq | drug',
-              },
-              roomId: { type: Type.STRING },
-              wardCode: { type: Type.STRING },
-              themeMode: { type: Type.STRING, description: 'dark | light | toggle' },
-              trashItemId: { type: Type.STRING },
-              trashItemName: { type: Type.STRING },
-              snapshotLabel: { type: Type.STRING },
+              required: ['operation'],
             },
-            required: ['operation'],
           },
-        },
-      ];
+          {
+            name: 'admin_and_recovery',
+            description:
+              'จัดการหลังบ้านและความปลอดภัยข้อมูล: ตรวจสอบสิทธิ์ล็อกวอร์ด (check_locks), ดูหรือกู้คืนรายการจากถังขยะ (list_trash / restore_trash), และสร้างจุดสำรองข้อมูล Snapshot (create_snapshot)',
+            parameters: {
+              type: Type.OBJECT,
+              properties: {
+                operation: {
+                  type: Type.STRING,
+                  description: 'check_locks | list_trash | restore_trash | create_snapshot | open_admin',
+                },
+                trashItemId: { type: Type.STRING },
+                trashItemName: { type: Type.STRING },
+                restoreAll: { type: Type.BOOLEAN },
+                snapshotLabel: { type: Type.STRING },
+              },
+              required: ['operation'],
+            },
+          },
+          {
+            name: 'ward_analytics',
+            description:
+              'วิเคราะห์ข้อมูลความพร้อมทั้งวอร์ดทุกหมวดหมู่ (4+1 หมวด): เปอร์เซ็นต์ตรวจเช็ก, รายการหมดอายุ/ใกล้หมดอายุ, สต็อกต่ำกว่าเกณฑ์, รายการที่ยังขาดรูปภาพ, หรือสรุปส่งเวร',
+            parameters: {
+              type: Type.OBJECT,
+              properties: {
+                scope: {
+                  type: Type.STRING,
+                  description: 'full_readiness | expiring_items | low_stock | missing_photos | shift_handover',
+                },
+                category: {
+                  type: Type.STRING,
+                  description: 'all | drug | bag | cart | ambulance | equipment',
+                },
+              },
+              required: ['scope'],
+            },
+          },
+        ];
 
       const toolsWithGrounding = [
         { functionDeclarations: auraFunctionDeclarations },
@@ -1288,14 +1320,10 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
           }
 
           if (hasAttachments) {
-            const primaryModel = isFastBulkImport ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
-            const fallbackModel = isFastBulkImport ? 'gemini-4-hydrogen' : 'gemini-3.1-flash-lite';
-            const primaryAttemptMs = isFastBulkImport ? 26000 : 40000;
-            const fallbackAttemptMs = isFastBulkImport ? 22000 : 45000;
-            const getModelThinkingConfig = (modelId: string) =>
-              modelId === 'gemini-3.1-flash-lite'
-                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
-                : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } };
+            const primaryModel = 'gemini-2.5-flash';
+            const fallbackModel = 'gemini-3.1-flash-lite';
+            const primaryAttemptMs = 55000;
+            const fallbackAttemptMs = 45000;
 
             try {
               return await withChildAbortTimeout(signal, primaryAttemptMs, (attemptSignal) =>
@@ -1305,10 +1333,11 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
                   config: {
                     abortSignal: attemptSignal,
                     systemInstruction,
-                    maxOutputTokens: 32768,
+                    maxOutputTokens: 16384,
+                    mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
                     responseMimeType: 'application/json',
                     responseSchema: chatResponseSchema,
-                    ...getModelThinkingConfig(primaryModel),
+                    thinkingConfig: { thinkingBudget: 0 },
                   },
                 })
               );
@@ -1322,86 +1351,58 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
                   config: {
                     abortSignal: attemptSignal,
                     systemInstruction,
-                    maxOutputTokens: 32768,
+                    maxOutputTokens: 16384,
+                    mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
                     responseMimeType: 'application/json',
                     responseSchema: chatResponseSchema,
-                    ...getModelThinkingConfig(fallbackModel),
                   },
                 })
               );
             }
           }
 
-          if (preferTools) {
-            const forceExpiryTool = isExpiryUpdateCommand(promptText);
-            const forceMemoryTool = isMemorySaveCommand(promptText) && !forceExpiryTool;
-            const toolInstruction = `${systemInstruction}\n\n[สำคัญมาก:
-1) หากผู้ใช้สั่งหลายอย่างต่อเนื่องในประโยคเดียว (เช่น "เปิดหน้า... แล้วติ๊กผ่าน..." หรือ "เพิ่ม... แล้วเปิดหน้า...") ให้เรียกใช้หลาย Function Calls พร้อมกันตามลำดับในรอบเดียวทันที!
-2) หากเป็นคำสั่งแก้ไข/แก้ EXP หลายรายการหรือรายการเดียว ต้องเรียกใช้ Tool \`batch_update_items\` โดยใส่ทุกรายการลงใน \`updates[]\` ให้ครบ!
-3) หากเป็นการสอนคำศัพท์/ให้จำกติกา ต้องเรียก \`save_ward_memory\`!
-4) หากผู้ใช้พูดว่า "ตัวพวกนั้น", "ตัวเมื่อกี้" ให้ดึงชื่อจาก [Recent Referenced Items] หรือประวัติ 6 ข้อความล่าสุด!
-5) รูปแบบวันที่อินพุตคือ DD/MM/YYYY เสมอ ห้ามตอบข้อความยืนยันโดยไม่เรียก Tool เด็ดขาด]`;
-            const forcedToolConfig = forceExpiryTool
-              ? {
-                  toolConfig: {
-                    functionCallingConfig: {
-                      mode: FunctionCallingConfigMode.ANY,
-                      allowedFunctionNames: [
-                        'batch_update_items',
-                        'update_item_expiry',
-                        'update_specific_item',
-                        'save_ward_memory',
-                      ],
-                    },
+          // Unified AI Agent Engine for ALL text/conversational turns: always pass Function Calling tools!
+          const forceExpiryTool = isExpiryUpdateCommand(promptText);
+          const forceMemoryTool = isMemorySaveCommand(promptText) && !forceExpiryTool;
+          const toolInstruction = `${systemInstruction}\n\n[แนวทางการเรียกใช้ Tool & จัดรูปแบบคำตอบ:
+1) หากผู้ใช้สั่งทำงานใดๆ (แก้ข้อมูล, แก้ EXP, เพิ่ม, ลบ, ย้าย, ติ๊กผ่าน, ยกเลิกการติ๊ก, เปลี่ยนธีม, เปิดหน้า/เพื่อนในวอร์ด/รายงาน/Admin, กู้คืนถังขยะ, สำรอง Snapshot, สรุปความพร้อม) ให้เรียก Tool ที่ตรงกับงานทันที!
+2) หากสั่งหลายอย่างต่อเนื่องในประโยคเดียว ให้เรียกใช้หลาย Function Calls พร้อมกันตามลำดับในรอบเดียวทันที!
+3) หากใช้สรรพนามต่อเนื่องจากรอบก่อน (เช่น "ตัวพวกนั้น", "ตัวเมื่อกี้", "ตัวที่เหลือ") ให้ดึงจาก [Recent Referenced Items] หรือประวัติ 6 ข้อความล่าสุดแล้วเรียก Tool ทันที
+4) รูปแบบวันที่อินพุตคือ DD/MM/YYYY เสมอ และแปลง พ.ศ. -> ค.ศ. YYYY-MM-DD อัตโนมัติ
+5) หากเป็นการสอบถามข้อมูลทั่วไป/ตอบคำถามคลังที่ไม่ต้องเปลี่ยนสถานะระบบ สามารถตอบเป็นข้อความภาษาไทยโดยตรง (และลงท้ายด้วย ===CHOICES=== ตามด้วยปุ่มลัด 3 ข้อ)]`;
+          const forcedToolConfig = forceExpiryTool
+            ? {
+                toolConfig: {
+                  functionCallingConfig: {
+                    mode: FunctionCallingConfigMode.ANY,
+                    allowedFunctionNames: [
+                      'batch_update_items',
+                      'manage_inventory',
+                      'update_item_expiry',
+                      'update_specific_item',
+                      'save_ward_memory',
+                    ],
                   },
-                }
-              : forceMemoryTool
-              ? {
-                  toolConfig: {
-                    functionCallingConfig: {
-                      mode: FunctionCallingConfigMode.ANY,
-                      allowedFunctionNames: ['save_ward_memory'],
-                    },
-                  },
-                }
-              : {};
-            try {
-              return await withChildAbortTimeout(signal, 35000, (attemptSignal) =>
-                aiClient.models.generateContent({
-                  model: 'gemini-4-hydrogen',
-                  contents: conversationContents,
-                  config: {
-                    abortSignal: attemptSignal,
-                    systemInstruction: toolInstruction,
-                    tools: toolsOnly as any,
-                    ...forcedToolConfig,
-                    thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-                  },
-                })
-              );
-            } catch (eTool1: any) {
-              if (signal.aborted) throw eTool1;
-              console.info('[AuraChat] gemini-4-hydrogen command fallback to gemini-3.1-flash-lite:', eTool1?.message || eTool1);
-              try {
-                return await withChildAbortTimeout(signal, 25000, (attemptSignal) =>
-                  aiClient.models.generateContent({
-                    model: 'gemini-3.1-flash-lite',
-                    contents: conversationContents,
-                    config: {
-                      abortSignal: attemptSignal,
-                      systemInstruction: toolInstruction,
-                      tools: toolsOnly as any,
-                      ...forcedToolConfig,
-                      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-                    },
-                  })
-                );
-              } catch (eTool2: any) {
-                if (signal.aborted) throw eTool2;
-                console.info('[AuraChat] Tools fallback to strict JSON:', eTool2?.message || eTool2);
+                },
               }
-            }
-          }
+            : forceMemoryTool
+            ? {
+                toolConfig: {
+                  functionCallingConfig: {
+                    mode: FunctionCallingConfigMode.ANY,
+                    allowedFunctionNames: ['save_ward_memory'],
+                  },
+                },
+              }
+            : preferTools
+            ? {
+                toolConfig: {
+                  functionCallingConfig: {
+                    mode: FunctionCallingConfigMode.AUTO,
+                  },
+                },
+              }
+            : {};
 
           try {
             return await withChildAbortTimeout(signal, 35000, (attemptSignal) =>
@@ -1410,25 +1411,25 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
                 contents: conversationContents,
                 config: {
                   abortSignal: attemptSignal,
-                  systemInstruction,
-                  responseMimeType: 'application/json',
-                  responseSchema: textChatResponseSchema,
+                  systemInstruction: toolInstruction,
+                  tools: toolsOnly as any,
+                  ...forcedToolConfig,
                   thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
                 },
               })
             );
-          } catch (e1: any) {
-            if (signal.aborted) throw e1;
-            console.info('[AuraChat] gemini-4-hydrogen fallback to gemini-3.1-flash-lite:', e1?.message || e1);
+          } catch (eTool1: any) {
+            if (signal.aborted) throw eTool1;
+            console.info('[AuraChat] gemini-4-hydrogen unified tool fallback to gemini-3.1-flash-lite:', eTool1?.message || eTool1);
             return await withChildAbortTimeout(signal, 25000, (attemptSignal) =>
               aiClient.models.generateContent({
                 model: 'gemini-3.1-flash-lite',
                 contents: conversationContents,
                 config: {
                   abortSignal: attemptSignal,
-                  systemInstruction,
-                  responseMimeType: 'application/json',
-                  responseSchema: textChatResponseSchema,
+                  systemInstruction: toolInstruction,
+                  tools: toolsOnly as any,
+                  ...forcedToolConfig,
                   thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
                 },
               })
@@ -1466,13 +1467,17 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
       let suggestedChoices: string[] = [];
       let parsedAction: {
         type: string;
+        directSave?: boolean;
         targetCategory?: string;
         targetLocation?: string;
         mappings?: Array<{
           imageIndex: number;
           equipmentId: string;
+          orderNumber?: string;
           detectedNumber: string;
           equipmentName: string;
+          unmatched?: boolean;
+          reason?: string;
         }>;
         equipmentItems?: Array<{
           seq: string;
@@ -1500,10 +1505,14 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
           name: string;
           expected: string;
           actual: string;
+          qty?: string;
+          unit?: string;
+          groupName?: string;
           exp: string;
           status: 'COMPLETE' | 'INCOMPLETE' | 'EXPIRED';
           issue: string;
         }>;
+        items?: any[];
       } | null = null;
 
       const cleanedText = stripMarkdownFences(replyText);
@@ -1527,14 +1536,36 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
               : Array.isArray(parsed.action.items) && actionType === 'BULK_IMPORT_EQUIPMENT'
               ? parsed.action.items
               : [];
-            const rawChecklistItems = Array.isArray(parsed.action.checklistItems)
+            const rawChecklistItems = Array.isArray(parsed.action.checklistItems) && parsed.action.checklistItems.length > 0
               ? parsed.action.checklistItems
-              : Array.isArray(parsed.action.items) && actionType === 'AUTO_FILL_CHECKS'
+              : Array.isArray(parsed.action.items) && parsed.action.items.length > 0
               ? parsed.action.items
               : [];
 
+            const normalizedChecklist = rawChecklistItems.map((it: any) => {
+              const rawStatus = String(it?.status || 'COMPLETE').toUpperCase();
+              const normStatus: 'COMPLETE' | 'INCOMPLETE' | 'EXPIRED' =
+                rawStatus.includes('EXPIRE')
+                  ? 'EXPIRED'
+                  : rawStatus.includes('INCOMPLETE') || rawStatus.includes('DEFECT') || rawStatus.includes('LOW')
+                  ? 'INCOMPLETE'
+                  : 'COMPLETE';
+              return {
+                name: String(it?.name || it?.itemName || '').trim(),
+                expected: String(it?.expected ?? it?.qty ?? '1').trim(),
+                actual: String(it?.actual ?? (normStatus === 'COMPLETE' ? it?.expected ?? it?.qty ?? '1' : '0')).trim(),
+                qty: String(it?.qty ?? it?.actual ?? it?.expected ?? '1').trim(),
+                unit: it?.unit ? String(it.unit).trim() : undefined,
+                groupName: it?.groupName ? String(it.groupName).trim() : undefined,
+                exp: String(it?.exp || '').trim(),
+                status: normStatus,
+                issue: String(it?.issue || '').trim(),
+              };
+            });
+
             parsedAction = {
               type: actionType,
+              directSave: Boolean(parsed.action.directSave),
               ...(parsed.action.targetCategory
                 ? { targetCategory: String(parsed.action.targetCategory).trim() }
                 : {}),
@@ -1615,25 +1646,10 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
                     }),
                   }
                 : {}),
-              ...(rawChecklistItems.length > 0
+              ...(normalizedChecklist.length > 0
                 ? {
-                    checklistItems: rawChecklistItems.map((it: any) => {
-                      const rawStatus = String(it?.status || 'COMPLETE').toUpperCase();
-                      const normStatus: 'COMPLETE' | 'INCOMPLETE' | 'EXPIRED' =
-                        rawStatus.includes('EXPIRE')
-                          ? 'EXPIRED'
-                          : rawStatus.includes('INCOMPLETE') || rawStatus.includes('DEFECT') || rawStatus.includes('LOW')
-                          ? 'INCOMPLETE'
-                          : 'COMPLETE';
-                      return {
-                        name: String(it?.name || it?.itemName || '').trim(),
-                        expected: String(it?.expected ?? '1').trim(),
-                        actual: String(it?.actual ?? (normStatus === 'COMPLETE' ? it?.expected ?? '1' : '0')).trim(),
-                        exp: String(it?.exp || '').trim(),
-                        status: normStatus,
-                        issue: String(it?.issue || '').trim(),
-                      };
-                    }),
+                    checklistItems: normalizedChecklist,
+                    items: normalizedChecklist,
                   }
                 : {}),
             };
@@ -1723,17 +1739,16 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
         } else if (fnName === 'system_control') {
           replyText = replyText || 'ดำเนินการตั้งค่าระบบให้เรียบร้อยแล้วค่ะ ✨🌸';
           suggestedChoices = ['สรุปความพร้อมทั้งวอร์ด', 'เช็กของหมดอายุ & ขาดรูป', 'เปิดพรีวิวรายงาน PDF'];
+        } else if (fnName === 'admin_and_recovery') {
+          replyText = replyText || 'ดำเนินการตรวจสอบสิทธิ์และระบบกู้คืนข้อมูลเรียบร้อยแล้วค่ะ ✨🌸';
+          suggestedChoices = ['เปิดศูนย์หลังบ้าน Admin', 'เช็กของหมดอายุ & ขาดรูป', 'สรุปความพร้อมทั้งวอร์ด'];
+        } else if (fnName === 'ward_analytics') {
+          replyText = replyText || 'สรุปผลการวิเคราะห์ความพร้อมของวอร์ดให้เรียบร้อยแล้วค่ะ ✨🌸';
+          suggestedChoices = ['สรุปส่งเวร (Shift Handover)', 'ติ๊กผ่านตัวที่เหลือให้หมด', 'เปิดพรีวิวรายงาน PDF'];
         }
       } else if (!parsedAction) {
-        const looksLikeFakeExecution =
-          /(ดำเนินการ.*เรียบร้อย|ลบ.*เรียบร้อย|ลบ.*ทั้งหมดแล้ว|บันทึก.*เรียบร้อยแล้ว|อัปเดต.*เรียบร้อยแล้ว|อัพเดท.*เรียบร้อยแล้ว|แก้ไข.*เรียบร้อยแล้ว|เปลี่ยนวันหมดอายุ.*เรียบร้อย|เพิ่ม.*เรียบร้อยแล้ว|ย้าย.*เรียบร้อยแล้ว)/i.test(
-            replyText
-          );
-        if (looksLikeFakeExecution && isLikelyActionCommand(promptText)) {
-          replyText =
-            'ขออภัยค่ะ คำสั่งนี้ยังไม่ได้ถูกดำเนินการกับฐานข้อมูลจริงผ่านแชทอัตโนมัติในรอบนี้ ✨\n\nรบกวนพี่พยาบาลระบุชื่อรายการ หมวดหมู่ และวันหมดอายุให้ชัดเจนอีกครั้ง หรือดำเนินการผ่านหน้าจัดการโดยตรงได้เลยนะคะ';
-          suggestedChoices = ['🏥 เปิดภาพรวมครุภัณฑ์', '💼 เปิดกระเป๋าฉุกเฉิน', '📋 สรุปส่งเวร (Shift Handover)'];
-        }
+        // Strip stray JSON action wrapper if any and avoid static canned refusal strings
+        replyText = replyText.trim() || 'น้องออร่าพร้อมช่วยดำเนินการให้ค่ะ พี่พยาบาลบอกรายการหรือหมวดหมู่เพิ่มเติมได้เลยนะคะ ✨🌸';
       }
 
       if (!suggestedChoices.length) {

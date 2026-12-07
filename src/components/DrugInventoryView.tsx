@@ -12,6 +12,7 @@ import {
   Minus,
   MoreVertical,
   Pencil,
+  Pin,
   Plus,
   QrCode,
   Save,
@@ -259,6 +260,8 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
   // Quick Detail Modal State (Mobile Pop-up Modal) + Desktop Split-Screen Selected Drug
   const [detailItem, setDetailItem] = useState<DrugItem | null>(null);
   const [selectedDrugId, setSelectedDrugId] = useState<string | null>(null);
+  const [hoveredDrugId, setHoveredDrugId] = useState<string | null>(null);
+  const [isInspectorLocked, setIsInspectorLocked] = useState<boolean>(false);
   const [editingExpDrugId, setEditingExpDrugId] = useState<string | null>(null);
   const [openItemMenuId, setOpenItemMenuId] = useState<string | null>(null);
   const [isUploadingDetailPhoto, setIsUploadingDetailPhoto] = useState(false);
@@ -314,6 +317,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
 
   const handleSelectDrugCard = useCallback((drugId: string, keepExpId = false) => {
     setSelectedDrugId(drugId);
+    setIsInspectorLocked(true);
     setOpenItemMenuId((prev) => (prev && prev !== drugId ? null : prev));
     if (!keepExpId) {
       setEditingExpDrugId((prev) => (prev && prev !== drugId ? null : prev));
@@ -551,14 +555,18 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
     }
   };
 
+  const effectiveSelectedDrugId = isInspectorLocked
+    ? selectedDrugId || hoveredDrugId
+    : hoveredDrugId || selectedDrugId;
+
   const activeSelectedDrug = useMemo(() => {
     if (displayedDrugs.length === 0) return null;
-    if (selectedDrugId) {
-      const found = displayedDrugs.find((d) => d.id === selectedDrugId);
+    if (effectiveSelectedDrugId) {
+      const found = displayedDrugs.find((d) => d.id === effectiveSelectedDrugId);
       if (found) return found;
     }
     return displayedDrugs[0];
-  }, [displayedDrugs, selectedDrugId]);
+  }, [displayedDrugs, effectiveSelectedDrugId]);
 
   const activeSelectedDrugClean = activeSelectedDrug
     ? sanitizeItemName(activeSelectedDrug.name)
@@ -758,6 +766,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
 
   // Open Add Modal
   const handleOpenAdd = () => {
+    if (!canEditStructure) return;
     setEditingDrug(null);
     setFormName('');
     setFormCategory(activeTab);
@@ -780,6 +789,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
   // Save Add / Edit
   const handleSaveDrugForm = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!editingDrug && !canEditStructure) return;
     if (!formName.trim()) {
       setFormError('กรุณากรอกชื่อยา/สารน้ำ');
       return;
@@ -802,12 +812,12 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
         if (d.id === editingDrug.id) {
           const updatedBase: DrugItem = {
             ...d,
-            name: cleanedName,
-            category: formCategory,
+            name: canEditStructure ? cleanedName : d.name,
+            category: canEditStructure ? formCategory : d.category,
             remaining: Number(formRemaining),
-            minStock: Number(formMinStock),
-            batchRequest: formBatchRequest.trim(),
-            unit: formUnit.trim(),
+            minStock: canEditStructure ? Number(formMinStock) : d.minStock,
+            batchRequest: canEditStructure ? formBatchRequest.trim() : d.batchRequest,
+            unit: canEditStructure ? formUnit.trim() : d.unit,
             receivedDate: formReceivedDate,
             receivedQty: Number(formReceivedQty),
             expDate: normalizedExp,
@@ -824,7 +834,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
         return d;
       });
       updateDrugsList(nextList);
-      showToast(`✓ แก้ไขข้อมูลยา "${cleanedName}" เรียบร้อยแล้ว`);
+      showToast(`✓ แก้ไขข้อมูลยา "${canEditStructure ? cleanedName : editingDrug.name}" เรียบร้อยแล้ว`);
     } else {
       const baseDrug: DrugItem = {
         id: `drug_${Date.now()}`,
@@ -1170,96 +1180,178 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
 
       {/* Responsive Split-Screen: 12-Col Master-Detail on Desktop (>= lg) */}
       <div className="flex flex-col lg:grid lg:grid-cols-12 lg:gap-4 lg:items-start gap-3">
-        {/* RIGHT DEDICATED STICKY INSPECTOR PANEL (Desktop) */}
+        {/* RIGHT DEDICATED STICKY INSPECTOR PANEL (Desktop Minimalist Tonal, Synced with Checklist Inspector) */}
         <aside
           data-inspector-panel="true"
           className="hidden lg:block order-1 lg:order-2 lg:col-span-4 lg:sticky lg:top-[68px] min-w-0"
         >
           {activeSelectedDrug && (() => {
-            const selExpInfo = getExpirationInfo(activeSelectedDrug.expDate);
-            const selLowStock = Number(activeSelectedDrug.remaining) <= Number(activeSelectedDrug.minStock);
-            const selIdx = displayedDrugs.findIndex((d) => d.id === activeSelectedDrug.id);
-            const selWeekStatus = getDrugWeekStatus(activeSelectedDrug);
+            const sel = activeSelectedDrug;
+            const selExpInfo = getExpirationInfo(inspExpDate || sel.expDate);
+            const selLowStock = Number(inspRemaining) <= Number(inspMinStock);
+            const selIdx = displayedDrugs.findIndex((d) => d.id === sel.id);
+            const selWeekStatus = getDrugWeekStatus(sel);
             const selIsOk = selWeekStatus === 'normal';
             const selIsBad = selWeekStatus === 'defective';
             const catLabel =
-              activeSelectedDrug.category === 'quarterly'
+              sel.category === 'quarterly'
                 ? 'ความเสี่ยงสูง (3 เดือน)'
-                : activeSelectedDrug.category === 'adhoc'
+                : sel.category === 'adhoc'
                 ? 'ยาฉุกเฉิน'
                 : 'ประจำเดือน';
-            const normalizedSelExp = normalizeExpDateToIso(activeSelectedDrug.expDate || activeSelectedDrug.exp);
-            const rawSelExp = String(activeSelectedDrug.expDate || activeSelectedDrug.exp || '').trim();
-            const hasSelValidExp = Boolean(rawSelExp && rawSelExp !== '-' && !/^no\s*exp$/i.test(rawSelExp));
+            const structureLocked = !canEditStructure;
 
             return (
-              <div
-                key={activeSelectedDrug.id}
-                className="rounded-2xl overflow-hidden font-sans bg-zinc-900 text-white border border-zinc-700 border-l-2 border-l-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-300 dark:border-l-2 dark:border-l-zinc-300 shadow-2xl lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto"
+              <form
+                key={sel.id}
+                onSubmit={handleSaveInspectorDrugAll}
+                className="inspector-tonal-panel rounded-2xl overflow-hidden font-sans bg-white border border-slate-200/80 border-l border-l-slate-200/80 shadow-[-8px_0_24px_-12px_rgba(0,0,0,0.08)] text-slate-800 dark:bg-[#1c1d20] dark:border-zinc-800/80 dark:border-l-zinc-800/80 dark:shadow-[-8px_0_24px_-12px_rgba(0,0,0,0.35)] dark:text-[#E3E3E3] lg:max-h-[calc(100vh-5.5rem)] flex flex-col animate-in fade-in slide-in-from-right-3 duration-150"
               >
-                {/* Inverted High-Contrast Header Strip */}
-                <div className="bg-zinc-950 text-white dark:bg-zinc-200 dark:text-zinc-900 px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-zinc-800 dark:border-zinc-300">
-                  <div className="min-w-0 flex items-center gap-2">
-                    <span className="text-xs font-extrabold tracking-tight text-white dark:text-zinc-900 tabular-nums shrink-0">
+                {/* Header Strip + Pin/Preview Mode Toggle */}
+                <div className="inspector-tonal-header bg-slate-50/90 dark:bg-[#17181b] px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-slate-200/80 dark:border-zinc-800/80 shrink-0">
+                  <div className="min-w-0 flex items-center gap-1.5">
+                    <span className="text-xs font-extrabold tracking-tight text-slate-900 dark:text-white tabular-nums shrink-0">
                       #{selIdx >= 0 ? selIdx + 1 : 1}
                     </span>
-                    <span className="text-[11px] font-semibold text-zinc-300 dark:text-zinc-600 truncate">
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400 truncate">
                       {catLabel}
                     </span>
                   </div>
-                  <span
-                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold whitespace-nowrap shrink-0 border ${
-                      selIsOk
-                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40 dark:bg-emerald-100 dark:text-emerald-600 dark:border-emerald-300'
-                        : selIsBad
-                        ? 'bg-rose-500/20 text-rose-300 border-rose-400/40 dark:bg-rose-100 dark:text-rose-600 dark:border-rose-300'
-                        : 'bg-zinc-800 text-zinc-300 border-zinc-700 dark:bg-zinc-50 dark:text-zinc-700 dark:border-zinc-300 inspector-light-surface'
-                    }`}
-                  >
-                    {selIsOk ? `ปกติ · W${selectedWeek}` : selIsBad ? `ชำรุด · W${selectedWeek}` : `รอตรวจ · W${selectedWeek}`}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isInspectorLocked) {
+                          setIsInspectorLocked(false);
+                          setHoveredDrugId(sel.id);
+                        } else {
+                          setSelectedDrugId(sel.id);
+                          setIsInspectorLocked(true);
+                        }
+                      }}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold inline-flex items-center gap-1 border transition-colors cursor-pointer whitespace-nowrap ${
+                        isInspectorLocked
+                          ? 'bg-blue-500/12 text-blue-700 border-blue-500/30 dark:bg-[#A8C7FA]/15 dark:text-[#A8C7FA] dark:border-[#A8C7FA]/35'
+                          : 'bg-white text-slate-500 border-slate-200 hover:text-slate-800 dark:bg-[#24262a] dark:text-zinc-400 dark:border-zinc-700/80 dark:hover:text-zinc-200'
+                      }`}
+                      title={
+                        isInspectorLocked
+                          ? 'คลิกเพื่อปลดล็อกและพรีวิวตามเมาส์'
+                          : 'คลิกการ์ดซ้ายหรือปุ่มนี้เพื่อล็อกรายการ'
+                      }
+                    >
+                      <Pin size={10} className="shrink-0" />
+                      <span>{isInspectorLocked ? 'ล็อกอยู่ · ปลดล็อก' : 'พรีวิวตามเมาส์'}</span>
+                    </button>
+
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold whitespace-nowrap shrink-0 border ${
+                        selIsOk
+                          ? 'bg-emerald-500/12 text-emerald-700 border-emerald-500/25 dark:bg-emerald-500/15 dark:text-[#81C995] dark:border-emerald-500/30'
+                          : selIsBad
+                          ? 'bg-rose-500/12 text-rose-700 border-rose-500/25 dark:bg-rose-500/15 dark:text-[#F28B82] dark:border-rose-500/30'
+                          : 'bg-white text-slate-600 border-slate-200/80 dark:bg-[#24262a] dark:text-zinc-300 dark:border-zinc-700/80'
+                      }`}
+                    >
+                      {selIsOk ? `ปกติ · W${selectedWeek}` : selIsBad ? `ชำรุด · W${selectedWeek}` : `รอตรวจ · W${selectedWeek}`}
+                    </span>
+                  </div>
                 </div>
 
-                {/* Compact Single-Screen Inspector Body */}
-                <div className="p-3 space-y-2.5">
-                  {/* Photo + Sanitized Title */}
-                  <div className="flex items-start gap-3 pb-2.5 border-b border-zinc-800 dark:border-zinc-300">
-                    {activeSelectedDrug.img ? (
+                {/* Scrollable Body (Top: Photo -> Middle: Core/Check -> Bottom: Metadata/FEFO) */}
+                <div className="flex-1 overflow-y-auto p-3.5 space-y-3 min-h-0">
+                  {inspSavedMsg && (
+                    <div className="px-3 py-1.5 rounded-xl bg-emerald-500/12 border border-emerald-500/25 text-emerald-700 dark:text-[#81C995] text-xs font-bold animate-in fade-in duration-100">
+                      {inspSavedMsg}
+                    </div>
+                  )}
+
+                  {inspError && (
+                    <div className="px-3 py-1.5 rounded-xl bg-rose-500/12 border border-rose-500/30 text-rose-700 dark:text-[#F28B82] text-xs font-bold flex items-center justify-between gap-2">
+                      <span>{inspError}</span>
+                      <button type="button" onClick={() => setInspError(null)} className="cursor-pointer">
+                        <X size={13} className="pointer-events-none" />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* 1. TOP: Large Photo Showcase + Photo Actions */}
+                  <div className="space-y-2 pb-3 border-b border-slate-200/80 dark:border-zinc-800/80">
+                    {inspImg ? (
                       <button
                         type="button"
-                        onClick={() => onZoomImage?.(activeSelectedDrug.img!)}
-                        className="w-14 h-14 rounded-xl overflow-hidden border border-zinc-700 dark:border-zinc-300 shrink-0 cursor-pointer hover:opacity-90 bg-zinc-800 dark:bg-zinc-50 inspector-light-surface"
-                        title="ขยายรูปภาพ"
+                        onClick={() => onZoomImage?.(inspImg)}
+                        className="w-full h-40 sm:h-44 rounded-xl overflow-hidden border border-slate-200 dark:border-zinc-800 cursor-pointer hover:opacity-95 bg-slate-50 dark:bg-[#141518] flex items-center justify-center"
+                        title="คลิกเพื่อขยายรูปภาพ"
                       >
                         <img
-                          src={activeSelectedDrug.img}
+                          src={inspImg}
                           alt={activeSelectedDrugClean}
-                          className="w-full h-full object-cover pointer-events-none"
+                          className="w-full h-full object-contain pointer-events-none"
                           referrerPolicy="no-referrer"
                         />
                       </button>
                     ) : (
-                      <div className="w-14 h-14 rounded-xl border border-dashed border-zinc-700 dark:border-zinc-300 bg-zinc-800 dark:bg-zinc-50 inspector-light-surface flex items-center justify-center text-zinc-400 dark:text-zinc-500 shrink-0">
-                        <Package className="w-5 h-5 pointer-events-none" />
+                      <div
+                        onClick={() => detailPhotoInputRef.current?.click()}
+                        className="w-full h-36 rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#141518] flex flex-col items-center justify-center gap-1.5 text-slate-400 dark:text-zinc-500 cursor-pointer hover:border-blue-400 transition-colors"
+                      >
+                        <Package size={28} className="pointer-events-none opacity-70" />
+                        <span className="text-[11px] font-semibold">คลิกเพื่ออัปโหลดรูปภาพยา / สารน้ำ</span>
                       </div>
                     )}
 
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <h4 className="text-sm font-bold text-white dark:text-zinc-900 leading-snug break-words">
-                        {activeSelectedDrugClean}
-                      </h4>
-                      <div className="text-xs text-zinc-300 dark:text-zinc-600 font-medium tabular-nums flex items-center gap-1.5 flex-wrap">
-                        <span>
-                          Min: <span className="font-bold text-zinc-100 dark:text-zinc-900">{activeSelectedDrug.minStock} {activeSelectedDrug.unit || ''}</span>
-                        </span>
-                        <span aria-hidden="true">·</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
+                        รูปภาพอ้างอิงยา / บรรจุภัณฑ์
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isUploadingDetailPhoto}
+                          onClick={() => detailPhotoInputRef.current?.click()}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:bg-[#24262a] dark:hover:bg-zinc-800 dark:text-zinc-200 dark:border-zinc-700 font-bold text-[11px] flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <ImagePlus size={12} className="pointer-events-none" />
+                          <span className="pointer-events-none">
+                            {isUploadingDetailPhoto ? 'กำลังอัปโหลด...' : inspImg ? 'เปลี่ยนรูป' : 'อัปโหลดรูปใหม่'}
+                          </span>
+                        </button>
+                        {inspImg && (
+                          <button
+                            type="button"
+                            onClick={handleRemoveInspectorPhoto}
+                            className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-[#F28B82] border border-rose-500/25 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 size={12} className="pointer-events-none" />
+                            <span className="pointer-events-none">ลบรูป</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Admin Structure Lock Notice */}
+                  {structureLocked && (
+                    <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-700 dark:text-[#FDD663] text-[11px] font-semibold">
+                      ผู้ดูแลระบบล็อกโครงสร้างหลัก — อัปเดตคงเหลือ วันหมดอายุ สเปก หมายเหตุ และรูปภาพได้ตามปกติ
+                    </div>
+                  )}
+
+                  {/* 2. MIDDLE: Core Inspection & Action Block */}
+                  <div className="space-y-2.5 text-xs pb-3 border-b border-slate-200/80 dark:border-zinc-800/80">
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="text-slate-600 dark:text-zinc-300 font-bold">
+                          ชื่อรายการยา / สารน้ำ <span className="text-rose-500">*</span>
+                        </label>
                         <span
-                          className={`font-bold ${
+                          className={`text-[11px] font-bold ${
                             selExpInfo.status === 'expired'
-                              ? 'text-rose-300 dark:text-rose-600'
+                              ? 'text-rose-600 dark:text-[#F28B82]'
                               : selExpInfo.status === 'expiring' || selLowStock
-                              ? 'text-amber-300 dark:text-amber-600'
-                              : 'text-emerald-300 dark:text-emerald-600'
+                              ? 'text-amber-600 dark:text-[#FDD663]'
+                              : 'text-emerald-600 dark:text-[#81C995]'
                           }`}
                         >
                           {selExpInfo.status === 'expired'
@@ -1271,166 +1363,292 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                             : 'พร้อมใช้'}
                         </span>
                       </div>
+                      <input
+                        type="text"
+                        value={inspName}
+                        disabled={structureLocked}
+                        onChange={(e) => setInspName(e.target.value)}
+                        placeholder="ชื่อยา / สารน้ำ..."
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60 disabled:cursor-not-allowed"
+                        required
+                      />
                     </div>
-                  </div>
 
-                  {/* Quick Status Buttons (True Toggle) */}
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleDrugWeekStatus(activeSelectedDrug, 'normal')}
-                      className={`flex-1 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors duration-100 cursor-pointer select-none touch-manipulation ${
-                        selIsOk
-                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50 dark:bg-emerald-100 dark:text-emerald-600 dark:border-emerald-400'
-                          : 'bg-zinc-800 text-zinc-200 border-zinc-700 hover:border-emerald-400 hover:text-emerald-300 dark:bg-zinc-50 dark:text-zinc-700 dark:border-zinc-300 dark:hover:border-emerald-500 dark:hover:text-emerald-600 inspector-light-surface'
-                      }`}
-                    >
-                      <Check size={14} strokeWidth={2.5} className="pointer-events-none" />
-                      <span className="pointer-events-none">ปกติ (W{selectedWeek})</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleDrugWeekStatus(activeSelectedDrug, 'defective')}
-                      className={`flex-1 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors duration-100 cursor-pointer select-none touch-manipulation ${
-                        selIsBad
-                          ? 'bg-rose-500/20 text-rose-300 border-rose-400/50 dark:bg-rose-100 dark:text-rose-600 dark:border-rose-400'
-                          : 'bg-zinc-800 text-zinc-200 border-zinc-700 hover:border-rose-400 hover:text-rose-300 dark:bg-zinc-50 dark:text-zinc-700 dark:border-zinc-300 dark:hover:border-rose-500 dark:hover:text-rose-600 inspector-light-surface'
-                      }`}
-                    >
-                      <X size={14} strokeWidth={2.5} className="pointer-events-none" />
-                      <span className="pointer-events-none">ชำรุด</span>
-                    </button>
-                  </div>
-
-                  {/* Stock Qty Quick Stepper */}
-                  <div className="flex items-center justify-between gap-2 py-2 border-t border-zinc-800 dark:border-zinc-300 text-xs">
-                    <span className="font-bold text-zinc-300 dark:text-zinc-700">
-                      คงเหลือในคลัง ({activeSelectedDrug.unit || 'ชิ้น'})
-                    </span>
-                    <div className="inline-flex items-center gap-1.5 bg-zinc-800 dark:bg-zinc-50 inspector-light-surface rounded-lg p-1 border border-zinc-700 dark:border-zinc-300">
-                      <button
-                        type="button"
-                        onClick={() => handleDeltaQty(activeSelectedDrug.id, -1)}
-                        className="w-6 h-6 rounded bg-zinc-700 hover:bg-zinc-600 text-white dark:bg-zinc-200 dark:hover:bg-zinc-300 dark:text-zinc-900 font-bold flex items-center justify-center cursor-pointer select-none"
-                        title="ลดจำนวน 1"
-                      >
-                        <Minus className="w-3.5 h-3.5 pointer-events-none" />
-                      </button>
-                      <span className="px-2 tabular-nums font-bold text-white dark:text-zinc-900">
-                        {activeSelectedDrug.remaining}
+                    {/* Stock Qty Quick Stepper */}
+                    <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
+                      <span className="font-bold text-slate-600 dark:text-zinc-300">
+                        คงเหลือในคลัง ({inspUnit || sel.unit || 'ชิ้น'})
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => handleDeltaQty(activeSelectedDrug.id, 1)}
-                        className="w-6 h-6 rounded bg-zinc-700 hover:bg-zinc-600 text-white dark:bg-zinc-200 dark:hover:bg-zinc-300 dark:text-zinc-900 font-bold flex items-center justify-center cursor-pointer select-none"
-                        title="เพิ่มจำนวน 1"
-                      >
-                        <Plus className="w-3.5 h-3.5 pointer-events-none" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Inline EXP Quick Editor */}
-                  <div className="space-y-1 pt-2 border-t border-zinc-800 dark:border-zinc-300">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-zinc-300 dark:text-zinc-700">วันหมดอายุ (EXP)</span>
-                      {hasSelValidExp && (
-                        <span className="text-rose-300 dark:text-rose-600 font-bold tabular-nums">
-                          {normalizedSelExp ? formatDisplayDmy(normalizedSelExp) : rawSelExp}
-                        </span>
-                      )}
-                    </div>
-                    <MinimalExpiryDatePicker
-                      resetKey={activeSelectedDrug.id}
-                      inverted={true}
-                      value={normalizedSelExp}
-                      onChange={(val) => handleUpdateDrugExp(activeSelectedDrug.id, val)}
-                      onClear={() => handleUpdateDrugExp(activeSelectedDrug.id, '')}
-                      compact={true}
-                      showQuickPresets={false}
-                      placeholder="เลือกวันหมดอายุ"
-                    />
-                  </div>
-
-                  {/* Lots FEFO (if multi-lot) */}
-                  {activeSelectedDrug.lots && activeSelectedDrug.lots.length > 0 && (
-                    <div className="space-y-1 pt-1">
-                      <span className="block text-[11px] font-bold text-zinc-300 dark:text-zinc-700">
-                        Lot / Batch (FEFO {activeSelectedDrug.lots.length} ล็อต)
-                      </span>
-                      <div className="space-y-1 max-h-24 overflow-y-auto">
-                        {activeSelectedDrug.lots.map((l, lIdx) => (
-                          <div
-                            key={lIdx}
-                            className="flex items-center justify-between px-2 py-1 rounded-lg bg-zinc-800 border border-zinc-700 text-zinc-100 dark:bg-zinc-50 dark:border-zinc-300 dark:text-zinc-900 inspector-light-surface text-[11px] tabular-nums"
-                          >
-                            <span className="font-mono font-bold text-zinc-100 dark:text-zinc-900 truncate">
-                              {l.lotNumber}
-                            </span>
-                            <span className="text-zinc-400 dark:text-zinc-500 shrink-0">
-                              EXP {l.expiryDate || '-'}
-                            </span>
-                            <span className="font-bold text-blue-300 dark:text-blue-600 shrink-0">
-                              {l.quantity} {activeSelectedDrug.unit || ''}
-                            </span>
-                          </div>
-                        ))}
+                      <div className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-[#24262a] rounded-lg p-1 border border-slate-200/80 dark:border-zinc-700/80">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = Math.max(0, Number(inspRemaining || 0) - 1);
+                            setInspRemaining(next);
+                            handleDeltaQty(sel.id, -1);
+                          }}
+                          className="w-6 h-6 rounded bg-white hover:bg-slate-200 text-slate-800 border border-slate-200 dark:bg-[#1c1d20] dark:hover:bg-zinc-700 dark:text-zinc-100 dark:border-zinc-700 font-bold flex items-center justify-center cursor-pointer select-none"
+                          title="ลดจำนวน 1"
+                        >
+                          <Minus size={12} className="pointer-events-none" />
+                        </button>
+                        <input
+                          type="number"
+                          min={0}
+                          value={inspRemaining}
+                          onChange={(e) => setInspRemaining(Math.max(0, Number(e.target.value) || 0))}
+                          className="w-12 px-1 py-0.5 text-center bg-transparent tabular-nums font-bold text-slate-900 dark:text-white outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = Number(inspRemaining || 0) + 1;
+                            setInspRemaining(next);
+                            handleDeltaQty(sel.id, 1);
+                          }}
+                          className="w-6 h-6 rounded bg-white hover:bg-slate-200 text-slate-800 border border-slate-200 dark:bg-[#1c1d20] dark:hover:bg-zinc-700 dark:text-zinc-100 dark:border-zinc-700 font-bold flex items-center justify-center cursor-pointer select-none"
+                          title="เพิ่มจำนวน 1"
+                        >
+                          <Plus size={12} className="pointer-events-none" />
+                        </button>
                       </div>
                     </div>
-                  )}
 
-                  {/* Quick Note Input */}
-                  <div className="space-y-1">
-                    <label className="block text-xs font-bold text-zinc-300 dark:text-zinc-700">
-                      หมายเหตุ / ตำแหน่งจัดเก็บ
-                    </label>
-                    <input
-                      type="text"
-                      value={activeSelectedDrug.note || ''}
-                      onChange={(e) => {
-                        const nextVal = e.target.value;
-                        const nextList = drugs.map((d) =>
-                          d.id === activeSelectedDrug.id ? { ...d, note: nextVal } : d
-                        );
-                        updateDrugsList(nextList);
-                      }}
-                      placeholder="เช่น เก็บตู้เย็น 2-8°C หรืออาการชำรุด..."
-                      className="w-full px-2.5 py-1.5 text-xs rounded-xl bg-zinc-800 border border-zinc-700 text-white placeholder:text-zinc-400 outline-none focus:border-blue-400"
-                    />
-                  </div>
-
-                  {/* Sidebar Bottom Actions: Upload Photo + Edit Modal + Delete */}
-                  <div className="flex items-center gap-1.5 pt-2 border-t border-zinc-800 dark:border-zinc-300">
-                    <button
-                      type="button"
-                      disabled={isUploadingDetailPhoto}
-                      onClick={() => detailPhotoInputRef.current?.click()}
-                      className="flex-1 py-2 px-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700 dark:bg-zinc-50 dark:hover:bg-zinc-200 dark:text-zinc-800 dark:border-zinc-300 inspector-light-surface font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <ImagePlus size={14} className="pointer-events-none" />
-                      <span className="pointer-events-none">{isUploadingDetailPhoto ? 'กำลังอัปโหลด...' : activeSelectedDrug.img ? 'เปลี่ยนรูป' : 'อัปโหลดรูป'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEdit(activeSelectedDrug)}
-                      className="flex-1 py-2 px-2.5 rounded-xl bg-blue-500/20 hover:bg-blue-500/30 text-blue-200 border border-blue-400/40 dark:bg-blue-600 dark:hover:bg-blue-700 dark:text-white dark:border-blue-600 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Pencil size={13} className="pointer-events-none" />
-                      <span className="pointer-events-none">แก้ไขทั้งหมด</span>
-                    </button>
-                    {canDelete && (
+                    {/* Main Pass / Defect Toggle Buttons */}
+                    <div className="flex items-center gap-2 pt-0.5">
                       <button
                         type="button"
-                        onClick={() => setItemToDelete(activeSelectedDrug)}
-                        className="p-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-400/40 dark:bg-rose-100 dark:hover:bg-rose-200 dark:text-rose-600 dark:border-rose-300 cursor-pointer"
-                        title="ลบรายการนี้"
+                        onClick={() => handleToggleDrugWeekStatus(sel, 'normal')}
+                        className={`flex-1 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors duration-100 cursor-pointer select-none touch-manipulation ${
+                          selIsOk
+                            ? 'bg-emerald-500/15 text-emerald-700 border-emerald-500/40 dark:bg-emerald-500/20 dark:text-[#81C995] dark:border-emerald-500/40'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-emerald-400 hover:text-emerald-700 dark:bg-[#24262a] dark:text-zinc-200 dark:border-zinc-700/80 dark:hover:border-emerald-500/60 dark:hover:text-[#81C995]'
+                        }`}
                       >
-                        <Trash2 size={14} className="pointer-events-none" />
+                        <Check size={14} strokeWidth={2.5} className="pointer-events-none" />
+                        <span className="pointer-events-none">ปกติ (W{selectedWeek})</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleDrugWeekStatus(sel, 'defective')}
+                        className={`flex-1 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors duration-100 cursor-pointer select-none touch-manipulation ${
+                          selIsBad
+                            ? 'bg-rose-500/15 text-rose-700 border-rose-500/40 dark:bg-rose-500/20 dark:text-[#F28B82] dark:border-rose-500/40'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-rose-400 hover:text-rose-700 dark:bg-[#24262a] dark:text-zinc-200 dark:border-zinc-700/80 dark:hover:border-rose-500/60 dark:hover:text-[#F28B82]'
+                        }`}
+                      >
+                        <X size={14} strokeWidth={2.5} className="pointer-events-none" />
+                        <span className="pointer-events-none">ชำรุด</span>
+                      </button>
+                    </div>
+
+                    {/* Inline EXP Quick Editor */}
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-600 dark:text-zinc-300 font-bold">วันหมดอายุ (EXP)</span>
+                        {inspExpDate && inspExpDate !== '-' && (
+                          <span className="text-[11px] text-rose-600 dark:text-[#F28B82] font-bold tabular-nums">
+                            {normalizeExpDateToIso(inspExpDate)
+                              ? formatDisplayDmy(normalizeExpDateToIso(inspExpDate))
+                              : inspExpDate}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <MinimalExpiryDatePicker
+                          resetKey={sel.id}
+                          value={normalizeExpDateToIso(inspExpDate)}
+                          onChange={(val) => setInspExpDate(val)}
+                          onClear={handleClearInspectorExpInline}
+                          hideInlineClear={true}
+                          compact={true}
+                          showQuickPresets={false}
+                          placeholder="เลือกวันหมดอายุ"
+                          className="flex-1 min-w-0"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleClearInspectorExpInline}
+                          className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 hover:bg-rose-500/10 text-slate-600 hover:text-rose-600 dark:bg-[#24262a] dark:text-zinc-300 dark:hover:text-[#F28B82] font-bold text-[11px] shrink-0 cursor-pointer whitespace-nowrap"
+                          title="ล้างวันที่หมดอายุ"
+                        >
+                          ล้าง
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSaveInspectorExpInline}
+                          className="h-8 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] text-white dark:text-[#131314] font-bold text-[11px] shrink-0 cursor-pointer whitespace-nowrap"
+                          title="บันทึกวันหมดอายุ"
+                        >
+                          บันทึก
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Note Input */}
+                    <div>
+                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                        หมายเหตุ / ตำแหน่งจัดเก็บ
+                      </label>
+                      <input
+                        type="text"
+                        value={inspNote}
+                        onChange={(e) => setInspNote(e.target.value)}
+                        placeholder="เช่น เก็บตู้เย็น 2-8°C หรืออาการชำรุด..."
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                      />
+                    </div>
+                  </div>
+
+                  {/* 3. BOTTOM: Category, Min Stock, Unit & FEFO Lots */}
+                  <div className="space-y-2.5 text-xs">
+                    <div>
+                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                        หมวดหมู่ยา
+                      </label>
+                      <select
+                        value={inspCategory}
+                        disabled={structureLocked}
+                        onChange={(e) => setInspCategory(e.target.value as DrugCategory)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        <option value="monthly">ประจำเดือน (Monthly)</option>
+                        <option value="quarterly">ความเสี่ยงสูง 3 เดือน (Quarterly)</option>
+                        <option value="adhoc">ยาฉุกเฉิน (Ad-hoc)</option>
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                          Min Stock
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={inspMinStock}
+                          disabled={structureLocked}
+                          onChange={(e) => setInspMinStock(Math.max(0, Number(e.target.value) || 0))}
+                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold tabular-nums disabled:opacity-60 disabled:cursor-not-allowed"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                          หน่วยนับ
+                        </label>
+                        <input
+                          type="text"
+                          value={inspUnit}
+                          disabled={structureLocked}
+                          onChange={(e) => setInspUnit(e.target.value)}
+                          placeholder="amp"
+                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60 disabled:cursor-not-allowed"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                          จำนวนเบิกชุด
+                        </label>
+                        <input
+                          type="text"
+                          value={inspBatchRequest}
+                          disabled={structureLocked}
+                          onChange={(e) => setInspBatchRequest(e.target.value)}
+                          placeholder="10"
+                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold tabular-nums disabled:opacity-60 disabled:cursor-not-allowed"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                        สเปก / ความเข้มข้น
+                      </label>
+                      <input
+                        type="text"
+                        value={inspSpec}
+                        onChange={(e) => setInspSpec(e.target.value)}
+                        placeholder="เช่น 1 mg/ml, 50 mg/5ml"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                      />
+                    </div>
+
+                    {/* Lots FEFO (if multi-lot) */}
+                    {sel.lots && sel.lots.length > 0 && (
+                      <div className="space-y-1.5 pt-2 border-t border-slate-200/80 dark:border-zinc-800/80">
+                        <span className="block font-bold text-slate-700 dark:text-zinc-200">
+                          Lot / Batch (FEFO {sel.lots.length} ล็อต)
+                        </span>
+                        <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
+                          {sel.lots.map((l, lIdx) => (
+                            <div
+                              key={lIdx}
+                              className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-slate-50/80 dark:bg-[#24262a] border border-slate-200/80 dark:border-zinc-700/80 text-[11px] tabular-nums"
+                            >
+                              <span className="font-mono font-bold text-slate-800 dark:text-zinc-100 truncate">
+                                {l.lotNumber}
+                              </span>
+                              <span className="text-slate-500 dark:text-zinc-400 shrink-0">
+                                EXP {l.expiryDate || '-'}
+                              </span>
+                              <span className="font-bold text-blue-600 dark:text-[#A8C7FA] shrink-0">
+                                {l.quantity} {sel.unit || ''}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
                     )}
                   </div>
                 </div>
-              </div>
+
+                {/* Sticky Tonal Action Footer: Delete + Save Changes */}
+                <div className="inspector-tonal-footer px-3.5 py-2.5 bg-slate-50/90 dark:bg-[#18191c] border-t border-slate-200/80 dark:border-zinc-800/80 flex items-center justify-between gap-2 shrink-0">
+                  {canDelete ? (
+                    inspConfirmDelete ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInspConfirmDelete(false);
+                            setItemToDelete(sel);
+                          }}
+                          className="px-2.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs cursor-pointer"
+                        >
+                          ยืนยันลบ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInspConfirmDelete(false)}
+                          className="px-2 py-2 rounded-xl bg-slate-200 dark:bg-zinc-700 text-slate-700 dark:text-zinc-200 font-bold text-xs cursor-pointer"
+                        >
+                          ยกเลิก
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setInspConfirmDelete(true)}
+                        className="px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-[#F28B82] border border-rose-500/25 font-bold text-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+                        title="ลบรายการนี้"
+                      >
+                        <Trash2 size={14} className="pointer-events-none" />
+                        <span className="pointer-events-none">ลบรายการนี้</span>
+                      </button>
+                    )
+                  ) : (
+                    <span />
+                  )}
+
+                  <button
+                    type="submit"
+                    className="flex-1 py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                  >
+                    <Save size={14} className="pointer-events-none" />
+                    <span className="pointer-events-none">บันทึกการเปลี่ยนแปลง</span>
+                  </button>
+                </div>
+              </form>
             );
           })()}
         </aside>
@@ -1548,6 +1766,11 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                       setDetailItem(d);
                     }}
                     onSelectCardOnly={(d) => handleSelectDrugCard(d.id)}
+                    onHover={() => {
+                      if (!isInspectorLocked) {
+                        setHoveredDrugId(item.id);
+                      }
+                    }}
                     onDeltaQty={handleDeltaQty}
                     onEdit={handleOpenEdit}
                     onDelete={setItemToDelete}

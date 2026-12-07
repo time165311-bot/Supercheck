@@ -23,7 +23,6 @@ import {
 } from './components/SwiperInspectionCarousel';
 import { EmergencyChecklistView } from './components/EmergencyChecklistView';
 import { DrugInventoryView } from './components/DrugInventoryView';
-import { GoogleSheetsSettings } from './components/GoogleSheetsSettings';
 import { AuraAssistant } from './components/AuraAssistant';
 import { ChannelSelectorModal } from './components/ChannelSelectorModal';
 import { PinUnlockModal } from './components/PinUnlockModal';
@@ -97,12 +96,10 @@ import {
   Sun,
   Shield,
   ShieldCheck,
-  FileSpreadsheet,
   ExternalLink,
   Plus,
   Check,
   RefreshCw,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Menu,
@@ -397,9 +394,9 @@ export default function App() {
     });
   });
 
-  const canDelete = hasAdminAccess || !wardPermissionLocks.lockStaffDeleteItems;
-  const canEditStructure = hasAdminAccess || !wardPermissionLocks.lockStaffEditStructure;
-  const canExportSheets = hasAdminAccess || !wardPermissionLocks.lockGoogleSheetsExport;
+  const canDelete = !wardPermissionLocks.lockStaffDeleteItems;
+  const canEditStructure = !wardPermissionLocks.lockStaffEditStructure;
+  const canExportSheets = !wardPermissionLocks.lockGoogleSheetsExport;
 
   // Listen for real-time user profile updates across components (or reset on logout/UID switch)
   useEffect(() => {
@@ -515,6 +512,7 @@ export default function App() {
   
   // Firebase Connectivity Test & Drawer Navigation View
   const [drawerView, setDrawerView] = useState<'main' | 'cloud' | 'friends'>('main');
+  const [adminCenterInitialTab, setAdminCenterInitialTab] = useState<'master' | 'rules' | 'access' | 'backup'>('master');
   const [isTestingFirebase, setIsTestingFirebase] = useState(false);
   const [firebaseTestResult, setFirebaseTestResult] = useState<CloudConnectivityResult | null>(null);
 
@@ -725,7 +723,6 @@ export default function App() {
 
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
-  const [isSheetsAccordionOpen, setIsSheetsAccordionOpen] = useState(false);
   const [isRoomDrawerOpen, setIsRoomDrawerOpen] = useState(false);
 
   // Scroll & Mobile History Management Refs
@@ -1035,14 +1032,22 @@ export default function App() {
     } catch {}
   }, [selectedRoomId]);
 
-  // Drawer Touch Drag Gesture Handler
-  const [drawerDragY, setDrawerDragY] = useState<number>(0);
+  // Interactive Bottom Sheet Drag Gesture Handler (Apple Maps / iOS style)
+  const [drawerSnap, setDrawerSnap] = useState<'half' | 'full'>('half');
+  const [drawerDragOffset, setDrawerDragOffset] = useState<number>(0);
+  const [isDraggingDrawer, setIsDraggingDrawer] = useState<boolean>(false);
   const [shouldRenderDrawer, setShouldRenderDrawer] = useState<boolean>(false);
   const [isDrawerMounted, setIsDrawerMounted] = useState<boolean>(false);
-  const touchStartYRef = React.useRef<number>(0);
+  const dragStartYRef = React.useRef<number>(0);
+  const dragStartTimeRef = React.useRef<number>(0);
+  const dragOffsetRef = React.useRef<number>(0);
 
   useEffect(() => {
     if (isDrawerOpen) {
+      setDrawerSnap('half');
+      setDrawerDragOffset(0);
+      dragOffsetRef.current = 0;
+      setIsDraggingDrawer(false);
       setShouldRenderDrawer(true);
       let raf2 = 0;
       const raf1 = window.requestAnimationFrame(() => {
@@ -1056,58 +1061,87 @@ export default function App() {
       };
     } else {
       setIsDrawerMounted(false);
+      setIsDraggingDrawer(false);
+      setDrawerDragOffset(0);
+      dragOffsetRef.current = 0;
       const timer = window.setTimeout(() => {
         setShouldRenderDrawer(false);
         setDrawerView('main');
-      }, 280);
+        setDrawerSnap('half');
+      }, 300);
       return () => window.clearTimeout(timer);
     }
   }, [isDrawerOpen]);
 
+  const finishDrawerDrag = React.useCallback((diff: number, elapsedMs: number) => {
+    const velocity = diff / Math.max(1, elapsedMs);
+    if (drawerSnap === 'half') {
+      if (diff < -45 || velocity < -0.35) {
+        setDrawerSnap('full');
+      } else if (diff > 65 || velocity > 0.45) {
+        setIsDrawerOpen(false);
+      }
+    } else {
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const halfOffsetPx = Math.round(vh * 0.34);
+      if (diff > halfOffsetPx + 110) {
+        setIsDrawerOpen(false);
+      } else if (diff > 55 || velocity > 0.35) {
+        setDrawerSnap('half');
+      }
+    }
+    setIsDraggingDrawer(false);
+    setDrawerDragOffset(0);
+    dragOffsetRef.current = 0;
+  }, [drawerSnap]);
+
   const handleTouchStartDrawer = (e: React.TouchEvent) => {
-    touchStartYRef.current = e.touches[0].clientY;
+    if ((e.target as HTMLElement)?.closest('button, a, input')) return;
+    dragStartYRef.current = e.touches[0].clientY;
+    dragStartTimeRef.current = performance.now();
+    dragOffsetRef.current = 0;
+    setIsDraggingDrawer(true);
   };
 
   const handleTouchMoveDrawer = (e: React.TouchEvent) => {
-    const diff = e.touches[0].clientY - touchStartYRef.current;
-    if (diff > 0) {
-      setDrawerDragY(diff);
-    }
+    if (!isDraggingDrawer) return;
+    const diff = e.touches[0].clientY - dragStartYRef.current;
+    dragOffsetRef.current = diff;
+    setDrawerDragOffset(diff);
   };
 
   const handleTouchEndDrawer = () => {
-    if (drawerDragY > 60) {
-      setIsDrawerOpen(false);
-    }
-    setDrawerDragY(0);
+    if (!isDraggingDrawer) return;
+    finishDrawerDrag(dragOffsetRef.current, performance.now() - dragStartTimeRef.current);
   };
 
-  // Mouse Drag Gesture Handler for PC
-  const [isMouseDragging, setIsMouseDragging] = useState(false);
-  const mouseStartYRef = React.useRef<number>(0);
-
+  // Mouse Drag Gesture Handler for PC / Responsive Preview
   const handleMouseDownDrawer = (e: React.MouseEvent) => {
-    setIsMouseDragging(true);
-    mouseStartYRef.current = e.clientY;
+    if (typeof window !== 'undefined' && window.innerWidth >= 768) return;
+    if ((e.target as HTMLElement)?.closest('button, a, input')) return;
+    dragStartYRef.current = e.clientY;
+    dragStartTimeRef.current = performance.now();
+    dragOffsetRef.current = 0;
+    setIsDraggingDrawer(true);
   };
 
-  const handleMouseMoveDrawer = (e: React.MouseEvent) => {
-    if (!isMouseDragging) return;
-    const diff = e.clientY - mouseStartYRef.current;
-    if (diff > 0) {
-      setDrawerDragY(diff);
-    }
-  };
-
-  const handleMouseUpDrawer = () => {
-    if (isMouseDragging) {
-      setIsMouseDragging(false);
-      if (drawerDragY > 60) {
-        setIsDrawerOpen(false);
-      }
-      setDrawerDragY(0);
-    }
-  };
+  useEffect(() => {
+    if (!isDraggingDrawer) return;
+    const onWindowMouseMove = (e: MouseEvent) => {
+      const diff = e.clientY - dragStartYRef.current;
+      dragOffsetRef.current = diff;
+      setDrawerDragOffset(diff);
+    };
+    const onWindowMouseUp = () => {
+      finishDrawerDrag(dragOffsetRef.current, performance.now() - dragStartTimeRef.current);
+    };
+    window.addEventListener('mousemove', onWindowMouseMove);
+    window.addEventListener('mouseup', onWindowMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+    };
+  }, [isDraggingDrawer, finishDrawerDrag]);
 
   // Toggle Theme
   const toggleTheme = () => {
@@ -1239,13 +1273,31 @@ export default function App() {
       return;
     }
 
+    if (!canEditStructure) {
+      if (addedDrugs.length > 0) {
+        triggerGameToast('ผู้ดูแลระบบล็อกสิทธิ์การเพิ่มรายการใหม่ไว้');
+        nextDrugs = nextDrugs.filter((d) => prevIdSet.has(d.id));
+      }
+      nextDrugs = nextDrugs.map((d) => {
+        const old = prevById.get(d.id);
+        if (!old) return d;
+        return {
+          ...d,
+          name: old.name,
+          category: old.category,
+          minStock: old.minStock,
+          unit: old.unit,
+        };
+      });
+    }
+
     if (removedDrugs.length > 0) {
       const removedTokens = removedDrugs.flatMap((d) =>
         makeItemTombstoneTokens('drug', d as any, d.id)
       );
       addDeletedItemIds(channelId, removedTokens);
     }
-    if (addedDrugs.length > 0) {
+    if (addedDrugs.length > 0 && canEditStructure) {
       const addedTokens = addedDrugs.flatMap((d) =>
         makeItemTombstoneTokens('drug', d as any, d.id)
       );
@@ -2135,15 +2187,33 @@ export default function App() {
         (it.code && updatedItem.code && it.code === updatedItem.code)
     );
     if (!canEditStructure && !prevItem) {
-      triggerGameToast('ผู้ดูแลระบบล็อกสิทธิ์การเพิ่ม/แก้ไขครุภัณฑ์ไว้');
+      triggerGameToast('ผู้ดูแลระบบล็อกสิทธิ์การเพิ่ม/แก้ไขโครงสร้างครุภัณฑ์ไว้');
       return;
     }
 
+    const guardedRoomItem: EquipmentItem =
+      !canEditStructure && prevItem
+        ? {
+            ...updatedItem,
+            name: prevItem.name,
+            code: prevItem.code,
+            sap: prevItem.sap,
+            qty: prevItem.qty,
+            unitText: prevItem.unitText,
+            spec: prevItem.spec,
+            orderNumber: prevItem.orderNumber,
+            no: prevItem.no,
+            roomId: prevItem.roomId || sourceRoomId,
+            subItems: prevItem.subItems,
+            subItemQuantities: prevItem.subItemQuantities,
+          }
+        : updatedItem;
+
     const finalItem: EquipmentItem = {
-      ...updatedItem,
+      ...guardedRoomItem,
       id: itemId,
       type: 'room',
-      roomId: targetRoomId,
+      roomId: guardedRoomItem.roomId || targetRoomId,
     };
 
     const roomLabel = ROOMS.find((r) => r.id === targetRoomId)?.n || targetRoomId.toUpperCase();
@@ -2245,8 +2315,15 @@ export default function App() {
   };
 
   const handleEditRoomEquipment = (sourceRoomId: string, updatedItem: EquipmentItem) => {
-    if (!canEditStructure) {
-      triggerGameToast('ผู้ดูแลระบบล็อกสิทธิ์การแก้ไขโครงสร้างครุภัณฑ์ไว้');
+    const existingArr = equipment[sourceRoomId] || equipment[updatedItem.roomId || sourceRoomId] || [];
+    const existsAlready = Boolean(
+      updatedItem.id &&
+        existingArr.some(
+          (it, idx) => it.id === updatedItem.id || `${sourceRoomId}_${idx}` === updatedItem.id
+        )
+    );
+    if (!canEditStructure && !existsAlready) {
+      triggerGameToast('ผู้ดูแลระบบล็อกสิทธิ์การเพิ่มรายการใหม่ไว้');
       return;
     }
     guardWithPin(`แก้ไขครุภัณฑ์ ${updatedItem.name}`, () => {
@@ -3365,6 +3442,7 @@ export default function App() {
     handleAuraRestockDirectItems,
     handleAuraManageChecks,
     handleAuraAssignPhotoToItems,
+    handleAuraBatchImportToCategory,
   } = useAuraActions({
     activeChannelId,
     activeChannel,
@@ -3429,8 +3507,12 @@ export default function App() {
             const parsedNum = Number(String(ed.qtyText).replace(/[^\d.-]/g, ''));
             return {
               ...d,
-              name: ed.name.trim() || d.name,
-              remaining: Number.isFinite(parsedNum) ? Math.max(0, parsedNum) : d.remaining,
+              ...(canEditStructure
+                ? {
+                    name: ed.name.trim() || d.name,
+                    remaining: Number.isFinite(parsedNum) ? Math.max(0, parsedNum) : d.remaining,
+                  }
+                : {}),
               expDate: ed.expText.trim() || '',
               exp: ed.expText.trim() || undefined,
               ...(ed.img !== undefined ? { img: ed.img } : {}),
@@ -3457,8 +3539,12 @@ export default function App() {
                 id: arr[idx].id || ed.itemId,
                 type: 'room',
                 roomId: ed.groupOrRoom,
-                name: ed.name.trim() || arr[idx].name,
-                qty: ed.qtyText.trim() || '1',
+                ...(canEditStructure
+                  ? {
+                      name: ed.name.trim() || arr[idx].name,
+                      qty: ed.qtyText.trim() || '1',
+                    }
+                  : {}),
                 exp: ed.expText.trim() || undefined,
                 ...(ed.img !== undefined ? { img: ed.img } : {}),
               };
@@ -3497,8 +3583,12 @@ export default function App() {
                 type: cat,
                 category: ed.groupOrRoom,
                 location: ed.groupOrRoom,
-                name: ed.name.trim() || arr[idx].name,
-                qty: ed.qtyText.trim() || '1',
+                ...(canEditStructure
+                  ? {
+                      name: ed.name.trim() || arr[idx].name,
+                      qty: ed.qtyText.trim() || '1',
+                    }
+                  : {}),
                 exp: ed.expText.trim() || undefined,
                 ...(ed.img !== undefined ? { img: ed.img } : {}),
               };
@@ -3552,6 +3642,9 @@ export default function App() {
     async (
       input: MasterDataBulkImportInput
     ): Promise<{ ok: boolean; count: number; message?: string }> => {
+      if (!canEditStructure) {
+        return { ok: false, count: 0, message: 'ผู้ดูแลระบบล็อกสิทธิ์การเพิ่มรายการใหม่ไว้' };
+      }
       if (!input.items || input.items.length === 0) {
         return { ok: false, count: 0, message: 'ไม่มีรายการที่จะนำเข้า' };
       }
@@ -3678,6 +3771,9 @@ export default function App() {
 
   const handleQuickDeleteMasterItem = useCallback(
     async (row: MasterDataRowEdit): Promise<{ ok: boolean; message?: string }> => {
+      if (!canDelete) {
+        return { ok: false, message: 'ผู้ดูแลระบบล็อกสิทธิ์การลบรายการไว้' };
+      }
       try {
         if (row.categoryType === 'drugs') {
           const nextDrugs = drugs.filter((d) => d.id !== row.itemId);
@@ -3692,7 +3788,7 @@ export default function App() {
         return { ok: false, message: err?.message || 'ไม่สามารถลบรายการได้' };
       }
     },
-    [drugs]
+    [canDelete, drugs]
   );
 
     const isSavingReportRef = useRef<boolean>(false);
@@ -4414,8 +4510,13 @@ export default function App() {
               setIsOfficialReportOpen(true);
             }}
             onOpenSheets={() => {
-              setIsSheetsAccordionOpen(true);
-              setIsDrawerOpen(true);
+              if (canAccessAdmin) {
+                setAdminCenterInitialTab('backup');
+                setIsAdminCenterOpen(true);
+              } else {
+                setDrawerView('main');
+                setIsDrawerOpen(true);
+              }
             }}
             sheetUrl={sheetUrl}
             onToggleCheck={handleToggleCheck}
@@ -4615,7 +4716,8 @@ export default function App() {
               onPreviewAndReset={handleConfirmEquipmentPreviewAndReset}
               isDrawerOpen={isRoomDrawerOpen}
               onDrawerOpenChange={handleRoomDrawerOpenChange}
-              onEditEquipment={canEditStructure ? handleEditRoomEquipment : undefined}
+              onEditEquipment={handleEditRoomEquipment}
+              canEditStructure={canEditStructure}
               onDeleteEquipment={canDelete ? handleDeleteRoomEquipment : undefined}
               onClearAllEquipment={canDelete ? () => handleAuraClearInventory('ครุภัณฑ์') : undefined}
             />
@@ -4623,192 +4725,209 @@ export default function App() {
         )}
       </main>
 
-      {/* 📂 SAMSUNG ONE UI DRAWER (Bottom Sheet on Mobile, Slide-in Right Drawer Panel on Tablet/Desktop) */}
-      {shouldRenderDrawer && (
+      {/* Interactive Bottom Sheet on Mobile, Slide-in Right Drawer Panel on Tablet/Desktop */}
+      {shouldRenderDrawer && (() => {
+        const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 768;
+        let mobileDragStyle: React.CSSProperties | undefined;
+        if (isDrawerMounted && isMobileViewport) {
+          const vh = window.innerHeight || 800;
+          const baseOffsetY = drawerSnap === 'full' ? 0 : Math.round(vh * 0.34);
+          const rawY = baseOffsetY + (isDraggingDrawer ? drawerDragOffset : 0);
+          const clampedY = rawY < 0 ? Math.max(-16, Math.round(rawY * 0.18)) : Math.round(rawY);
+          mobileDragStyle = {
+            transform: `translate3d(0, ${clampedY}px, 0)`,
+            ...(isDraggingDrawer ? { transition: 'none' } : {}),
+          };
+        }
+
+        return (
         <div
-          className={`fixed inset-0 z-50 flex items-end justify-center md:items-stretch md:justify-end bg-black/65 transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+          className={`fixed inset-0 z-50 flex items-end justify-center md:items-stretch md:justify-end bg-black/60 transition-opacity duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
             isDrawerMounted
-              ? 'opacity-100 backdrop-blur-xs'
-              : 'opacity-0 backdrop-blur-none pointer-events-none'
+              ? 'opacity-100 pointer-events-auto'
+              : 'opacity-0 pointer-events-none'
           }`}
           onClick={() => setIsDrawerOpen(false)}
         >
           <div
-            className={`w-full max-w-lg md:max-w-[400px] md:w-[380px] max-h-[85dvh] md:max-h-full md:h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-[2rem] flex flex-col border-t border-x md:border-t-0 md:border-l md:border-y-0 shadow-xl overflow-hidden relative transition-[transform,background-color,border-color,color] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+            className={`w-full max-w-lg md:max-w-[400px] md:w-[380px] h-[92vh] md:h-full md:max-h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-[2rem] flex flex-col border-t border-x md:border-t-0 md:border-l md:border-y-0 shadow-2xl overflow-hidden relative transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] will-change-transform select-none ${
               isDrawerMounted
                 ? 'translate-y-0 md:translate-x-0'
                 : 'translate-y-full md:translate-y-0 md:translate-x-full'
             } ${
               isDark
-                ? 'bg-[#181A20] border-slate-700 text-white'
+                ? 'bg-[#141416] border-white/[0.06] text-zinc-100'
                 : 'bg-white border-slate-200 text-slate-900'
             }`}
-            style={
-              drawerDragY > 0
-                ? { transform: `translateY(${drawerDragY}px)`, transition: 'none' }
-                : undefined
-            }
+            style={mobileDragStyle}
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Drag Handle Bar for Mobile Only - Only this handle bar handles touch drag down */}
+            {/* Interactive Drag Handle + Mobile Header Drag Zone (Apple Maps / iOS style) */}
             <div
-              className="md:hidden w-full pt-3 pb-1 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none flex-none"
+              className="md:cursor-default cursor-grab active:cursor-grabbing flex-none"
               onTouchStart={handleTouchStartDrawer}
               onTouchMove={handleTouchMoveDrawer}
               onTouchEnd={handleTouchEndDrawer}
+              onMouseDown={handleMouseDownDrawer}
             >
-              <div className="w-12 h-1.5 bg-slate-300 dark:bg-slate-600 rounded-full hover:bg-slate-400 dark:hover:bg-slate-500 transition-colors" />
-            </div>
+              <div className="md:hidden w-full pt-3 pb-1 flex justify-center touch-none select-none">
+                <div
+                  className={`w-11 h-1.5 rounded-full transition-colors ${
+                    isDark ? 'bg-white/20 hover:bg-white/30' : 'bg-slate-300 hover:bg-slate-400'
+                  }`}
+                />
+              </div>
 
-            {/* Bottom Sheet Header - Fixed (flex-none) */}
-            <div className="flex justify-between items-center px-6 py-3 border-b border-slate-200 dark:border-slate-800 flex-none">
-              {drawerView === 'friends' ? (
-                <div className="flex items-center gap-2.5 min-w-0">
+              {/* Bottom Sheet Header - Fixed (flex-none) */}
+              <div
+                className={`flex justify-between items-center px-5 py-3 border-b ${
+                  isDark ? 'border-white/[0.06]' : 'border-slate-200'
+                }`}
+              >
+                {drawerView === 'friends' ? (
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setDrawerView('main')}
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer active:scale-95 shrink-0 ${
+                        isDark
+                          ? 'bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.06]'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <ArrowLeft size={15} />
+                      <span>ย้อนกลับ</span>
+                    </button>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Users size={16} className={isDark ? 'text-zinc-300 shrink-0' : 'text-slate-700 shrink-0'} />
+                      <h3 className={`text-sm font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                        เพื่อนในวอร์ด ({wardMembers.length})
+                      </h3>
+                    </div>
+                  </div>
+                ) : drawerView === 'cloud' ? (
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setDrawerView('main')}
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer active:scale-95 shrink-0 ${
+                        isDark
+                          ? 'bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.06]'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <ArrowLeft size={15} />
+                      <span>ย้อนกลับ</span>
+                    </button>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Cloud size={16} className={isDark ? 'text-zinc-300 shrink-0' : 'text-slate-700 shrink-0'} />
+                      <h3 className={`text-sm font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                        ระบบ Cloud & การเชื่อมต่อ
+                      </h3>
+                    </div>
+                  </div>
+                ) : (
                   <button
                     type="button"
-                    onClick={() => setDrawerView('main')}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer active:scale-95 shrink-0"
+                    onClick={() => {
+                      setIsSettingsOpen(true);
+                    }}
+                    className={`flex items-center gap-3 p-1.5 -m-1.5 rounded-2xl transition-colors cursor-pointer text-left group active:opacity-80 ${
+                      isDark ? 'hover:bg-white/[0.05]' : 'hover:bg-slate-100'
+                    }`}
+                    title="คลิกเพื่อแก้ไขรูปโปรไฟล์และข้อมูลผู้ใช้"
                   >
-                    <ArrowLeft size={15} />
-                    <span>ย้อนกลับ</span>
+                    <div className="relative">
+                      <div
+                        className={`w-10 h-10 rounded-full font-bold flex items-center justify-center text-sm overflow-hidden border ${
+                          isDark
+                            ? 'bg-zinc-800 border-white/[0.1] text-white'
+                            : 'bg-zinc-900 border-zinc-800 text-white'
+                        }`}
+                      >
+                        {currentUser?.avatarUrl || currentUser?.avatar ? (
+                          <img
+                            src={(currentUser.avatarUrl || currentUser.avatar) as string}
+                            alt={currentUser?.displayName || currentUser?.name || 'User'}
+                            className="w-full h-full object-cover"
+                            referrerPolicy="no-referrer"
+                          />
+                        ) : (
+                          (currentUser?.displayName || currentUser?.name)?.charAt(0) || 'A'
+                        )}
+                      </div>
+                      <div
+                        className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 bg-emerald-400 border-2 rounded-full ${
+                          isDark ? 'border-[#141416]' : 'border-white'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <h3 className={`text-sm font-bold leading-none ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                        {currentUser?.displayName || currentUser?.name || 'ผู้ใช้งาน'}
+                      </h3>
+                      <span className={`text-[11px] font-medium inline-block mt-1 ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
+                        แก้ไขโปรไฟล์
+                      </span>
+                    </div>
                   </button>
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Users size={17} className="text-emerald-500 shrink-0" />
-                    <h3 className="text-sm font-bold truncate dark:text-white">
-                      เพื่อนในวอร์ด ({wardMembers.length})
-                    </h3>
-                  </div>
-                </div>
-              ) : drawerView === 'cloud' ? (
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => setDrawerView('main')}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer active:scale-95 shrink-0"
-                  >
-                    <ArrowLeft size={15} />
-                    <span>ย้อนกลับ</span>
-                  </button>
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Cloud size={17} className="text-blue-500 shrink-0" />
-                    <h3 className="text-sm font-bold truncate dark:text-white">
-                      ระบบ Cloud & การเชื่อมต่อ
-                    </h3>
-                  </div>
-                </div>
-              ) : (
+                )}
+
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsSettingsOpen(true);
-                  }}
-                  className="flex items-center gap-3 p-1.5 -m-1.5 rounded-2xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left group active:opacity-80"
-                  title="คลิกเพื่อแก้ไขรูปโปรไฟล์และข้อมูลผู้ใช้"
+                  onClick={() => setIsDrawerOpen(false)}
+                  className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                    isDark
+                      ? 'bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
+                  }`}
+                  title="ปิด"
                 >
-                  <div className="relative">
-                    <div className="w-10 h-10 rounded-full bg-[#3B82F6] text-white font-bold flex items-center justify-center text-sm shadow-md group-hover:scale-105 transition-transform overflow-hidden">
-                      {currentUser?.avatarUrl || currentUser?.avatar ? (
-                        <img
-                          src={(currentUser.avatarUrl || currentUser.avatar) as string}
-                          alt={currentUser?.displayName || currentUser?.name || 'User'}
-                          className="w-full h-full object-cover"
-                          referrerPolicy="no-referrer"
-                        />
-                      ) : (
-                        (currentUser?.displayName || currentUser?.name)?.charAt(0) || 'A'
-                      )}
-                    </div>
-                    <div className="absolute -bottom-0.5 -right-0.5 w-3 h-3 bg-emerald-500 border-2 border-white dark:border-[#181A20] rounded-full" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold leading-none group-hover:text-blue-500 transition-colors">
-                      {currentUser?.displayName || currentUser?.name || 'ผู้ใช้งาน'}
-                    </h3>
-                    <span className="text-[10px] text-blue-500 bg-blue-50 dark:bg-blue-900/40 px-2 py-0.5 rounded-full font-bold inline-block mt-0.5">
-                      แก้ไขโปรไฟล์
-                    </span>
-                  </div>
+                  <X size={16} />
                 </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setIsDrawerOpen(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center hover:opacity-80 transition cursor-pointer shrink-0"
-                title="ปิด"
-              >
-                <X size={16} />
-              </button>
+              </div>
             </div>
 
             {/* Menu Content - Scrollable Body (flex-1 overflow-y-auto overscroll-contain) */}
             {drawerView === 'main' ? (
-              <div className="p-6 overflow-y-auto flex-1 overscroll-contain space-y-3.5 animate-in fade-in slide-in-from-left-4 duration-250">
-                {/* 1. Accordion Toggle Button สำหรับ "ตั้งค่าการเชื่อมต่อ Google Sheets" (ซ่อนเมื่อ Admin ล็อกการส่งออก) */}
-                {canExportSheets && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setIsSheetsAccordionOpen((prev) => !prev)}
-                      className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-bold bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700/80 shadow-xs transition cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3.5">
-                        <FileSpreadsheet size={18} className="text-emerald-500" />
-                        <span>ตั้งค่าการเชื่อมต่อ Google Sheets</span>
-                      </div>
-                      <ChevronDown
-                        size={18}
-                        className={`text-slate-400 transition-transform duration-200 ${
-                          isSheetsAccordionOpen ? 'rotate-180 text-blue-500' : ''
-                        }`}
-                      />
-                    </button>
-
-                    {/* Accordion Collapsible Content */}
-                    <div
-                      className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
-                        isSheetsAccordionOpen
-                          ? 'grid-rows-[1fr] opacity-100'
-                          : 'grid-rows-[0fr] opacity-0 pointer-events-none'
-                      }`}
-                    >
-                      <div className="overflow-hidden min-h-0">
-                        <div className="rounded-2xl overflow-hidden border border-slate-300 dark:border-slate-800 shadow-md">
-                          <GoogleSheetsSettings
-                            sheetUrl={sheetUrl}
-                            apiUrl={apiUrl}
-                            isDark={isDark}
-                            onSave={saveSheetsConfigWithAudit}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </>
-                )}
-
+              <div className="p-5 overflow-y-auto flex-1 overscroll-contain space-y-2.5 animate-in fade-in slide-in-from-left-4 duration-250">
                 {/* เพื่อนในวอร์ด (Ward Members & Online Presence) */}
                 <button
                   type="button"
                   onClick={() => setDrawerView('friends')}
-                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-bold bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700/80 shadow-xs transition-all cursor-pointer active:scale-[0.99]"
+                  className={`w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] ${
+                    isDark
+                      ? 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.06] text-zinc-100'
+                      : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-900'
+                  }`}
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="p-2 rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 shrink-0">
+                    <div
+                      className={`p-2 rounded-xl border shrink-0 ${
+                        isDark
+                          ? 'bg-white/[0.04] border-white/[0.06] text-zinc-200'
+                          : 'bg-slate-100 border-slate-200 text-slate-700'
+                      }`}
+                    >
                       <Users size={18} />
                     </div>
                     <div className="text-left min-w-0">
                       <div className="truncate">เพื่อนในวอร์ด</div>
-                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                      <div className={`text-[11px] font-normal truncate ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
                         ดูผู้ใช้ออนไลน์และสมาชิกห้องวอร์ด
                       </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 whitespace-nowrap shrink-0 tabular-nums">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.75)]" />
-                      <span>ออนไลน์ {wardOnlineCount} คน</span>
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 tabular-nums ${
+                        isDark ? 'text-zinc-300' : 'text-slate-700'
+                      }`}
+                    >
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                      <span>ออนไลน์ {wardOnlineCount}</span>
                     </span>
-                    <ChevronRight size={18} className="text-slate-400 shrink-0" />
+                    <ChevronRight size={18} className={isDark ? 'text-zinc-500 shrink-0' : 'text-slate-400 shrink-0'} />
                   </div>
                 </button>
 
@@ -4823,32 +4942,53 @@ export default function App() {
                       void fetchStorageUsage();
                     }
                   }}
-                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-bold bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700/80 shadow-xs transition cursor-pointer"
+                  className={`w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] ${
+                    isDark
+                      ? 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.06] text-zinc-100'
+                      : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-900'
+                  }`}
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="p-2 rounded-xl bg-blue-500/12 text-blue-500 shrink-0">
+                    <div
+                      className={`p-2 rounded-xl border shrink-0 ${
+                        isDark
+                          ? 'bg-white/[0.04] border-white/[0.06] text-zinc-200'
+                          : 'bg-slate-100 border-slate-200 text-slate-700'
+                      }`}
+                    >
                       <Cloud size={18} />
                     </div>
                     <div className="text-left min-w-0">
                       <div className="truncate">ระบบคลาวด์ (Cloud)</div>
-                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
-                        วอร์ดกลาง {activeChannelId} • ซิงค์ Real-time
+                      <div className={`text-[11px] font-normal truncate ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
+                        วอร์ดกลาง {activeChannelId} · ซิงค์ Real-time
                       </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap ${
                         firebaseTestResult?.status === 'offline' || firebaseTestResult?.status === 'error'
-                          ? 'bg-rose-500/15 text-rose-500'
-                          : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          ? 'text-rose-400'
+                          : isDark
+                          ? 'text-zinc-300'
+                          : 'text-slate-700'
                       }`}
                     >
-                      {firebaseTestResult?.status === 'offline' || firebaseTestResult?.status === 'error'
-                        ? 'Offline'
-                        : 'Online'}
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          firebaseTestResult?.status === 'offline' || firebaseTestResult?.status === 'error'
+                            ? 'bg-rose-400'
+                            : 'bg-emerald-400'
+                        }`}
+                      />
+                      <span>
+                        {firebaseTestResult?.status === 'offline' || firebaseTestResult?.status === 'error'
+                          ? 'Offline'
+                          : 'Online'}
+                      </span>
                     </span>
-                    <ChevronRight size={18} className="text-slate-400" />
+                    <ChevronRight size={18} className={isDark ? 'text-zinc-500' : 'text-slate-400'} />
                   </div>
                 </button>
 
@@ -4858,35 +4998,28 @@ export default function App() {
                   onClick={() => {
                     toggleTheme();
                   }}
-                  className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-bold bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700/80 shadow-xs transition cursor-pointer"
+                  className={`w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] ${
+                    isDark
+                      ? 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.06] text-zinc-100'
+                      : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-900'
+                  }`}
                 >
                   <div className="flex items-center gap-3.5">
-                    {isDark ? <Moon size={18} className="text-indigo-500" /> : <Sun size={18} className="text-amber-500" />}
+                    {isDark ? <Moon size={18} className="text-zinc-300" /> : <Sun size={18} className="text-slate-700" />}
                     <span>สลับธีม ({isDark ? 'โหมดมืด' : 'โหมดสว่าง'})</span>
                   </div>
-                  <span className="text-xs text-[#3B82F6] font-bold">สลับ</span>
+                  <span className={`text-xs font-medium ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>สลับ</span>
                 </button>
 
-                {/* 5. ตั้งค่าระบบและสำรองข้อมูล */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsSettingsOpen(true);
-                  }}
-                  className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-bold bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700/80 shadow-xs transition cursor-pointer"
-                >
-                  <div className="flex items-center gap-3.5">
-                    <Settings size={18} className="text-slate-500 dark:text-zinc-400" />
-                    <span>ตั้งค่าระบบและบัญชี</span>
-                  </div>
-                  <ChevronRight size={18} className="text-slate-400" />
-                </button>
-
-                {/* 6. ออกจากระบบ / เปลี่ยนผู้ใช้งาน */}
+                {/* 5. ออกจากระบบ / เปลี่ยนผู้ใช้งาน */}
                 <button
                   type="button"
                   onClick={() => void handleLogout()}
-                  className="w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl text-sm font-bold bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/25 hover:bg-rose-100 dark:hover:bg-rose-500/20 shadow-xs transition cursor-pointer"
+                  className={`w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] ${
+                    isDark
+                      ? 'bg-rose-500/10 hover:bg-rose-500/15 text-rose-300 border-rose-500/20'
+                      : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                  }`}
                 >
                   <LogOut size={18} />
                   <span>ออกจากระบบ / เปลี่ยนผู้ใช้งาน</span>
@@ -4903,7 +5036,7 @@ export default function App() {
                 />
               </div>
             ) : (
-              <div className="p-6 overflow-y-auto flex-1 overscroll-contain space-y-3.5 animate-in fade-in slide-in-from-right-4 duration-250">
+              <div className="p-5 overflow-y-auto flex-1 overscroll-contain space-y-3.5 animate-in fade-in slide-in-from-right-4 duration-250">
                 <div className="px-1">
                   <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
                     <div className="w-1.5 h-1.5 bg-blue-500 rounded-full shrink-0" />
@@ -5265,7 +5398,8 @@ export default function App() {
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ONE UI BOTTOM NAVIGATION BAR */}
       <BottomBar
@@ -5279,9 +5413,14 @@ export default function App() {
           setIsOfficialReportOpen(true);
         }}
         onOpenGoogleSheet={() => {
-          setDrawerActiveTab('sheets');
-          setIsSheetsAccordionOpen(true);
-          setIsDrawerOpen(true);
+          if (canAccessAdmin) {
+            setAdminCenterInitialTab('backup');
+            setIsAdminCenterOpen(true);
+          } else {
+            setDrawerActiveTab('menu');
+            setDrawerView('main');
+            setIsDrawerOpen(true);
+          }
         }}
         onOpenDrawer={() => {
           setDrawerActiveTab('menu');
@@ -5901,7 +6040,11 @@ export default function App() {
       {/* 🛡️ WARD ADMIN & OWNER CONTROL CENTER MODAL */}
       <AdminCenterModal
         isOpen={isAdminCenterOpen}
-        onClose={() => setIsAdminCenterOpen(false)}
+        initialTab={adminCenterInitialTab}
+        onClose={() => {
+          setIsAdminCenterOpen(false);
+          setAdminCenterInitialTab('master');
+        }}
         theme={theme}
         wardId={resolveWardId(activeChannelId)}
         activeChannel={activeChannel}
@@ -6096,14 +6239,29 @@ export default function App() {
         onDeleteSpecificItems={handleAuraDeleteSpecificItems}
         onAddNewItem={handleAuraAddNewItem}
         onOpenSheetsDrawer={() => {
-          setIsSheetsAccordionOpen(true);
+          if (canAccessAdmin) {
+            setAdminCenterInitialTab('backup');
+            setIsAdminCenterOpen(true);
+          } else {
+            triggerGameToast('การตั้งค่า Google Sheets อยู่ในศูนย์ผู้ดูแลระบบ');
+          }
+        }}
+        onOpenFriendsModal={() => {
+          setDrawerView('friends');
           setIsDrawerOpen(true);
+        }}
+        wardLocks={{
+          canDelete,
+          canEditStructure,
+          canExportSheets,
+          hasAdminAccess,
         }}
         onUpdateInventoryItem={handleAuraUpdateItem}
         onBatchUpdateInventoryItems={handleAuraBatchUpdateItems}
         onSaveWardMemory={handleAuraSaveWardMemory}
         onAttachEquipmentPhotos={handleAttachEquipmentPhotos}
         onBulkImportEquipment={handleBulkImportEquipment}
+        onBatchImportToCategory={handleAuraBatchImportToCategory}
         onDeduplicateItems={handleAuraDeduplicate}
         onRemoveExpiredItems={handleAuraRemoveExpired}
         onRestockDirectItems={handleAuraRestockDirectItems}

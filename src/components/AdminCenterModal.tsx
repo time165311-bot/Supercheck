@@ -51,7 +51,7 @@ import {
 } from '../services/firebase';
 import { testGasConnection } from '../services/api';
 import { PinProtectionState } from '../context/DataContext';
-import { ROOMS } from '../constants/initialData';
+import { GAS_SCRIPT_V5, ROOMS } from '../constants/initialData';
 import { compressImageForFirestore } from '../utils/helpers';
 
 export interface WardBackupPayload {
@@ -92,6 +92,7 @@ export interface MasterDataBulkImportInput {
 interface AdminCenterModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: AdminTab;
   theme?: 'light' | 'dark';
   wardId: string;
   activeChannel: WardChannel;
@@ -234,10 +235,13 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   onRemoveWardMember,
   onBatchSaveMasterData,
   onBulkImportMasterData,
+  initialTab = 'master',
   onQuickDeleteMasterItem,
 }) => {
   const isDark = theme === 'dark';
-  const [activeTab, setActiveTab] = useState<AdminTab>('master');
+  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
+  const canDeleteMaster = !wardPermissionLocks.lockStaffDeleteItems;
+  const canEditMasterStructure = !wardPermissionLocks.lockStaffEditStructure;
 
   // --- TAB 1: MASTER DATA STATE ---
   const [masterCatFilter, setMasterCatFilter] = useState<MasterDataCategoryFilter>('all');
@@ -298,9 +302,24 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
     error?: string;
   }>({ checking: false });
   const [gasTesting, setGasTesting] = useState(false);
+  const [gasTestFeedback, setGasTestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showGasScript, setShowGasScript] = useState(false);
+  const [gasScriptCopied, setGasScriptCopied] = useState(false);
   const [confirmResetBag, setConfirmResetBag] = useState(false);
   const [resettingBag, setResettingBag] = useState(false);
   const [systemBanner, setSystemBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (isOpen && initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    if (!canEditMasterStructure && showBulkImport) {
+      setShowBulkImport(false);
+    }
+  }, [canEditMasterStructure, showBulkImport]);
 
   const jsonInputRef = useRef<HTMLInputElement>(null);
   const excelInputRef = useRef<HTMLInputElement>(null);
@@ -1003,25 +1022,27 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                     }`}
                   />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowBulkImport((prev) => !prev)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition ${
-                    showBulkImport
-                      ? 'bg-blue-600/15 border-blue-500/40 text-blue-500'
-                      : isDark
-                      ? 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
-                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <ListPlus size={14} />
-                  <span>เพิ่มทีละหลายรายการ</span>
-                </button>
+                {canEditMasterStructure && (
+                  <button
+                    type="button"
+                    onClick={() => setShowBulkImport((prev) => !prev)}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition ${
+                      showBulkImport
+                        ? 'bg-blue-600/15 border-blue-500/40 text-blue-500'
+                        : isDark
+                        ? 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <ListPlus size={14} />
+                    <span>เพิ่มทีละหลายรายการ</span>
+                  </button>
+                )}
               </div>
             </div>
 
             {/* Collapsible Bulk Import Panel */}
-            {showBulkImport && (
+            {showBulkImport && canEditMasterStructure && (
               <div
                 className={`border rounded-xl p-4 space-y-3 ${
                   isDark ? 'border-white/10 bg-white/[0.03]' : 'border-slate-200 bg-slate-50/70'
@@ -1255,9 +1276,10 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           <td className="py-1.5 px-2">
                             <input
                               type="text"
+                              disabled={!canEditMasterStructure}
                               value={curName}
                               onChange={(e) => stageRowEdit(row, { name: e.target.value })}
-                              className={`w-full px-2 py-1 rounded border text-xs outline-none ${
+                              className={`w-full px-2 py-1 rounded border text-xs outline-none disabled:opacity-70 disabled:cursor-not-allowed ${
                                 isDark
                                   ? 'bg-transparent border-transparent focus:border-blue-500 focus:bg-black/40 text-white'
                                   : 'bg-transparent border-transparent focus:border-blue-500 focus:bg-white text-slate-900'
@@ -1285,9 +1307,10 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           <td className="py-1.5 px-2">
                             <input
                               type="text"
+                              disabled={!canEditMasterStructure}
                               value={curQty}
                               onChange={(e) => stageRowEdit(row, { qtyText: e.target.value })}
-                              className={`w-full px-2 py-1 rounded border text-xs tabular-nums outline-none ${
+                              className={`w-full px-2 py-1 rounded border text-xs tabular-nums outline-none disabled:opacity-70 disabled:cursor-not-allowed ${
                                 isDark
                                   ? 'bg-black/20 border-white/10 focus:border-blue-500 text-white'
                                   : 'bg-white border-slate-200 focus:border-blue-500 text-slate-900'
@@ -1312,7 +1335,11 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
 
                           {/* Quick Delete */}
                           <td className="py-1.5 px-2 text-right">
-                            {confirmDeleteRowKey === row.uidKey ? (
+                            {!canDeleteMaster ? (
+                              <span className="text-[10px] text-slate-400 dark:text-zinc-600 select-none" title="ถูกล็อกการลบ">
+                                ล็อก
+                              </span>
+                            ) : confirmDeleteRowKey === row.uidKey ? (
                               <div className="flex items-center justify-end gap-1">
                                 <button
                                   type="button"
@@ -2092,7 +2119,10 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                     <input
                       type="text"
                       value={editApiUrl}
-                      onChange={(e) => setEditApiUrl(e.target.value)}
+                      onChange={(e) => {
+                        setEditApiUrl(e.target.value);
+                        setGasTestFeedback(null);
+                      }}
                       placeholder="https://script.google.com/macros/s/.../exec"
                       className={`w-full px-3 py-1.5 rounded-xl border text-xs outline-none ${
                         isDark
@@ -2105,18 +2135,36 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                 <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
-                    disabled={gasTesting || !editApiUrl.trim()}
+                    disabled={gasTesting}
                     onClick={async () => {
+                      const targetUrl = editApiUrl.trim();
+                      if (!targetUrl) {
+                        const msg = '✕ เชื่อมต่อไม่สำเร็จ: กรุณากรอก Apps Script Web App URL ก่อนทดสอบ';
+                        setGasTestFeedback({ ok: false, text: msg });
+                        setSystemBanner({ type: 'err', text: msg });
+                        return;
+                      }
                       setGasTesting(true);
-                      const res = await testGasConnection(editApiUrl.trim());
-                      setGasTesting(false);
-                      setSystemBanner({ type: res.ok ? 'ok' : 'err', text: res.message });
+                      setGasTestFeedback(null);
+                      try {
+                        const res = await testGasConnection(targetUrl);
+                        const formattedText = res.ok
+                          ? `✓ ${res.message || 'เชื่อมต่อ Google Sheets สำเร็จ'}`
+                          : res.message.startsWith('✕')
+                          ? res.message
+                          : `✕ ${res.message || 'เชื่อมต่อไม่สำเร็จ: กรุณาตรวจสอบ URL หรือสิทธิ์การเข้าถึงของ Apps Script'}`;
+                        setGasTestFeedback({ ok: res.ok, text: formattedText });
+                        setSystemBanner({ type: res.ok ? 'ok' : 'err', text: formattedText });
+                      } finally {
+                        setGasTesting(false);
+                      }
                     }}
-                    className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-50 flex items-center gap-1.5 ${
                       isDark ? 'border-white/15 hover:bg-white/10' : 'border-slate-200 hover:bg-slate-50'
                     }`}
                   >
-                    {gasTesting ? 'กำลังทดสอบ...' : 'ทดสอบ Google Sheets'}
+                    {gasTesting && <Loader2 size={12} className="animate-spin" />}
+                    <span>{gasTesting ? 'กำลังทดสอบ...' : 'ทดสอบ Google Sheets'}</span>
                   </button>
                   <button
                     type="submit"
@@ -2124,6 +2172,79 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                   >
                     บันทึก URL
                   </button>
+                </div>
+                {gasTestFeedback && (
+                  <div
+                    role="status"
+                    className={`px-3 py-2 rounded-xl border text-xs font-medium flex items-start gap-2 ${
+                      gasTestFeedback.ok
+                        ? isDark
+                          ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : isDark
+                        ? 'bg-rose-500/10 border-rose-500/35 text-rose-300'
+                        : 'bg-rose-50 border-rose-200 text-rose-800'
+                    }`}
+                  >
+                    {gasTestFeedback.ok ? (
+                      <Check size={14} className="shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                    )}
+                    <span className="leading-relaxed">{gasTestFeedback.text}</span>
+                  </div>
+                )}
+
+                {/* Collapsible Google Apps Script V5 Code Viewer */}
+                <div
+                  className={`mt-2 rounded-xl border overflow-hidden ${
+                    isDark ? 'border-white/10 bg-black/25' : 'border-slate-200 bg-slate-50/70'
+                  }`}
+                >
+                  <div className="px-3 py-2 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowGasScript((prev) => !prev)}
+                      className="flex items-center gap-1.5 text-xs font-semibold cursor-pointer text-left"
+                    >
+                      {showGasScript ? <EyeOff size={13} /> : <Eye size={13} />}
+                      <span>{showGasScript ? 'ซ่อนโค้ด Apps Script V5' : 'ดูโค้ด Apps Script V5 (สำหรับติดตั้งลง Google Sheet)'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(GAS_SCRIPT_V5);
+                          setGasScriptCopied(true);
+                          setSystemBanner({ type: 'ok', text: '✓ คัดลอกโค้ด Apps Script V5 ลงคลิปบอร์ดแล้ว' });
+                          window.setTimeout(() => setGasScriptCopied(false), 2500);
+                        } catch {
+                          setSystemBanner({ type: 'err', text: '✕ ไม่สามารถคัดลอกอัตโนมัติได้ กรุณากดเปิดดูแล้วคัดลอก' });
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0 ${
+                        gasScriptCopied
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-300'
+                          : isDark
+                          ? 'border-white/15 bg-white/5 hover:bg-white/10 text-zinc-200'
+                          : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {gasScriptCopied ? <Check size={12} /> : <Copy size={12} />}
+                      <span>{gasScriptCopied ? 'คัดลอกแล้ว' : 'คัดลอกโค้ด V5'}</span>
+                    </button>
+                  </div>
+                  {showGasScript && (
+                    <pre
+                      className={`px-3 py-2.5 text-[11px] leading-relaxed font-mono overflow-x-auto max-h-64 overflow-y-auto border-t select-all ${
+                        isDark
+                          ? 'border-white/10 bg-[#0d0e11] text-zinc-200'
+                          : 'border-slate-200 bg-white text-slate-800'
+                      }`}
+                    >
+                      {GAS_SCRIPT_V5}
+                    </pre>
+                  )}
                 </div>
               </form>
             </div>

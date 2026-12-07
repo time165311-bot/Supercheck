@@ -19,6 +19,7 @@ import {
   Save,
   Layers,
   Hash,
+  Pin,
 } from 'lucide-react';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -183,6 +184,8 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
   const [editingExpItemKey, setEditingExpItemKey] = useState<string | null>(null);
   const [openItemMenuKey, setOpenItemMenuKey] = useState<string | null>(null);
   const [selectedItemKey, setSelectedItemKey] = useState<string | null>(null);
+  const [hoveredItemKey, setHoveredItemKey] = useState<string | null>(null);
+  const [isInspectorLocked, setIsInspectorLocked] = useState<boolean>(false);
   const [isUploadingDetailPhoto, setIsUploadingDetailPhoto] = useState<boolean>(false);
   const [inspectorName, setInspectorName] = useState<string>('');
   const [inspectorCategory, setInspectorCategory] = useState<string>('');
@@ -204,6 +207,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
 
   const handleSelectCard = (itemKey: string, keepExpKey = false, keepExpanded = true) => {
     setSelectedItemKey(itemKey);
+    setIsInspectorLocked(true);
     setOpenItemMenuKey((prev) => (prev && prev !== itemKey ? null : prev));
     if (!keepExpKey) {
       setEditingExpItemKey((prev) => (prev && prev !== itemKey ? null : prev));
@@ -544,12 +548,15 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
 
   const activeSelectedEntry = useMemo(() => {
     if (filteredItems.length === 0) return null;
-    const foundIdx = selectedItemKey
-      ? filteredItems.findIndex((it) => it.itemKey === selectedItemKey)
+    const targetKey = isInspectorLocked
+      ? (selectedItemKey || hoveredItemKey)
+      : (hoveredItemKey || selectedItemKey);
+    const foundIdx = targetKey
+      ? filteredItems.findIndex((it) => it.itemKey === targetKey)
       : -1;
     const idx = foundIdx >= 0 ? foundIdx : 0;
     return { item: filteredItems[idx], idx };
-  }, [filteredItems, selectedItemKey]);
+  }, [filteredItems, selectedItemKey, hoveredItemKey, isInspectorLocked]);
 
   // Sync Right Inspector Edit Form whenever selected item or its persisted metadata updates
   const activeSelItem = activeSelectedEntry?.item || null;
@@ -1129,7 +1136,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                 </button>
               )}
 
-              {type === 'bag' && onResetBagToStandard22 && (
+              {canEditStructure && type === 'bag' && onResetBagToStandard22 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1193,8 +1200,6 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
             const selCheck = checks[sel.itemKey];
             const selWeekVal = selCheck?.weekVals?.[selectedWeek];
             const selClass = getItemQuantityClassification(sel);
-            const selSubStatuses = parseSubItemStatuses(selWeekVal, selClass.subQuantities);
-            const selSubExps = parseSubExps(String(selCheck?.exp || sel.exp || '').trim());
             const selStatus = getItemWeekStatus(sel);
             const selIsOk = selStatus === 'normal';
             const selIsBad = selStatus === 'defective';
@@ -1221,7 +1226,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
               <form
                 key={sel.itemKey}
                 onSubmit={handleSaveInspectorAll}
-                className="inspector-tonal-panel rounded-2xl overflow-hidden font-sans bg-white border border-slate-200/80 border-l border-l-slate-200/80 shadow-[-8px_0_24px_-12px_rgba(0,0,0,0.08)] text-slate-800 dark:bg-[#1c1d20] dark:border-zinc-800/80 dark:border-l-zinc-800/80 dark:shadow-[-8px_0_24px_-12px_rgba(0,0,0,0.35)] dark:text-[#E3E3E3] lg:max-h-[calc(100vh-5.5rem)] flex flex-col"
+                className="inspector-tonal-panel rounded-2xl overflow-hidden font-sans bg-white border border-slate-200/80 border-l border-l-slate-200/80 shadow-[-8px_0_24px_-12px_rgba(0,0,0,0.08)] text-slate-800 dark:bg-[#1c1d20] dark:border-zinc-800/80 dark:border-l-zinc-800/80 dark:shadow-[-8px_0_24px_-12px_rgba(0,0,0,0.35)] dark:text-[#E3E3E3] lg:max-h-[calc(100vh-5.5rem)] flex flex-col animate-in fade-in slide-in-from-right-3 duration-150"
               >
                 <input
                   ref={detailPhotoInputRef}
@@ -1231,9 +1236,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                   onChange={handleDetailPhotoUpload}
                 />
 
-                {/* Soft Tonal Header Strip */}
-                <div className="inspector-tonal-header bg-slate-50/90 dark:bg-[#17181b] px-4 py-2.5 flex items-center justify-between gap-2 border-b border-slate-200/80 dark:border-zinc-800/80 shrink-0">
-                  <div className="min-w-0 flex items-center gap-2">
+                {/* Header Strip + Pin/Preview Mode Toggle */}
+                <div className="inspector-tonal-header bg-slate-50/90 dark:bg-[#17181b] px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-slate-200/80 dark:border-zinc-800/80 shrink-0">
+                  <div className="min-w-0 flex items-center gap-1.5">
                     <span className="text-xs font-extrabold tracking-tight text-slate-900 dark:text-white tabular-nums shrink-0">
                       #{selIdx + 1}
                     </span>
@@ -1241,20 +1246,48 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                       {sel.groupName}
                     </span>
                   </div>
-                  <span
-                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold whitespace-nowrap shrink-0 border ${
-                      selIsOk
-                        ? 'bg-emerald-500/12 text-emerald-700 border-emerald-500/25 dark:bg-emerald-500/15 dark:text-[#81C995] dark:border-emerald-500/30'
-                        : selIsBad
-                        ? 'bg-rose-500/12 text-rose-700 border-rose-500/25 dark:bg-rose-500/15 dark:text-[#F28B82] dark:border-rose-500/30'
-                        : 'bg-white text-slate-600 border-slate-200/80 dark:bg-[#24262a] dark:text-zinc-300 dark:border-zinc-700/80'
-                    }`}
-                  >
-                    {selIsOk ? `ปกติ · W${selectedWeek}` : selIsBad ? `ชำรุด · W${selectedWeek}` : `รอตรวจ · W${selectedWeek}`}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isInspectorLocked) {
+                          setIsInspectorLocked(false);
+                          setHoveredItemKey(sel.itemKey);
+                        } else {
+                          setSelectedItemKey(sel.itemKey);
+                          setIsInspectorLocked(true);
+                        }
+                      }}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold inline-flex items-center gap-1 border transition-colors cursor-pointer whitespace-nowrap ${
+                        isInspectorLocked
+                          ? 'bg-blue-500/12 text-blue-700 border-blue-500/30 dark:bg-[#A8C7FA]/15 dark:text-[#A8C7FA] dark:border-[#A8C7FA]/35'
+                          : 'bg-white text-slate-500 border-slate-200 hover:text-slate-800 dark:bg-[#24262a] dark:text-zinc-400 dark:border-zinc-700/80 dark:hover:text-zinc-200'
+                      }`}
+                      title={
+                        isInspectorLocked
+                          ? 'คลิกเพื่อปลดล็อกและพรีวิวตามเมาส์'
+                          : 'คลิกการ์ดซ้ายหรือปุ่มนี้เพื่อล็อกรายการ'
+                      }
+                    >
+                      <Pin size={10} className="shrink-0" />
+                      <span>{isInspectorLocked ? 'ล็อกอยู่ · ปลดล็อก' : 'พรีวิวตามเมาส์'}</span>
+                    </button>
+
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold whitespace-nowrap shrink-0 border ${
+                        selIsOk
+                          ? 'bg-emerald-500/12 text-emerald-700 border-emerald-500/25 dark:bg-emerald-500/15 dark:text-[#81C995] dark:border-emerald-500/30'
+                          : selIsBad
+                          ? 'bg-rose-500/12 text-rose-700 border-rose-500/25 dark:bg-rose-500/15 dark:text-[#F28B82] dark:border-rose-500/30'
+                          : 'bg-white text-slate-600 border-slate-200/80 dark:bg-[#24262a] dark:text-zinc-300 dark:border-zinc-700/80'
+                      }`}
+                    >
+                      {selIsOk ? `ปกติ · W${selectedWeek}` : selIsBad ? `ชำรุด · W${selectedWeek}` : `รอตรวจ · W${selectedWeek}`}
+                    </span>
+                  </div>
                 </div>
 
-                {/* Scrollable Body */}
+                {/* Scrollable Body (Strictly Top: Image -> Middle: Core/Check -> Bottom: Metadata/Sub-items) */}
                 <div className="flex-1 overflow-y-auto p-3.5 space-y-3 min-h-0">
                   {inspectorSavedMsg && (
                     <div className="px-3 py-1.5 rounded-xl bg-emerald-500/12 border border-emerald-500/25 text-emerald-700 dark:text-[#81C995] text-xs font-bold animate-in fade-in duration-100">
@@ -1271,9 +1304,193 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     </div>
                   )}
 
-                  {/* Quick Inspection Status Buttons (True Toggle) */}
+                  {/* 1. TOP: Large Equipment Image Showcase + Photo Actions */}
                   <div className="space-y-2 pb-3 border-b border-slate-200/80 dark:border-zinc-800/80">
-                    <div className="flex items-center gap-2">
+                    {inspectorImg ? (
+                      <button
+                        type="button"
+                        onClick={() => onZoomImage?.(inspectorImg)}
+                        className="w-full h-40 sm:h-44 rounded-xl overflow-hidden border border-slate-200 dark:border-zinc-800 cursor-pointer hover:opacity-95 bg-slate-50 dark:bg-[#141518] flex items-center justify-center"
+                        title="คลิกเพื่อขยายรูปภาพ"
+                      >
+                        <img
+                          src={inspectorImg}
+                          alt={sanitizeItemName(inspectorName || sel.name)}
+                          className="w-full h-full object-contain pointer-events-none"
+                          referrerPolicy="no-referrer"
+                        />
+                      </button>
+                    ) : (
+                      <div
+                        onClick={() => detailPhotoInputRef.current?.click()}
+                        className="w-full h-36 rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#141518] flex flex-col items-center justify-center gap-1.5 text-slate-400 dark:text-zinc-500 cursor-pointer hover:border-blue-400 transition-colors"
+                      >
+                        <Package size={28} className="pointer-events-none opacity-70" />
+                        <span className="text-[11px] font-semibold">คลิกเพื่ออัปโหลดรูปภาพอุปกรณ์</span>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
+                        รูปภาพอ้างอิงอุปกรณ์
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isUploadingDetailPhoto}
+                          onClick={() => detailPhotoInputRef.current?.click()}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:bg-[#24262a] dark:hover:bg-zinc-800 dark:text-zinc-200 dark:border-zinc-700 font-bold text-[11px] flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <ImagePlus size={12} className="pointer-events-none" />
+                          <span className="pointer-events-none">
+                            {isUploadingDetailPhoto ? 'กำลังอัปโหลด...' : inspectorImg ? 'เปลี่ยนรูป' : 'อัปโหลดรูปใหม่'}
+                          </span>
+                        </button>
+                        {inspectorImg && (
+                          <button
+                            type="button"
+                            onClick={handleRemoveInspectorPhoto}
+                            className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-[#F28B82] border border-rose-500/25 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 size={12} className="pointer-events-none" />
+                            <span className="pointer-events-none">ลบรูป</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Admin Structure Lock Notice */}
+                  {structureLocked && (
+                    <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-700 dark:text-[#FDD663] text-[11px] font-semibold">
+                      ผู้ดูแลระบบล็อกโครงสร้างหลัก — อัปเดตวันหมดอายุ สเปก หมายเหตุ และรูปภาพได้ตามปกติ
+                    </div>
+                  )}
+
+                  {/* 2. MIDDLE: Core Inspection & Action Block (Name, Qty/PSI, Pass/Defect, EXP, Note) */}
+                  <div className="space-y-2.5 text-xs pb-3 border-b border-slate-200/80 dark:border-zinc-800/80">
+                    <div>
+                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                        ชื่อรายการ <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={inspectorName}
+                        disabled={structureLocked}
+                        onChange={(e) => setInspectorName(e.target.value)}
+                        placeholder="ชื่อรายการอุปกรณ์..."
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60 disabled:cursor-not-allowed"
+                        required
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                          จำนวนตั้งต้น / หน่วยนับ
+                        </label>
+                        <input
+                          type="text"
+                          value={inspectorUnitText}
+                          disabled={structureLocked}
+                          onChange={(e) => setInspectorUnitText(e.target.value)}
+                          placeholder="เช่น อย่างละ 2, 1 set"
+                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60 disabled:cursor-not-allowed"
+                        />
+                      </div>
+                      {inspectorCheckType === 'single' ? (
+                        <div>
+                          <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                            ยอดเป้าหมาย (ตัวเลข)
+                          </label>
+                          <input
+                            type="text"
+                            value={inspectorQty}
+                            disabled={structureLocked}
+                            onChange={(e) => setInspectorQty(e.target.value)}
+                            placeholder="1, 2, 5"
+                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold tabular-nums disabled:opacity-60 disabled:cursor-not-allowed"
+                          />
+                        </div>
+                      ) : (
+                        <div className="flex items-end pb-1.5">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
+                            {inspectorSubExps.length} ชิ้นย่อย · รวม {inspectorSubExps.reduce((a, b) => a + (parseInt(String(b.qty || '1').replace(/\D/g, ''), 10) || 1), 0)} ชิ้น
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Type 1 Quick Count Stepper */}
+                    {selClass.isType1 && (
+                      <div className="flex items-center justify-between pt-0.5 text-xs">
+                        <span className="font-bold text-slate-600 dark:text-zinc-300">
+                          จำนวนที่ตรวจนับ (W{selectedWeek})
+                        </span>
+                        <div className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-[#24262a] rounded-lg p-1 border border-slate-200/80 dark:border-zinc-700/80">
+                          <button
+                            type="button"
+                            disabled={selCount === 0}
+                            onClick={() => {
+                              const next = Math.max(0, (selCount ?? selClass.totalQty) - 1);
+                              onToggleCheck(sel.itemKey, next >= selClass.totalQty ? 'ปกติ' : 'ผิดปกติ', sel.name, selectedWeek, true, String(next));
+                            }}
+                            className="w-6 h-6 rounded bg-white hover:bg-slate-200 text-slate-800 border border-slate-200 dark:bg-[#1c1d20] dark:hover:bg-zinc-700 dark:text-zinc-100 dark:border-zinc-700 font-bold flex items-center justify-center cursor-pointer disabled:opacity-40 select-none"
+                          >
+                            <Minus size={12} className="pointer-events-none" />
+                          </button>
+                          <span className="px-2 tabular-nums font-bold text-slate-900 dark:text-white">
+                            {selCount !== null ? selCount : '-'} / {selClass.totalQty}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = (selCount ?? 0) + 1;
+                              onToggleCheck(sel.itemKey, next >= selClass.totalQty ? 'ปกติ' : 'ผิดปกติ', sel.name, selectedWeek, true, String(next));
+                            }}
+                            className="w-6 h-6 rounded bg-white hover:bg-slate-200 text-slate-800 border border-slate-200 dark:bg-[#1c1d20] dark:hover:bg-zinc-700 dark:text-zinc-100 dark:border-zinc-700 font-bold flex items-center justify-center cursor-pointer select-none"
+                          >
+                            <Plus size={12} className="pointer-events-none" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* O2 Tank PSI */}
+                    {selIsO2 && (() => {
+                      const parts = (selWeekVal || '').split(',').map((p) => p.replace(/\D/g, ''));
+                      const psi1 = parts[0] || '';
+                      const psi2 = parts[1] || '';
+                      const updateO2 = (p1: string, p2: string) => {
+                        const c1 = p1.slice(0, 4);
+                        const c2 = p2.slice(0, 4);
+                        const n1 = parseInt(c1, 10);
+                        const n2 = parseInt(c2, 10);
+                        const hasProb = (c1 !== '' && n1 < 500) || (c2 !== '' && n2 < 500);
+                        onToggleCheck(sel.itemKey, hasProb ? 'ผิดปกติ' : 'ปกติ', sel.name, selectedWeek, true, `${c1}, ${c2}`);
+                      };
+                      return (
+                        <div className="grid grid-cols-2 gap-2 pt-0.5">
+                          <input
+                            type="number"
+                            value={psi1}
+                            onChange={(e) => updateO2(e.target.value.replace(/[^0-9]/g, ''), psi2)}
+                            placeholder="ถัง 1 (PSI)"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#24262a] text-slate-900 dark:text-white text-xs font-bold text-center outline-none focus:border-blue-500"
+                          />
+                          <input
+                            type="number"
+                            value={psi2}
+                            onChange={(e) => updateO2(psi1, e.target.value.replace(/[^0-9]/g, ''))}
+                            placeholder="ถัง 2 (PSI)"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#24262a] text-slate-900 dark:text-white text-xs font-bold text-center outline-none focus:border-blue-500"
+                          />
+                        </div>
+                      );
+                    })()}
+
+                    {/* Main Pass / Defect Toggle Buttons */}
+                    <div className="flex items-center gap-2 pt-0.5">
                       <button
                         type="button"
                         onClick={() => {
@@ -1325,332 +1542,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                       </button>
                     </div>
 
-                    {/* Type 1 Quick Count Stepper */}
-                    {selClass.isType1 && (
-                      <div className="flex items-center justify-between pt-1.5 text-xs">
-                        <span className="font-bold text-slate-600 dark:text-zinc-300">
-                          จำนวนที่ตรวจนับ (W{selectedWeek})
-                        </span>
-                        <div className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-[#24262a] rounded-lg p-1 border border-slate-200/80 dark:border-zinc-700/80">
-                          <button
-                            type="button"
-                            disabled={selCount === 0}
-                            onClick={() => {
-                              const next = Math.max(0, (selCount ?? selClass.totalQty) - 1);
-                              onToggleCheck(sel.itemKey, next >= selClass.totalQty ? 'ปกติ' : 'ผิดปกติ', sel.name, selectedWeek, true, String(next));
-                            }}
-                            className="w-6 h-6 rounded bg-white hover:bg-slate-200 text-slate-800 border border-slate-200 dark:bg-[#1c1d20] dark:hover:bg-zinc-700 dark:text-zinc-100 dark:border-zinc-700 font-bold flex items-center justify-center cursor-pointer disabled:opacity-40 select-none"
-                          >
-                            <Minus size={12} className="pointer-events-none" />
-                          </button>
-                          <span className="px-2 tabular-nums font-bold text-slate-900 dark:text-white">
-                            {selCount !== null ? selCount : '-'} / {selClass.totalQty}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = (selCount ?? 0) + 1;
-                              onToggleCheck(sel.itemKey, next >= selClass.totalQty ? 'ปกติ' : 'ผิดปกติ', sel.name, selectedWeek, true, String(next));
-                            }}
-                            className="w-6 h-6 rounded bg-white hover:bg-slate-200 text-slate-800 border border-slate-200 dark:bg-[#1c1d20] dark:hover:bg-zinc-700 dark:text-zinc-100 dark:border-zinc-700 font-bold flex items-center justify-center cursor-pointer select-none"
-                          >
-                            <Plus size={12} className="pointer-events-none" />
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* O2 Tank PSI */}
-                    {selIsO2 && (() => {
-                      const parts = (selWeekVal || '').split(',').map((p) => p.replace(/\D/g, ''));
-                      const psi1 = parts[0] || '';
-                      const psi2 = parts[1] || '';
-                      const updateO2 = (p1: string, p2: string) => {
-                        const c1 = p1.slice(0, 4);
-                        const c2 = p2.slice(0, 4);
-                        const n1 = parseInt(c1, 10);
-                        const n2 = parseInt(c2, 10);
-                        const hasProb = (c1 !== '' && n1 < 500) || (c2 !== '' && n2 < 500);
-                        onToggleCheck(sel.itemKey, hasProb ? 'ผิดปกติ' : 'ปกติ', sel.name, selectedWeek, true, `${c1}, ${c2}`);
-                      };
-                      return (
-                        <div className="grid grid-cols-2 gap-2 pt-1">
-                          <input
-                            type="number"
-                            value={psi1}
-                            onChange={(e) => updateO2(e.target.value.replace(/[^0-9]/g, ''), psi2)}
-                            placeholder="ถัง 1 (PSI)"
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#24262a] text-slate-900 dark:text-white text-xs font-bold text-center outline-none focus:border-blue-500"
-                          />
-                          <input
-                            type="number"
-                            value={psi2}
-                            onChange={(e) => updateO2(psi1, e.target.value.replace(/[^0-9]/g, ''))}
-                            placeholder="ถัง 2 (PSI)"
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#24262a] text-slate-900 dark:text-white text-xs font-bold text-center outline-none focus:border-blue-500"
-                          />
-                        </div>
-                      );
-                    })()}
-
-                    {/* Type 2 Quick Sub-item Checks */}
-                    {selClass.isType2 && (
-                      <div className="space-y-1 pt-1.5">
-                        <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400">
-                          ตรวจเช็กชิ้นย่อย ({selClass.subItems.length} ขนาด)
-                        </div>
-                        <div className="max-h-32 overflow-y-auto space-y-1 pr-0.5">
-                          {selClass.subItems.map((subLabel, sIdx) => {
-                            const subInfo = getItemSubItemsInfo(sel);
-                            const subTarget = String(subInfo.quantities[sIdx] || 1);
-                            const st = selSubStatuses[sIdx];
-                            const sOk = st === subTarget;
-                            const sBad = st === '0' || st === '✗' || (st !== '' && st !== subTarget);
-                            const subExpStr = (
-                              selSubExps[sIdx]?.date ||
-                              selSubExps.find((s) => s.label?.includes(subLabel))?.date ||
-                              ''
-                            ).trim();
-                            const toggleSidebarSub = (targetStatus: string) => {
-                              const nextStatuses = [...selSubStatuses];
-                              const currentVal = String(nextStatuses[sIdx] || '').trim();
-                              const isAlreadyThisTarget =
-                                targetStatus === '0'
-                                  ? currentVal === '0' || currentVal === '✗' || (currentVal !== '' && currentVal !== subTarget)
-                                  : currentVal === targetStatus;
-                              nextStatuses[sIdx] = isAlreadyThisTarget ? '' : targetStatus;
-                              const cleaned = nextStatuses.map((v, i) => {
-                                const trimmed = String(v || '').trim();
-                                if (!trimmed) return '';
-                                const t = String(subInfo.quantities[i] || 1);
-                                return trimmed === '0' || trimmed === '✗' ? '0' : t;
-                              });
-                              if (cleaned.every((v) => v === '')) {
-                                onToggleCheck(sel.itemKey, '', sel.name, selectedWeek, true, '');
-                                return;
-                              }
-                              const hasProb = cleaned.some((v, i) => v === '0' || (v !== '' && v !== String(subInfo.quantities[i] || 1)));
-                              onToggleCheck(sel.itemKey, hasProb ? 'ผิดปกติ' : 'ปกติ', sel.name, selectedWeek, true, cleaned.join(', '));
-                            };
-                            return (
-                              <div
-                                key={sIdx}
-                                className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-[#24262a] border border-slate-200/80 dark:border-zinc-700/80 text-xs"
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <span className="font-bold text-slate-800 dark:text-zinc-100 truncate block">{subLabel}</span>
-                                  {subExpStr && subExpStr !== '-' && (
-                                    <span className="text-[10px] text-rose-600 dark:text-[#F28B82] tabular-nums">
-                                      EXP {subExpStr}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleSidebarSub(subTarget)}
-                                    className={`w-6 h-6 rounded-md border flex items-center justify-center cursor-pointer transition-colors duration-100 ${
-                                      sOk
-                                        ? 'bg-emerald-500/15 text-emerald-700 border-emerald-500/40 dark:text-[#81C995]'
-                                        : 'bg-white border-slate-200 text-slate-500 dark:bg-[#1c1d20] dark:border-zinc-700 dark:text-zinc-400'
-                                    }`}
-                                  >
-                                    <Check size={12} strokeWidth={2.5} className="pointer-events-none" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleSidebarSub('0')}
-                                    className={`w-6 h-6 rounded-md border flex items-center justify-center cursor-pointer transition-colors duration-100 ${
-                                      sBad
-                                        ? 'bg-rose-500/15 text-rose-700 border-rose-500/40 dark:text-[#F28B82]'
-                                        : 'bg-white border-slate-200 text-slate-500 dark:bg-[#1c1d20] dark:border-zinc-700 dark:text-zinc-400'
-                                    }`}
-                                  >
-                                    <X size={12} strokeWidth={2.5} className="pointer-events-none" />
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Admin Structure Lock Notice */}
-                  {structureLocked && (
-                    <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-700 dark:text-[#FDD663] text-[11px] font-semibold">
-                      ผู้ดูแลระบบล็อกโครงสร้างหลัก — อัปเดตวันหมดอายุ สเปก หมายเหตุ และรูปภาพได้ตามปกติ
-                    </div>
-                  )}
-
-                  {/* Image Preview + Upload + Delete Section */}
-                  <div className="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50/80 dark:bg-[#24262a] border border-slate-200/80 dark:border-zinc-800/80">
-                    {inspectorImg ? (
-                      <button
-                        type="button"
-                        onClick={() => onZoomImage?.(inspectorImg)}
-                        className="w-14 h-14 rounded-xl overflow-hidden border border-slate-200 dark:border-zinc-700 shrink-0 cursor-pointer hover:opacity-90 bg-white dark:bg-[#1c1d20]"
-                        title="คลิกเพื่อขยายรูปภาพ"
-                      >
-                        <img
-                          src={inspectorImg}
-                          alt={sanitizeItemName(inspectorName || sel.name)}
-                          className="w-full h-full object-cover pointer-events-none"
-                          referrerPolicy="no-referrer"
-                        />
-                      </button>
-                    ) : (
-                      <div className="w-14 h-14 rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] flex items-center justify-center text-slate-400 dark:text-zinc-500 shrink-0">
-                        <Package size={20} className="pointer-events-none" />
-                      </div>
-                    )}
-
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <span className="block text-[11px] font-bold text-slate-600 dark:text-zinc-300">
-                        รูปภาพอุปกรณ์
-                      </span>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <button
-                          type="button"
-                          disabled={isUploadingDetailPhoto}
-                          onClick={() => detailPhotoInputRef.current?.click()}
-                          className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 dark:bg-[#1c1d20] dark:hover:bg-zinc-800 dark:text-zinc-200 dark:border-zinc-700 font-bold text-[11px] flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        >
-                          <ImagePlus size={13} className="pointer-events-none" />
-                          <span className="pointer-events-none">
-                            {isUploadingDetailPhoto ? 'กำลังอัปโหลด...' : inspectorImg ? 'เปลี่ยนรูป' : 'อัปโหลดรูปใหม่'}
-                          </span>
-                        </button>
-                        {inspectorImg && (
-                          <button
-                            type="button"
-                            onClick={handleRemoveInspectorPhoto}
-                            className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-[#F28B82] border border-rose-500/25 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
-                          >
-                            <Trash2 size={12} className="pointer-events-none" />
-                            <span className="pointer-events-none">ลบรูป</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Full Edit Fields: Name + Category */}
-                  <div className="space-y-2.5 text-xs">
-                    <div>
-                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
-                        ชื่อรายการ <span className="text-rose-500">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        value={inspectorName}
-                        disabled={structureLocked}
-                        onChange={(e) => setInspectorName(e.target.value)}
-                        placeholder="ชื่อรายการอุปกรณ์..."
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60 disabled:cursor-not-allowed"
-                        required
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
-                        หมวดหมู่ย่อย / ชั้นวาง
-                      </label>
-                      <select
-                        value={inspectorCategory}
-                        disabled={structureLocked}
-                        onChange={(e) => setInspectorCategory(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60 disabled:cursor-not-allowed"
-                      >
-                        {groups.map((g) => (
-                          <option key={g} value={g}>{g}</option>
-                        ))}
-                        <option value="__custom__">+ สร้างหมวดหมู่ใหม่...</option>
-                      </select>
-                      {inspectorCategory === '__custom__' && (
-                        <input
-                          type="text"
-                          value={inspectorCustomCategory}
-                          disabled={structureLocked}
-                          onChange={(e) => setInspectorCustomCategory(e.target.value)}
-                          placeholder="พิมพ์ชื่อหมวดหมู่ใหม่..."
-                          className="w-full mt-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60"
-                          required
-                        />
-                      )}
-                    </div>
-
-                    {/* Check Type Switcher + Unit Text & Base Qty */}
-                    {!structureLocked && (
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setInspectorCheckType('single')}
-                          className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                            inspectorCheckType === 'single'
-                              ? 'bg-blue-500/12 text-blue-700 border-blue-500/40 dark:bg-[#A8C7FA]/15 dark:text-[#A8C7FA]'
-                              : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#24262a] dark:text-zinc-300 dark:border-zinc-700'
-                          }`}
-                        >
-                          <Hash size={12} className="pointer-events-none" />
-                          <span className="pointer-events-none">ตรวจเช็กรวม</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setInspectorCheckType('sub_items')}
-                          className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                            inspectorCheckType === 'sub_items'
-                              ? 'bg-purple-500/12 text-purple-700 border-purple-500/40 dark:bg-purple-500/20 dark:text-purple-300'
-                              : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#24262a] dark:text-zinc-300 dark:border-zinc-700'
-                          }`}
-                        >
-                          <Layers size={12} className="pointer-events-none" />
-                          <span className="pointer-events-none">แยกชิ้นย่อย</span>
-                        </button>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
-                          จำนวนตั้งต้น / หน่วยนับ
-                        </label>
-                        <input
-                          type="text"
-                          value={inspectorUnitText}
-                          disabled={structureLocked}
-                          onChange={(e) => setInspectorUnitText(e.target.value)}
-                          placeholder="เช่น อย่างละ 2, 1 set"
-                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60 disabled:cursor-not-allowed"
-                        />
-                      </div>
-                      {inspectorCheckType === 'single' ? (
-                        <div>
-                          <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
-                            ยอดเป้าหมาย (ตัวเลข)
-                          </label>
-                          <input
-                            type="text"
-                            value={inspectorQty}
-                            disabled={structureLocked}
-                            onChange={(e) => setInspectorQty(e.target.value)}
-                            placeholder="1, 2, 5"
-                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold tabular-nums disabled:opacity-60 disabled:cursor-not-allowed"
-                          />
-                        </div>
-                      ) : (
-                        <div className="flex items-end pb-1">
-                          <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
-                            {inspectorSubExps.length} ชิ้นย่อย · รวม {inspectorSubExps.reduce((a, b) => a + (parseInt(String(b.qty || '1').replace(/\D/g, ''), 10) || 1), 0)} ชิ้น
-                          </span>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* EXP Date Row: Picker + Clear + Save on the SAME ROW */}
-                    {inspectorCheckType === 'single' ? (
-                      <div className="space-y-1.5 pt-2 border-t border-slate-200/80 dark:border-zinc-800/80">
+                    {/* Single EXP Editor in Middle Block */}
+                    {inspectorCheckType === 'single' && (
+                      <div className="space-y-1.5 pt-1">
                         <div className="flex items-center justify-between gap-2">
                           <label className="text-slate-600 dark:text-zinc-300 font-bold">
                             วันหมดอายุ (EXP)
@@ -1712,12 +1606,101 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                           </button>
                         </div>
                       </div>
-                    ) : (
-                      /* Sub-items Full Editor (Label, Qty, EXP per sub-item) */
+                    )}
+
+                    {/* Note / Defect Input */}
+                    <div>
+                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                        หมายเหตุตรวจเช็ก / อาการชำรุด
+                      </label>
+                      <input
+                        type="text"
+                        value={selCheck?.note && selCheck.note.startsWith('PSI:') ? '' : (selCheck?.note || '')}
+                        onChange={(e) => onUpdateNote(sel.itemKey, e.target.value)}
+                        placeholder="พิมพ์หมายเหตุหรือปัญหาที่พบ..."
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                      />
+                    </div>
+                  </div>
+
+                  {/* 3. BOTTOM: Category, Spec & Sub-items Reference/EXP Editor (NO per-sub-item check buttons) */}
+                  <div className="space-y-2.5 text-xs">
+                    <div>
+                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                        หมวดหมู่ย่อย / ชั้นวาง
+                      </label>
+                      <select
+                        value={inspectorCategory}
+                        disabled={structureLocked}
+                        onChange={(e) => setInspectorCategory(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        {groups.map((g) => (
+                          <option key={g} value={g}>{g}</option>
+                        ))}
+                        <option value="__custom__">+ สร้างหมวดหมู่ใหม่...</option>
+                      </select>
+                      {inspectorCategory === '__custom__' && (
+                        <input
+                          type="text"
+                          value={inspectorCustomCategory}
+                          disabled={structureLocked}
+                          onChange={(e) => setInspectorCustomCategory(e.target.value)}
+                          placeholder="พิมพ์ชื่อหมวดหมู่ใหม่..."
+                          className="w-full mt-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60"
+                          required
+                        />
+                      )}
+                    </div>
+
+                    {!structureLocked && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setInspectorCheckType('single')}
+                          className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                            inspectorCheckType === 'single'
+                              ? 'bg-blue-500/12 text-blue-700 border-blue-500/40 dark:bg-[#A8C7FA]/15 dark:text-[#A8C7FA]'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#24262a] dark:text-zinc-300 dark:border-zinc-700'
+                          }`}
+                        >
+                          <Hash size={12} className="pointer-events-none" />
+                          <span className="pointer-events-none">ตรวจเช็กรวม</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInspectorCheckType('sub_items')}
+                          className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                            inspectorCheckType === 'sub_items'
+                              ? 'bg-purple-500/12 text-purple-700 border-purple-500/40 dark:bg-purple-500/20 dark:text-purple-300'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#24262a] dark:text-zinc-300 dark:border-zinc-700'
+                          }`}
+                        >
+                          <Layers size={12} className="pointer-events-none" />
+                          <span className="pointer-events-none">แยกชิ้นย่อย</span>
+                        </button>
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                        สเปกเพิ่มเติม / คุณลักษณะเฉพาะ
+                      </label>
+                      <input
+                        type="text"
+                        value={inspectorSpec}
+                        onChange={(e) => setInspectorSpec(e.target.value)}
+                        placeholder="เช่น ชุดพร้อมใช้, ขนาดมาตรฐาน"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                      />
+                    </div>
+
+                    {/* Bottom Sub-items Metadata & EXP Editor (Strictly for Spec/EXP Reference — Zero per-sub-item check buttons) */}
+                    {inspectorCheckType === 'sub_items' && (
                       <div className="space-y-2 pt-2 border-t border-slate-200/80 dark:border-zinc-800/80">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-bold text-slate-700 dark:text-zinc-200">
-                            จัดการชิ้นย่อย & EXP ({inspectorSubExps.length})
+                            ชิ้นย่อยอ้างอิง & EXP ({inspectorSubExps.length})
                           </span>
                           <div className="flex items-center gap-1">
                             {!structureLocked && (
@@ -1744,7 +1727,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                           </div>
                         </div>
 
-                        <div className="max-h-44 overflow-y-auto space-y-1.5 pr-0.5">
+                        <div className="max-h-48 overflow-y-auto space-y-1.5 pr-0.5">
                           {inspectorSubExps.map((sub, sIdx) => (
                             <div
                               key={sub.id}
@@ -1830,33 +1813,6 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                         </div>
                       </div>
                     )}
-
-                    {/* Spec & Check Note */}
-                    <div>
-                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
-                        สเปกเพิ่มเติม / คุณลักษณะเฉพาะ
-                      </label>
-                      <input
-                        type="text"
-                        value={inspectorSpec}
-                        onChange={(e) => setInspectorSpec(e.target.value)}
-                        placeholder="เช่น ชุดพร้อมใช้, ขนาดมาตรฐาน"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
-                        หมายเหตุตรวจเช็ก / อาการชำรุด
-                      </label>
-                      <input
-                        type="text"
-                        value={selCheck?.note && selCheck.note.startsWith('PSI:') ? '' : (selCheck?.note || '')}
-                        onChange={(e) => onUpdateNote(sel.itemKey, e.target.value)}
-                        placeholder="พิมพ์หมายเหตุหรือปัญหาที่พบ..."
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500"
-                      />
-                    </div>
                   </div>
                 </div>
 
@@ -1930,7 +1886,11 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                 </span>
               </div>
 
-              <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none snap-x">
+              <div
+                className="flex gap-2.5 overflow-x-auto py-2 px-1 scrollbar-none snap-x touch-pan-x"
+                onTouchStart={(e) => e.stopPropagation()}
+                onTouchMove={(e) => e.stopPropagation()}
+              >
                 {/* Card "ทั้งหมด" */}
                 {(() => {
                   const isSelected = selectedGroup === 'all';
@@ -1942,8 +1902,12 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                   return (
                     <button
                       type="button"
-                      onClick={() => setSelectedGroup('all')}
-                      className={`snap-start shrink-0 min-w-[130px] sm:min-w-[145px] p-2.5 rounded-xl border text-left transition-colors duration-150 cursor-pointer active:scale-95 flex flex-col justify-between gap-1.5 ${
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setSelectedGroup('all');
+                      }}
+                      className={`snap-start shrink-0 min-w-[140px] sm:min-w-[155px] p-3 rounded-xl border text-left transition-all duration-150 cursor-pointer active:scale-95 flex flex-col justify-between gap-2 shadow-sm select-none ${
                         isSelected
                           ? 'bg-blue-600 text-white border-blue-600 shadow-md ring-2 ring-blue-400/40'
                           : isAllOk
@@ -1953,12 +1917,12 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                           : 'bg-white dark:bg-[#1E1F20] border-slate-200 dark:border-white/10 text-slate-800 dark:text-[#E3E3E3] hover:border-blue-400'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1 w-full">
+                      <div className="flex items-center justify-between gap-1.5 w-full pointer-events-none">
                         <span className={`text-xs font-bold truncate ${isSelected ? 'text-white' : ''}`}>
                           ทั้งหมด
                         </span>
                         <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded-md font-extrabold tabular-nums whitespace-nowrap shrink-0 ${
+                          className={`text-[10px] px-2 py-0.5 rounded-md font-extrabold tabular-nums whitespace-nowrap shrink-0 ${
                             isSelected
                               ? 'bg-white/20 text-white'
                               : isAllOk
@@ -1971,9 +1935,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                           {checked}/{total}
                         </span>
                       </div>
-                      <div className="w-full flex items-center justify-between text-[10px] opacity-80 tabular-nums">
+                      <div className="w-full flex items-center justify-between text-[11px] opacity-85 tabular-nums pointer-events-none">
                         <span>{isAllOk ? '✓ ครบแล้ว' : defective > 0 ? `⚠️ ชำรุด ${defective}` : `รอ ${total - checked}`}</span>
-                        <span>{Math.round((checked / (total || 1)) * 100)}%</span>
+                        <span className="font-semibold">{Math.round((checked / (total || 1)) * 100)}%</span>
                       </div>
                     </button>
                   );
@@ -1992,8 +1956,12 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     <button
                       key={grp}
                       type="button"
-                      onClick={() => setSelectedGroup(grp)}
-                      className={`snap-start shrink-0 min-w-[140px] sm:min-w-[160px] p-2.5 rounded-xl border text-left transition-colors duration-150 cursor-pointer active:scale-95 flex flex-col justify-between gap-1.5 ${
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setSelectedGroup(grp);
+                      }}
+                      className={`snap-start shrink-0 min-w-[150px] sm:min-w-[175px] p-3 rounded-xl border text-left transition-all duration-150 cursor-pointer active:scale-95 flex flex-col justify-between gap-2 shadow-sm select-none ${
                         isSelected
                           ? 'bg-blue-600 text-white border-blue-600 shadow-md ring-2 ring-blue-400/40'
                           : isAllOk
@@ -2003,12 +1971,12 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                           : 'bg-white dark:bg-[#1E1F20] border-slate-200 dark:border-white/10 text-slate-800 dark:text-[#E3E3E3] hover:border-blue-400'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1 w-full">
+                      <div className="flex items-center justify-between gap-1.5 w-full pointer-events-none">
                         <span className={`text-xs font-bold truncate ${isSelected ? 'text-white' : ''}`} title={grp}>
                           {grp}
                         </span>
                         <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded-md font-extrabold tabular-nums whitespace-nowrap shrink-0 ${
+                          className={`text-[10px] px-2 py-0.5 rounded-md font-extrabold tabular-nums whitespace-nowrap shrink-0 ${
                             isSelected
                               ? 'bg-white/20 text-white'
                               : isAllOk
@@ -2021,9 +1989,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                           {checked}/{total}
                         </span>
                       </div>
-                      <div className="w-full flex items-center justify-between text-[10px] opacity-80 tabular-nums">
+                      <div className="w-full flex items-center justify-between text-[11px] opacity-85 tabular-nums pointer-events-none">
                         <span>{isAllOk ? '✓ ครบแล้ว' : defective > 0 ? `⚠️ ชำรุด ${defective}` : `รอ ${total - checked}`}</span>
-                        <span>{Math.round((checked / (total || 1)) * 100)}%</span>
+                        <span className="font-semibold">{Math.round((checked / (total || 1)) * 100)}%</span>
                       </div>
                     </button>
                   );
@@ -2085,7 +2053,6 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                 const isEditingThisExp = editingExpItemKey === item.itemKey;
                 const isItemMenuOpen = openItemMenuKey === item.itemKey;
                 const isExpanded = !!expandedMultiItems[item.itemKey];
-                const passedSubCount = subStatuses.filter((s, i) => s === String(classification.subQuantities[i] || 1)).length;
                 const isCardSelected = activeSelectedEntry?.item.itemKey === item.itemKey;
 
                 const handleSetCount = (newCount: number) => {
@@ -2094,47 +2061,10 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                   onToggleCheck(item.itemKey, result, item.name, selectedWeek, true, String(safeCount));
                 };
 
-                const handleToggleSubItem = (subIdx: number, targetStatus: string) => {
-                  const nextStatuses = [...subStatuses];
-                  const subInfo = getItemSubItemsInfo(item);
-                  const realTarget = String(subInfo.quantities[subIdx] || 1);
-                  const currentVal = String(nextStatuses[subIdx] || '').trim();
-                  const isAlreadyThisTarget =
-                    targetStatus === '0'
-                      ? currentVal === '0' || currentVal === '✗' || (currentVal !== '' && currentVal !== realTarget)
-                      : currentVal === targetStatus;
-
-                  nextStatuses[subIdx] = isAlreadyThisTarget ? '' : targetStatus;
-
-                  const cleaned = nextStatuses.map((s, i) => {
-                    const trimmed = String(s || '').trim();
-                    if (!trimmed) return '';
-                    const subTarget = String(subInfo.quantities[i] || 1);
-                    return (trimmed === '0' || trimmed === '✗') ? '0' : subTarget;
-                  });
-
-                  if (cleaned.every((s) => s === '')) {
-                    onToggleCheck(item.itemKey, '', item.name, selectedWeek, true, '');
-                    return;
-                  }
-
-                  const combinedStr = cleaned.join(', ');
-                  const hasProblem = cleaned.some((s, i) => {
-                    const subTarget = String(subInfo.quantities[i] || 1);
-                    return s === '0' || (s !== '' && s !== subTarget);
-                  });
-                  onToggleCheck(item.itemKey, hasProblem ? 'ผิดปกติ' : 'ปกติ', item.name, selectedWeek, true, combinedStr);
-                };
-
                 const handleMasterAllOk = () => {
                   const subInfo = getItemSubItemsInfo(item);
                   const allOk = subInfo.quantities.map((q) => String(q)).join(', ');
                   onToggleCheck(item.itemKey, 'ปกติ', item.name, selectedWeek, true, allOk);
-                };
-
-                const handleMasterAllBad = () => {
-                  const allBad = Array(subItems.length).fill('0').join(', ');
-                  onToggleCheck(item.itemKey, 'ผิดปกติ', item.name, selectedWeek, true, allBad);
                 };
 
                 const isO2Tank =
@@ -2146,6 +2076,11 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                 return (
                   <div
                     key={item.itemKey}
+                    onMouseEnter={() => {
+                      if (!isInspectorLocked) {
+                        setHoveredItemKey(item.itemKey);
+                      }
+                    }}
                     onClick={() => {
                       handleSelectCard(item.itemKey);
                       if (isOk) {
@@ -2160,12 +2095,12 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     }}
                     className={`w-full px-3 py-2.5 rounded-xl border transition-colors duration-150 space-y-2 text-slate-900 dark:text-zinc-100 relative cursor-pointer select-none ${
                       isOk
-                        ? 'bg-emerald-50/75 border-emerald-300/80 dark:bg-emerald-950/30 dark:border-emerald-800/60'
+                        ? 'bg-white border-emerald-400/70 dark:bg-[#1a1b1e] dark:border-emerald-500/45 card-minimal-dark'
                         : isBad && isCountPartial
-                        ? 'bg-white dark:bg-zinc-900 border-amber-300 dark:border-amber-500/40 hover:border-blue-400'
+                        ? 'bg-white dark:bg-[#1a1b1e] card-minimal-dark border-amber-300 dark:border-amber-500/40 hover:border-blue-400'
                         : isBad
-                        ? 'bg-white dark:bg-zinc-900 border-rose-300 dark:border-rose-500/40 hover:border-blue-400'
-                        : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 hover:border-blue-400 dark:hover:border-[#A8C7FA]/60'
+                        ? 'bg-white dark:bg-[#1a1b1e] card-minimal-dark border-rose-300 dark:border-rose-500/45 hover:border-blue-400'
+                        : 'bg-white dark:bg-[#1a1b1e] card-minimal-dark border-slate-200 dark:border-zinc-800 hover:border-blue-400 dark:hover:border-[#A8C7FA]/60'
                     } ${
                       isCardSelected
                         ? 'ring-2 ring-blue-500/70 dark:ring-[#A8C7FA]/70 z-10'
@@ -2273,7 +2208,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                 }}
                                 className="inline-flex items-center gap-1 text-slate-500 dark:text-[#C4C7C5] hover:text-blue-600 dark:hover:text-[#A8C7FA] font-semibold cursor-pointer tabular-nums"
                               >
-                                <span>ย่อย {passedSubCount}/{subItems.length}</span>
+                                <span>ชิ้นย่อย {subItems.length} ขนาด</span>
                                 {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
                               </button>
                             )}
@@ -2281,27 +2216,46 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0" data-item-menu-root="true" onClick={(e) => e.stopPropagation()}>
-                        <span
-                          className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 pointer-events-none ${
-                            isOk
-                              ? 'bg-emerald-100/90 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400'
-                              : 'border border-slate-200/80 dark:border-zinc-700/70 text-transparent'
-                          }`}
-                          aria-label={isOk ? 'ตรวจผ่านแล้ว' : undefined}
-                          aria-hidden={!isOk}
+                      <div className="flex items-center gap-1.5 lg:gap-1 shrink-0" data-item-menu-root="true" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSelectCard(item.itemKey);
+                            if (isOk) {
+                              onToggleCheck(item.itemKey, '', item.name, selectedWeek, true, '');
+                            } else if (isType2) {
+                              handleMasterAllOk();
+                            } else if (isType1) {
+                              handleSetCount(targetTotalQty);
+                            } else {
+                              onToggleCheck(item.itemKey, 'ปกติ', item.name, selectedWeek, true, getRealTargetCheckValue(item));
+                            }
+                          }}
+                          aria-label={isOk ? `ยกเลิกสถานะตรวจผ่าน: ${item.name}` : `ตรวจผ่าน: ${item.name}`}
+                          aria-pressed={isOk}
+                          title={isOk ? 'ตรวจผ่านแล้ว (แตะเพื่อยกเลิก)' : 'แตะเพื่อทำเครื่องหมายตรวจผ่าน'}
+                          className="w-12 h-12 -my-2 mr-2 lg:w-5 lg:h-5 lg:my-0 lg:mr-0 rounded-full flex items-center justify-center shrink-0 touch-manipulation active:scale-95 transition cursor-pointer"
                         >
-                          <Check size={12} strokeWidth={2.75} />
-                        </span>
+                          <span
+                            className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 pointer-events-none ${
+                              isOk
+                                ? 'border border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                                : 'border border-slate-200/80 dark:border-zinc-700/70 text-transparent'
+                            }`}
+                          >
+                            <Check size={12} strokeWidth={2.75} />
+                          </span>
+                        </button>
                         <div className="relative lg:hidden">
                           <button
                             type="button"
                             onClick={() => setOpenItemMenuKey(isItemMenuOpen ? null : item.itemKey)}
                             aria-label={`ตัวเลือก: ${item.name}`}
-                            className="w-7 h-7 rounded-lg hover:bg-slate-100 dark:hover:bg-[#282A2C] text-slate-400 hover:text-slate-700 dark:hover:text-[#E3E3E3] flex items-center justify-center transition cursor-pointer"
+                            className="w-9 h-9 lg:w-7 lg:h-7 rounded-lg hover:bg-slate-100 dark:hover:bg-[#282A2C] text-slate-400 hover:text-slate-700 dark:hover:text-[#E3E3E3] flex items-center justify-center transition cursor-pointer touch-manipulation"
                             title="แก้ไข / ลบ"
                           >
-                            <MoreVertical size={14} />
+                            <MoreVertical size={15} />
                           </button>
 
                         {isItemMenuOpen && (
@@ -2364,7 +2318,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                       )}
                     </div>
 
-                    {/* Collapsible Sub-Items List */}
+                    {/* Collapsible Sub-Items Reference List (Read-Only Spec/EXP Preview — No per-sub-item check buttons) */}
                     {hasMultipleSubItems && isExpanded && (
                       <div
                         data-subitems-key={item.itemKey}
@@ -2373,10 +2327,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                       >
                         {subItems.map((subLabel, sIdx) => {
                           const subInfo = getItemSubItemsInfo(item);
-                          const subTarget = String(subInfo.quantities[sIdx] || 1);
-                          const status = subStatuses[sIdx];
-                          const isSubOk = status === subTarget;
-                          const isSubBad = status === '0' || status === '✗' || (status !== '' && status !== subTarget);
+                          const subQty = subInfo.quantities[sIdx] || 1;
                           const matchedSubExp = (
                             subExps[sIdx]?.date ||
                             subExps.find((s) => s.label?.includes(subLabel))?.date ||
@@ -2391,13 +2342,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                           return (
                             <div
                               key={sIdx}
-                              className={`px-2.5 py-1 rounded-lg border flex items-center justify-between gap-2 bg-slate-50 dark:bg-[#282A2C] ${
-                                isSubBad
-                                  ? 'border-rose-300 dark:border-rose-500/40'
-                                  : isSubOk
-                                  ? 'border-emerald-300 dark:border-emerald-500/40'
-                                  : 'border-slate-200 dark:border-white/10'
-                              }`}
+                              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 flex items-center justify-between gap-2 bg-slate-50 dark:bg-[#282A2C]"
                             >
                               <div className="flex items-center gap-1.5 min-w-0 flex-1">
                                 <span className="font-bold text-xs text-slate-800 dark:text-[#E3E3E3] truncate" title={subLabel}>
@@ -2410,39 +2355,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                 )}
                               </div>
 
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    const sInfo = getItemSubItemsInfo(item);
-                                    handleToggleSubItem(sIdx, String(sInfo.quantities[sIdx] || 1));
-                                  }}
-                                  className={`w-6 h-6 rounded flex items-center justify-center cursor-pointer transition-colors duration-100 select-none border ${
-                                    isSubOk
-                                      ? 'bg-emerald-500/15 text-emerald-700 border-emerald-500/30 dark:text-[#81C995]'
-                                      : 'bg-white dark:bg-[#1E1F20] border-slate-200 dark:border-white/10 text-slate-500 dark:text-[#C4C7C5]'
-                                  }`}
-                                  title={`ปกติ (${subTarget})`}
-                                >
-                                  <Check size={11} strokeWidth={2.5} className="pointer-events-none" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleToggleSubItem(sIdx, '0');
-                                  }}
-                                  className={`w-6 h-6 rounded flex items-center justify-center cursor-pointer transition-colors duration-100 select-none border ${
-                                    isSubBad
-                                      ? 'bg-rose-500/15 text-rose-700 border-rose-500/30 dark:text-[#F28B82]'
-                                      : 'bg-white dark:bg-[#1E1F20] border-slate-200 dark:border-white/10 text-slate-500 dark:text-[#C4C7C5]'
-                                  }`}
-                                  title="มีปัญหา/ขาด"
-                                >
-                                  <X size={11} strokeWidth={2.5} className="pointer-events-none" />
-                                </button>
-                              </div>
+                              <span className="text-[10px] font-bold text-slate-500 dark:text-[#8E918F] tabular-nums shrink-0">
+                                x{subQty}
+                              </span>
                             </div>
                           );
                         })}
