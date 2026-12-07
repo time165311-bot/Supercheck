@@ -142,7 +142,7 @@ export const EquipmentReportPreview: React.FC<EquipmentReportPreviewProps> = Rea
 
   return (
     <div
-      className="w-full min-w-[800px] bg-white text-black"
+      className="w-full bg-white text-black"
       style={{
         width: '100%',
         boxSizing: 'border-box',
@@ -152,48 +152,48 @@ export const EquipmentReportPreview: React.FC<EquipmentReportPreviewProps> = Rea
     >
       {/* Header Section */}
       <div className="text-center pb-2 border-b border-gray-200" style={{ textAlign: 'center', width: '100%', margin: '0 auto 12px auto' }}>
-        <h2 className="text-[20px] font-bold text-gray-800 mb-1" style={{ lineHeight: '1.4', fontWeight: 'bold' }}>
+        <h2 className="text-[18px] font-bold text-gray-800 mb-1" style={{ lineHeight: '1.4', fontWeight: 'bold' }}>
           {mainDocHeading}
         </h2>
-        <p className="text-[13px] text-gray-500" style={{ lineHeight: '1.4' }}>
+        <p className="text-[12px] text-gray-500" style={{ lineHeight: '1.4' }}>
           {clinicName} • ณ วันที่ {formatThaiDate(surveyDate) || '1 พฤศจิกายน 2569'}
         </p>
       </div>
 
       {/* Metadata Section */}
-      <div className="flex justify-between items-center text-[12px] font-semibold text-gray-700 px-1" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', marginBottom: '8px' }}>
+      <div className="flex justify-between items-center text-[11px] font-semibold text-gray-700 px-1" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', marginBottom: '8px' }}>
         <div className="text-gray-800 font-bold">{clinicName}</div>
-        <div className="flex gap-6 text-gray-600">
+        <div className="flex gap-4 text-gray-600">
           <span>วัน, เดือน, ปี ที่สำรวจ: <strong className="text-gray-800">{formatThaiDate(surveyDate) || '1 พฤศจิกายน 2569'}</strong></span>
           <span>ผู้ตรวจ: <strong className="text-gray-800">{rawInspector}</strong></span>
         </div>
       </div>
 
       {/* Lightweight Standard CSS Table (14 Columns with 3-tier Parcel Inspection Header) */}
-      <div className="rounded-lg border border-gray-300 w-full" style={{ width: '100%', boxSizing: 'border-box' }}>
-        <table className="w-full min-w-[800px]" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px', backgroundColor: '#fff' }}>
+      <div className="rounded-lg border border-gray-300 w-full" style={{ width: '100%', boxSizing: 'border-box', overflow: 'hidden' }}>
+        <table className="w-full" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '9.5px', backgroundColor: '#fff', tableLayout: 'auto' }}>
           <thead>
             <tr className="bg-slate-100 text-gray-800 font-bold">
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '6px 3px', width: '34px', textAlign: 'center' }}>ลำดับ</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '6px 3px', width: '82px', textAlign: 'center' }}>หมายเลขพัสดุ</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '6px 3px', width: '74px', textAlign: 'center' }}>รหัส SAP</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '6px 5px', minWidth: '140px', textAlign: 'center' }}>รายการ</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '6px 5px', minWidth: '105px', textAlign: 'center' }}>มาตรฐาน/สเปก</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '6px 3px', width: '64px', textAlign: 'center' }}>แหล่งเงิน</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '6px 3px', width: '68px', textAlign: 'center' }}>ว/ด/ป ได้มา</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '6px 3px', width: '54px', textAlign: 'center', whiteSpace: 'nowrap' }}>จำนวน</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '6px 3px', width: '40px', textAlign: 'center' }}>ภาษี%</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '6px 5px', width: '72px', textAlign: 'center' }}>ราคา</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '6px 4px', width: '72px', textAlign: 'center' }}>สถานที่ตั้ง</th>
-              <th colSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 3px', textAlign: 'center' }}>ผลการตรวจสอบพัสดุ</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '28px', textAlign: 'center' }}>ลำดับ</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '68px', textAlign: 'center' }}>หมายเลขพัสดุ</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '62px', textAlign: 'center' }}>รหัส SAP</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 4px', textAlign: 'center' }}>รายการ</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 4px', textAlign: 'center' }}>มาตรฐาน/สเปก</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '50px', textAlign: 'center' }}>แหล่งเงิน</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '56px', textAlign: 'center' }}>ว/ด/ป ได้มา</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '40px', textAlign: 'center', whiteSpace: 'nowrap' }}>จำนวน</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '34px', textAlign: 'center' }}>ภาษี%</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 3px', width: '56px', textAlign: 'center' }}>ราคา</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 3px', width: '58px', textAlign: 'center' }}>สถานที่ตั้ง</th>
+              <th colSpan={3} style={{ border: '1px solid #cbd5e1', padding: '4px 2px', textAlign: 'center' }}>ผลการตรวจสอบพัสดุ</th>
             </tr>
             <tr className="bg-slate-100 text-gray-800 font-bold">
-              <th colSpan={2} style={{ border: '1px solid #cbd5e1', padding: '4px 3px', textAlign: 'center' }}>พบรายการ</th>
-              <th rowSpan={2} style={{ border: '1px solid #cbd5e1', padding: '4px 3px', width: '46px', textAlign: 'center' }}>ไม่พบรายการ</th>
+              <th colSpan={2} style={{ border: '1px solid #cbd5e1', padding: '3px 2px', textAlign: 'center' }}>พบรายการ</th>
+              <th rowSpan={2} style={{ border: '1px solid #cbd5e1', padding: '3px 2px', width: '40px', textAlign: 'center' }}>ไม่พบรายการ</th>
             </tr>
             <tr className="bg-slate-100 text-gray-800 font-bold">
-              <th style={{ border: '1px solid #cbd5e1', padding: '4px 3px', width: '46px', textAlign: 'center' }}>ใช้งานได้</th>
-              <th style={{ border: '1px solid #cbd5e1', padding: '4px 3px', width: '46px', textAlign: 'center' }}>ใช้งานไม่ได้</th>
+              <th style={{ border: '1px solid #cbd5e1', padding: '3px 2px', width: '40px', textAlign: 'center' }}>ใช้งานได้</th>
+              <th style={{ border: '1px solid #cbd5e1', padding: '3px 2px', width: '40px', textAlign: 'center' }}>ใช้งานไม่ได้</th>
             </tr>
           </thead>
           <tbody className="text-gray-800">

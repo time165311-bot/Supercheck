@@ -113,9 +113,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const inputCls = isDark
     ? 'bg-transparent border-white/20 text-[#E3E3E3] focus:border-white'
     : 'bg-transparent border-slate-300 text-slate-900 focus:border-slate-900';
-  const primaryBtnCls = isDark
-    ? 'bg-white text-zinc-900 hover:bg-slate-200'
-    : 'bg-zinc-900 text-white hover:bg-zinc-800';
+  const primaryBtnCls =
+    'keep-white-surface bg-zinc-900 hover:bg-zinc-800 text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 font-semibold';
 
   return (
     <div

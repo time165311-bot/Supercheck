@@ -18,12 +18,18 @@ import {
   FileText,
   FileSpreadsheet,
   Plus,
+  MapPin,
 } from 'lucide-react';
 import { EquipmentItem, RoomDef, CheckItemState } from '../types';
-import { CORRIDOR_LABELS, CORRIDORS } from '../constants/initialData';
+import { CORRIDORS, CORRIDOR_LABELS } from '../constants/initialData';
 import { EquipmentDetailModal } from './EquipmentDetailModal';
 import { isValidInventoryItem } from '../utils/inventoryStats';
 import { useHistoryLayer } from '../hooks/useNavigationHistory';
+
+const FLOOR_ORIGIN_X = 64;
+const FLOOR_ORIGIN_Y = 465;
+const FLOOR_WORLD_W = 1156;
+const FLOOR_WORLD_H = 1365;
 
 interface FloorMapProps {
   rooms: RoomDef[];
@@ -77,6 +83,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [roomFilterMode, setRoomFilterMode] = useState<'pending' | 'defective' | 'all'>('all');
+  const [fitScale, setFitScale] = useState<number>(0.55);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const checklistPanelRef = useRef<HTMLDivElement>(null);
@@ -175,11 +182,13 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     onClose: () => setEqToDelete(null),
   });
 
-  // Notify App.tsx when any FloorMap modal is active so floating bars hide cleanly
+  // Notify App.tsx when any FloorMap drawer or modal is active so floating bars and header hide cleanly
   useEffect(() => {
-    const anyModal = Boolean(editingEq || eqToDelete || viewingDetailItem || showCompletionModal);
+    const anyModal = Boolean(
+      isInspectionDrawerOpen || editingEq || eqToDelete || viewingDetailItem || showCompletionModal
+    );
     window.dispatchEvent(new CustomEvent('modal_state_change', { detail: { open: anyModal } }));
-  }, [editingEq, eqToDelete, viewingDetailItem, showCompletionModal]);
+  }, [isInspectionDrawerOpen, editingEq, eqToDelete, viewingDetailItem, showCompletionModal]);
 
   // Clear lingering sub-modals and drawer search whenever the inspection drawer closes
   useEffect(() => {
@@ -333,14 +342,14 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     setPan({ x: 0, y: 0 });
   };
 
-  // Compute room inspection statistics
+  const allOperationalRooms = useMemo(() => rooms.filter((r) => Boolean(r.m)), [rooms]);
+
   const interactiveRooms = useMemo(() => {
-    return rooms.filter((r) => {
-      if (!r.m) return false;
+    return allOperationalRooms.filter((r) => {
       const list = (equipment[r.id] || []).filter((it) => isValidInventoryItem(it));
       return list.length > 0;
     });
-  }, [rooms, equipment]);
+  }, [allOperationalRooms, equipment]);
 
   const roomStatsMap = useMemo(() => {
     const stats: Record<
@@ -357,7 +366,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
       }
     > = {};
 
-    interactiveRooms.forEach((r) => {
+    allOperationalRooms.forEach((r) => {
       const seenRoomIds = new Set<string>();
       const list = (equipment[r.id] || []).filter((it) => {
         if (!isValidInventoryItem(it)) return false;
@@ -402,7 +411,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     });
 
     return stats;
-  }, [interactiveRooms, equipment, globalChecks]);
+  }, [allOperationalRooms, equipment, globalChecks]);
 
   // Rooms that miss or need inspection
   const pendingRooms = useMemo(() => {
@@ -536,6 +545,84 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     });
   }, [currentRoomItems, drawerSearchTerm]);
 
+  // Cross-Room Aggregated Sub-Items when filtering by 'pending' or 'defective'
+  const aggregatedFilterItems = useMemo(() => {
+    if (roomFilterMode === 'all') return [];
+    const q = searchTerm.trim().toLowerCase();
+    const collected: Array<{
+      room: RoomDef;
+      item: EquipmentItem;
+      itemKey: string;
+      check?: CheckItemState;
+      idx: number;
+    }> = [];
+
+    interactiveRooms.forEach((r) => {
+      const seenRoomIds = new Set<string>();
+      const list = (equipment[r.id] || []).filter((it) => {
+        if (!isValidInventoryItem(it)) return false;
+        if (it.id) {
+          if (seenRoomIds.has(it.id)) return false;
+          seenRoomIds.add(it.id);
+        }
+        return true;
+      });
+      const rChecks = globalChecks[r.id] || {};
+      list.forEach((it, idx) => {
+        const itemKey = it.id || `${r.id}_${idx}`;
+        const altKey = `${r.n}|${it.name}|${it.code || ''}`;
+        const chk = rChecks[itemKey] || rChecks[altKey];
+        const result = chk?.result || '';
+        const matchesMode =
+          roomFilterMode === 'pending' ? !result : result === 'ผิดปกติ';
+        if (!matchesMode) return;
+        if (q) {
+          const name = (it.name || '').toLowerCase();
+          const no = String(it.no || it.orderNumber || '').toLowerCase();
+          const code = (it.code || it.assetCode || '').toLowerCase();
+          const sap = (it.sap || it.sapCode || '').toLowerCase();
+          const spec = (it.spec || '').toLowerCase();
+          const roomN = (r.n || r.id).toLowerCase();
+          if (
+            !name.includes(q) &&
+            !no.includes(q) &&
+            !code.includes(q) &&
+            !sap.includes(q) &&
+            !spec.includes(q) &&
+            !roomN.includes(q)
+          ) {
+            return;
+          }
+        }
+        collected.push({ room: r, item: it, itemKey, check: chk, idx });
+      });
+    });
+
+    return collected;
+  }, [roomFilterMode, interactiveRooms, equipment, globalChecks, searchTerm]);
+
+  // Auto-fit spatial architectural canvas inside container width/height
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const updateScale = () => {
+      const w = el.clientWidth;
+      if (w <= 0) return;
+      const widthScale = (w - 16) / FLOOR_WORLD_W;
+      const maxDesktopHeightScale = w >= 768 ? 720 / FLOOR_WORLD_H : 620 / FLOOR_WORLD_H;
+      const next = Math.min(widthScale, maxDesktopHeightScale, 0.78);
+      setFitScale(Math.max(0.24, Number(next.toFixed(4))));
+    };
+    updateScale();
+    if (typeof ResizeObserver !== 'undefined') {
+      const obs = new ResizeObserver(updateScale);
+      obs.observe(el);
+      return () => obs.disconnect();
+    }
+    window.addEventListener('resize', updateScale);
+    return () => window.removeEventListener('resize', updateScale);
+  }, [roomFilterMode]);
+
   // Keyboard shortcut support
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -562,12 +649,13 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Map touch & wheel listeners
+  // Map touch & wheel listeners (wheel zoom with Ctrl/Meta or pinch on touch; allow normal vertical page scroll when not dragging zoomed map)
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
     const handleWheelEvent = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       e.stopPropagation();
 
@@ -708,11 +796,100 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     handleOpenRoomDrawer(roomId);
   };
 
+  const renderSpatialRoom = (r: RoomDef) => {
+    const left = r.x - FLOOR_ORIGIN_X;
+    const top = r.y - FLOOR_ORIGIN_Y;
+
+    if (!r.m) {
+      return (
+        <div
+          key={r.id}
+          style={{ left, top, width: r.w, height: r.h }}
+          className="absolute rounded-md border border-slate-200/80 dark:border-white/10 bg-slate-100/85 dark:bg-[#131314]/80 flex items-center justify-center p-1 text-center select-none pointer-events-none"
+        >
+          <span className="font-sans text-[13px] font-medium text-slate-400 dark:text-[#8E918F] leading-tight whitespace-pre-line">
+            {r.l.replace(/\|/g, '\n')}
+          </span>
+        </div>
+      );
+    }
+
+    const st = roomStatsMap[r.id];
+    const total = st?.total || 0;
+    const checked = st?.checked || 0;
+    const isFullyChecked = Boolean(st?.isCompleted);
+    const hasDefect = Boolean(st?.hasDefect);
+    const isHit = Boolean(hitRooms[r.id]);
+    const isSelected = isInspectionDrawerOpen && activeRoomId === r.id;
+    const isDimmedByFilter =
+      (roomFilterMode === 'pending' && isFullyChecked) ||
+      (roomFilterMode === 'defective' && !hasDefect);
+
+    const toneClass = isSelected
+      ? 'border-blue-600 dark:border-[#A8C7FA] ring-4 ring-blue-500/25 bg-blue-50/90 dark:bg-[#A8C7FA]/15 shadow-lg z-20'
+      : hasDefect
+      ? 'border-rose-400 dark:border-rose-400/70 bg-rose-50/90 dark:bg-rose-950/35 hover:border-rose-500'
+      : isFullyChecked
+      ? 'border-emerald-400 dark:border-emerald-400/60 bg-emerald-50/85 dark:bg-emerald-950/30 hover:border-emerald-500'
+      : checked > 0
+      ? 'border-amber-400 dark:border-amber-400/60 bg-amber-50/85 dark:bg-amber-950/25 hover:border-amber-500'
+      : isHit
+      ? 'border-blue-500 dark:border-[#A8C7FA] ring-4 ring-blue-400/30 bg-blue-50/85 dark:bg-[#A8C7FA]/15 z-10'
+      : 'border-slate-300 dark:border-white/20 bg-white dark:bg-[#282A2C] hover:border-blue-400 dark:hover:border-[#A8C7FA]/70 shadow-xs';
+
+    const badgeTone = hasDefect
+      ? 'bg-rose-600 text-white'
+      : isFullyChecked
+      ? 'bg-emerald-600 text-white'
+      : checked > 0
+      ? 'bg-amber-500 text-white'
+      : total > 0
+      ? 'bg-slate-200 dark:bg-[#131314] text-slate-700 dark:text-[#C4C7C5]'
+      : 'bg-slate-100 dark:bg-[#131314]/80 text-slate-400 dark:text-[#8E918F]';
+
+    const compactHeight = r.h < 90;
+
+    return (
+      <button
+        key={r.id}
+        type="button"
+        onClick={() => handleRoomClick(r.id)}
+        style={{ left, top, width: r.w, height: r.h }}
+        className={`absolute rounded-lg border-2 transition-[border-color,box-shadow,background-color,opacity,transform] duration-150 cursor-pointer flex flex-col items-center justify-center p-1.5 text-center select-none ${toneClass} ${
+          isDimmedByFilter ? 'opacity-40 hover:opacity-90' : 'opacity-100'
+        }`}
+        title={`${r.n || r.l.replace(/\|/g, ' ')} (${checked}/${total})`}
+      >
+        <div
+          className={`w-full flex items-center justify-center ${
+            compactHeight ? 'flex-row gap-1.5' : 'flex-col gap-1.5'
+          }`}
+        >
+          <span
+            className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/60 dark:border-black/30"
+            style={{ backgroundColor: r.c || '#0ea5e9' }}
+            aria-hidden="true"
+          />
+          <span className="font-sans font-extrabold text-[17px] leading-[1.15] text-slate-900 dark:text-[#E3E3E3] whitespace-pre-line">
+            {r.l.replace(/\|/g, '\n')}
+          </span>
+          {total > 0 && (
+            <span
+              className={`px-2 py-0.5 rounded-md font-sans text-[13px] font-bold tabular-nums whitespace-nowrap shrink-0 ${badgeTone}`}
+            >
+              {checked}/{total}
+            </span>
+          )}
+        </div>
+      </button>
+    );
+  };
+
   return (
-    <div className="relative z-0 space-y-2.5 font-['TH_Sarabun_New'] pb-28 text-slate-900 dark:text-[#E3E3E3]">
+    <div className="relative space-y-2.5 font-['TH_Sarabun_New'] pb-8 text-slate-900 dark:text-[#E3E3E3]">
       {/* Compact 1-Line Summary Bar (ค้างตรวจ / พบชำรุด / ทั้งหมด) */}
       <div className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#1E1F20] flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-2 text-xs font-bold tabular-nums whitespace-nowrap">
+        <div className="flex items-center gap-2 text-xs font-bold tabular-nums whitespace-nowrap font-sans">
           <span className="text-slate-900 dark:text-[#E3E3E3]">
             ตรวจแล้ว {overallEquipmentStats.checked}/{overallEquipmentStats.total}
           </span>
@@ -728,7 +905,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
           )}
         </div>
 
-        <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#131314] border border-slate-200/80 dark:border-white/10 text-xs shrink-0">
+        <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#131314] border border-slate-200/80 dark:border-white/10 text-xs shrink-0 font-sans">
           <button
             type="button"
             onClick={() => setRoomFilterMode('pending')}
@@ -765,9 +942,8 @@ export const FloorMap: React.FC<FloorMapProps> = ({
         </div>
       </div>
 
-      {/* Interactive SVG Floor Map Immediately Below */}
-      <div className="space-y-2">
-        {/* Compact Search Bar & Zoom Controls Header */}
+      {/* Interactive Search Bar & Zoom Controls Header */}
+      <div className="space-y-2.5">
         <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
           <div className="relative flex-1 min-w-[200px]">
             <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#8E918F]" />
@@ -775,7 +951,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="ค้นหาเลขครุภัณฑ์, SAP, หรือชื่อเครื่องมือ..."
+              placeholder="ค้นหาเลขครุภัณฑ์, SAP, ห้อง, หรือชื่อเครื่องมือ..."
               className="w-full h-8.5 pl-8 pr-7 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200 dark:border-white/10 focus:border-blue-500 dark:focus:border-[#A8C7FA] text-xs outline-none transition font-sans placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
             />
             {searchTerm && (
@@ -794,7 +970,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
             <button
               type="button"
               onClick={handleZoomOut}
-              title="ย่อแผนผัง"
+              title="ย่อผังห้อง"
               className="p-1.5 rounded-lg text-slate-600 dark:text-[#C4C7C5] hover:bg-slate-100 dark:hover:bg-[#282A2C] transition cursor-pointer"
             >
               <ZoomOut className="w-3.5 h-3.5" />
@@ -807,7 +983,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
             <button
               type="button"
               onClick={handleZoomIn}
-              title="ขยายแผนผัง (ซูมเข้า)"
+              title="ขยายผังห้อง"
               className="p-1.5 rounded-lg text-slate-600 dark:text-[#C4C7C5] hover:bg-slate-100 dark:hover:bg-[#282A2C] transition cursor-pointer"
             >
               <ZoomIn className="w-3.5 h-3.5" />
@@ -826,9 +1002,164 @@ export const FloorMap: React.FC<FloorMapProps> = ({
           </div>
         </div>
 
+        {/* Cross-Room Aggregated Sub-Item Panel when 'ค้างตรวจ' or 'พบชำรุด' is active */}
+        {roomFilterMode !== 'all' && (
+          <div className="bg-white dark:bg-[#1E1F20] rounded-2xl border border-slate-200 dark:border-white/10 p-3 sm:p-4 space-y-2.5 font-sans">
+            <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-100 dark:border-white/10 pb-2">
+              <div className="flex items-center gap-2 text-xs sm:text-sm font-bold">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    roomFilterMode === 'defective'
+                      ? 'bg-rose-500 dark:bg-[#F28B82]'
+                      : 'bg-amber-500 dark:bg-[#FDD663]'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="text-slate-900 dark:text-[#E3E3E3]">
+                  {roomFilterMode === 'defective'
+                    ? 'รายการพบชำรุดรวมทุกห้อง'
+                    : 'รายการค้างตรวจรวมทุกห้อง'}
+                </span>
+                <span className="text-slate-500 dark:text-[#8E918F] tabular-nums font-normal">
+                  · {aggregatedFilterItems.length} รายการ
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setRoomFilterMode('all')}
+                className="text-xs font-bold text-blue-600 dark:text-[#A8C7FA] hover:underline cursor-pointer"
+              >
+                ดูผังห้องทั้งหมด
+              </button>
+            </div>
+
+            {aggregatedFilterItems.length === 0 ? (
+              <div className="p-6 text-center text-xs sm:text-sm text-slate-500 dark:text-[#8E918F]">
+                {roomFilterMode === 'defective'
+                  ? 'ไม่พบรายการครุภัณฑ์ที่ชำรุดในทุกห้อง'
+                  : 'ตรวจเช็กครุภัณฑ์ครบทุกรายการในทุกห้องแล้ว'}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-[420px] overflow-y-auto pr-0.5">
+                {aggregatedFilterItems.map(({ room, item, itemKey, check, idx }) => {
+                  const isOk = check?.result === 'ปกติ';
+                  const isBad = check?.result === 'ผิดปกติ';
+                  return (
+                    <div
+                      key={`${room.id}__${itemKey}__${idx}`}
+                      className={`p-2.5 rounded-xl border transition-colors space-y-2 bg-slate-50/70 dark:bg-[#131314] ${
+                        isBad
+                          ? 'border-rose-300 dark:border-rose-500/45'
+                          : isOk
+                          ? 'border-emerald-300 dark:border-emerald-500/40'
+                          : 'border-slate-200 dark:border-white/10'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center gap-1.5 text-[11px] font-bold text-blue-600 dark:text-[#A8C7FA]">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenRoomDrawer(room.id)}
+                              className="inline-flex items-center gap-1 hover:underline cursor-pointer truncate"
+                            >
+                              <MapPin size={11} className="shrink-0" />
+                              <span>{room.n}</span>
+                            </button>
+                            {item.code && (
+                              <span className="text-slate-400 dark:text-[#8E918F] font-mono font-normal truncate">
+                                · {item.code}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setViewingDetailItem({
+                                item,
+                                result: check?.result,
+                                note: check?.note,
+                              })
+                            }
+                            className="text-left font-bold text-xs sm:text-sm text-slate-900 dark:text-[#E3E3E3] hover:text-blue-600 dark:hover:text-[#A8C7FA] leading-snug line-clamp-2 cursor-pointer"
+                          >
+                            {item.no ? `${item.no}. ` : `${idx + 1}. `}{item.name}
+                          </button>
+                        </div>
+
+                        {item.img && (
+                          <button
+                            type="button"
+                            onClick={() => onZoomImage?.(item.img!)}
+                            className="w-8 h-8 rounded-lg overflow-hidden border border-slate-200 dark:border-white/10 shrink-0 cursor-pointer"
+                            title="ดูรูปภาพ"
+                          >
+                            <img
+                              src={item.img}
+                              alt={item.name}
+                              loading="lazy"
+                              decoding="async"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleCheck?.(room.id, itemKey, 'ปกติ', item.name);
+                          }}
+                          className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border transition-colors duration-100 cursor-pointer select-none touch-manipulation ${
+                            isOk
+                              ? 'bg-emerald-500/15 text-emerald-700 border-emerald-500/30 dark:text-[#81C995]'
+                              : 'bg-white dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] border-slate-200 dark:border-white/10 hover:text-emerald-700 dark:hover:text-[#81C995]'
+                          }`}
+                        >
+                          <Check size={13} strokeWidth={2.5} className="pointer-events-none" />
+                          <span className="pointer-events-none">ปกติ</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleCheck?.(room.id, itemKey, 'ผิดปกติ', item.name);
+                          }}
+                          className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border transition-colors duration-100 cursor-pointer select-none touch-manipulation ${
+                            isBad
+                              ? 'bg-rose-500/15 text-rose-700 border-rose-500/35 dark:text-[#F28B82]'
+                              : 'bg-white dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] border-slate-200 dark:border-white/10 hover:text-rose-700 dark:hover:text-[#F28B82]'
+                          }`}
+                        >
+                          <X size={13} strokeWidth={2.5} className="pointer-events-none" />
+                          <span className="pointer-events-none">มีปัญหา</span>
+                        </button>
+                      </div>
+
+                      {isBad && (
+                        <input
+                          type="text"
+                          value={check?.note || ''}
+                          onChange={(e) => onUpdateNote?.(room.id, itemKey, e.target.value)}
+                          placeholder="ระบุอาการเสีย หรือปัญหาที่พบ..."
+                          className="w-full px-2.5 py-1 text-xs rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 outline-none text-rose-900 dark:text-[#F28B82] placeholder:text-rose-400"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Search Results Dropdown */}
-        {searchTerm.trim() && (
-          <div className="bg-white dark:bg-[#1E1F20] rounded-2xl border border-slate-200 dark:border-white/10 p-2 max-h-48 overflow-y-auto space-y-1 text-xs shadow-lg">
+        {searchTerm.trim() && roomFilterMode === 'all' && (
+          <div className="bg-white dark:bg-[#1E1F20] rounded-2xl border border-slate-200 dark:border-white/10 p-2 max-h-48 overflow-y-auto space-y-1 text-xs shadow-lg font-sans">
             {matches.length === 0 ? (
               <div className="p-3 text-center text-slate-400 dark:text-[#8E918F] text-xs">
                 ไม่พบครุภัณฑ์ที่ค้นหา
@@ -859,174 +1190,85 @@ export const FloorMap: React.FC<FloorMapProps> = ({
           </div>
         )}
 
-        {/* Map Viewport Container */}
+        {/* Original Spatial Architectural OR Floor Plan Canvas */}
         <div
           ref={containerRef}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
+          onMouseDown={zoomScale > 1 ? handleMouseDown : undefined}
+          onMouseMove={zoomScale > 1 ? handleMouseMove : undefined}
+          onMouseUp={zoomScale > 1 ? handleMouseUp : undefined}
+          onMouseLeave={zoomScale > 1 ? handleMouseUp : undefined}
           style={{
-            touchAction: 'none',
+            height: `${Math.max(360, Math.round(FLOOR_WORLD_H * fitScale + 28))}px`,
+            touchAction: zoomScale > 1 ? 'none' : 'pan-y',
             overscrollBehavior: 'contain',
-            cursor: isDragging ? 'grabbing' : 'grab',
+            cursor: zoomScale > 1 ? (isDragging ? 'grabbing' : 'grab') : 'default',
           }}
-          className="bg-white dark:bg-[#1E1F20] rounded-3xl p-3 sm:p-4 border border-slate-200 dark:border-white/10 overflow-hidden max-h-[65vh] min-h-[360px] sm:min-h-[440px] relative select-none flex items-center justify-center shadow-xs"
+          className="bg-slate-50 dark:bg-[#18191B] rounded-2xl p-2 sm:p-3 border border-slate-200 dark:border-white/10 overflow-hidden relative flex items-start justify-center"
         >
+          {/* Status Legend Pill Bar (Top-Left Overlay) */}
+          <div className="absolute top-3 left-3 z-20 hidden sm:flex items-center gap-3 px-2.5 py-1.5 rounded-lg bg-white/90 dark:bg-[#1E1F20]/90 backdrop-blur-xs border border-slate-200 dark:border-white/10 text-[11px] font-sans font-medium text-slate-600 dark:text-[#C4C7C5] pointer-events-none">
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-emerald-500" /> ตรวจครบ
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-amber-500" /> กำลังตรวจ
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-rose-500" /> ชำรุด
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-slate-400" /> รอตรวจ
+            </span>
+          </div>
+
           <div
-            className="transition-transform duration-75 origin-center"
+            className="relative shrink-0 origin-top transition-transform duration-75"
             style={{
-              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoomScale})`,
-              transformOrigin: 'center center',
-              width: '100%',
-              maxWidth: '1200px',
+              width: FLOOR_WORLD_W,
+              height: FLOOR_WORLD_H,
+              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${Number(
+                (fitScale * zoomScale).toFixed(4)
+              )})`,
             }}
           >
-            <svg viewBox="80 480 1130 1330" className="w-full h-auto block select-none">
-              {/* Corridors */}
-              <g
-                fill={isDark ? '#131314' : '#f1f5f9'}
-                fillOpacity={1}
-                stroke={isDark ? '#333537' : '#e2e8f0'}
-                strokeWidth={1}
+            {/* Hallway / Corridor Architecture */}
+            {CORRIDORS.map(([cx, cy, cw, ch], idx) => (
+              <div
+                key={`corridor_${idx}`}
+                style={{
+                  left: cx - FLOOR_ORIGIN_X,
+                  top: cy - FLOOR_ORIGIN_Y,
+                  width: cw,
+                  height: ch,
+                }}
+                className="absolute bg-slate-200/55 dark:bg-[#232527]/75 border border-dashed border-slate-300/60 dark:border-white/5 rounded-xs pointer-events-none"
+              />
+            ))}
+
+            {/* Corridor Typography Labels */}
+            {CORRIDOR_LABELS.map(([label, lx, ly], idx) => (
+              <div
+                key={`corridor_lbl_${idx}`}
+                style={{
+                  left: lx - FLOOR_ORIGIN_X,
+                  top: ly - FLOOR_ORIGIN_Y,
+                }}
+                className="absolute -translate-x-1/2 -translate-y-1/2 font-sans text-[14px] font-bold tracking-wide text-slate-500/80 dark:text-[#8E918F] pointer-events-none whitespace-nowrap select-none"
               >
-                {CORRIDORS.map((c, i) => (
-                  <rect key={i} x={c[0]} y={c[1]} width={c[2]} height={c[3]} rx={6} />
-                ))}
-              </g>
+                {label}
+              </div>
+            ))}
 
-              {/* Corridor Labels */}
-              {CORRIDOR_LABELS.map((c, i) => (
-                <text
-                  key={i}
-                  x={c[1]}
-                  y={c[2]}
-                  fill={isDark ? '#8E918F' : '#64748b'}
-                  className="text-[11px] font-mono tracking-wider uppercase font-bold"
-                  textAnchor="middle"
-                >
-                  {c[0]}
-                </text>
-              ))}
-
-              {/* Rooms SVG Elements */}
-              {rooms.map((r) => {
-                const lines = r.l.split('|');
-                const cx = r.x + r.w / 2;
-                const fs = 19;
-                const st = roomStatsMap[r.id];
-                const rCount = st?.total || 0;
-                const isSelected = isInspectionDrawerOpen && activeRoomId === r.id;
-
-                const ty =
-                  r.y +
-                  r.h / 2 -
-                  (lines.length - 1) * fs * 0.6 -
-                  (r.m ? 8 : 0) +
-                  fs * 0.35;
-
-                const isHit = hitRooms[r.id];
-                const isFullyChecked = st?.isCompleted;
-                const hasDefect = st?.hasDefect;
-
-                let strokeColor = isDark ? '#3c4043' : '#cbd5e1';
-                let strokeWidth = 1.25;
-                let fillColor = isDark ? '#282A2C' : '#ffffff';
-                const fillOpacity = 1;
-
-                if (isSelected) {
-                  strokeColor = isDark ? '#A8C7FA' : '#2563eb';
-                  strokeWidth = 2.5;
-                  fillColor = isDark ? '#1f2937' : '#eff6ff';
-                } else if (hasDefect) {
-                  strokeColor = isDark ? '#F28B82' : '#ef4444';
-                  strokeWidth = 2;
-                  fillColor = isDark ? '#3a1d1d' : '#fef2f2';
-                } else if (isFullyChecked) {
-                  strokeColor = isDark ? '#81C995' : '#10b981';
-                  strokeWidth = 1.75;
-                  fillColor = isDark ? '#162c22' : '#f0fdf4';
-                } else if (isHit) {
-                  strokeColor = isDark ? '#A8C7FA' : '#3b82f6';
-                  strokeWidth = 2.25;
-                  fillColor = isDark ? '#1f2a38' : '#dbeafe';
-                }
-
-                const statusFillColor = hasDefect
-                  ? (isDark ? '#F28B82' : '#dc2626')
-                  : isFullyChecked
-                  ? (isDark ? '#81C995' : '#059669')
-                  : (isDark ? '#C4C7C5' : '#64748b');
-
-                const isDimmedByFilter =
-                  Boolean(r.m) &&
-                  ((roomFilterMode === 'pending' && Boolean(isFullyChecked)) ||
-                    (roomFilterMode === 'defective' && !hasDefect));
-
-                return (
-                  <g
-                    key={r.id}
-                    onClick={r.m ? () => handleRoomClick(r.id) : undefined}
-                    style={isDimmedByFilter ? { opacity: 0.35 } : undefined}
-                    className={
-                      r.m
-                        ? 'cursor-pointer hover:opacity-95 transition-opacity group'
-                        : 'cursor-default'
-                    }
-                  >
-                    <rect
-                      x={r.x + 3}
-                      y={r.y + 3}
-                      width={r.w - 6}
-                      height={r.h - 6}
-                      rx={8}
-                      fill={fillColor}
-                      fillOpacity={fillOpacity}
-                      stroke={strokeColor}
-                      strokeWidth={strokeWidth}
-                    />
-
-                    <text
-                      fontSize={fs}
-                      fill={isDark ? '#E3E3E3' : '#0f172a'}
-                      className="font-bold pointer-events-none"
-                      textAnchor="middle"
-                    >
-                      {lines.map((t, idx) => (
-                        <tspan key={idx} x={cx} y={ty + idx * fs * 1.25}>
-                          {t}
-                        </tspan>
-                      ))}
-                    </text>
-
-                    {r.m && (
-                      <text fontSize={11} className="pointer-events-none" textAnchor="middle">
-                        <tspan
-                          x={cx}
-                          y={ty + lines.length * fs * 1.25 + 4}
-                          fill={statusFillColor}
-                          className={hasDefect || isFullyChecked ? 'font-bold' : 'font-semibold'}
-                        >
-                          {hasDefect
-                            ? `⚠️ ชำรุด (${st?.defective})`
-                            : isFullyChecked
-                            ? `✓ ครบ (${rCount})`
-                            : `${st?.checked || 0}/${rCount}`}
-                        </tspan>
-                      </text>
-                    )}
-                  </g>
-                );
-              })}
-            </svg>
+            {/* Architectural Rooms (Decorative + Interactive) */}
+            {rooms.map(renderSpatialRoom)}
           </div>
         </div>
       </div>
 
-      {/* 📱 3. RIGHT SLIDE-OVER INSPECTION PANEL (Side Sheet Drawer) */}
+      {/* 📱 3. RIGHT SLIDE-OVER INSPECTION PANEL (Side Sheet Drawer - Elevated above top header) */}
       {/* Backdrop */}
       <div
-        className={`fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs transition-opacity duration-300 ${
+        className={`fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs transition-opacity duration-300 ${
           isInspectionDrawerOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
         onClick={handleCloseRoomDrawer}
@@ -1034,7 +1276,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
 
       {/* Slide-Over Side Sheet Container */}
       <div
-        className={`fixed inset-y-0 right-0 z-50 w-full sm:max-w-xl md:max-w-2xl bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] shadow-2xl flex flex-col transition-transform duration-300 ease-out transform ${
+        className={`fixed inset-y-0 right-0 z-[70] w-full sm:max-w-xl md:max-w-2xl bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] shadow-2xl flex flex-col transition-transform duration-300 ease-out transform ${
           isInspectionDrawerOpen ? 'translate-x-0' : 'translate-x-full'
         }`}
         style={{
@@ -1243,34 +1485,38 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() =>
-                          onToggleCheck &&
-                          onToggleCheck(activeRoomId, itemKey, 'ปกติ', item.name)
-                        }
-                        className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95 border ${
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (onToggleCheck) {
+                            onToggleCheck(activeRoomId, itemKey, 'ปกติ', item.name);
+                          }
+                        }}
+                        className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors duration-100 cursor-pointer select-none touch-manipulation border ${
                           isOk
                             ? 'bg-emerald-500/12 text-emerald-700 border-emerald-500/25 dark:bg-emerald-500/15 dark:text-[#81C995] dark:border-emerald-500/30'
                             : 'bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] hover:bg-emerald-500/10 dark:hover:bg-emerald-500/15 hover:text-emerald-700 dark:hover:text-[#81C995] border-slate-200 dark:border-white/10'
                         }`}
                       >
-                        <Check size={14} strokeWidth={2.5} />
-                        <span>ปกติ</span>
+                        <Check size={14} strokeWidth={2.5} className="pointer-events-none" />
+                        <span className="pointer-events-none">ปกติ</span>
                       </button>
 
                       <button
                         type="button"
-                        onClick={() =>
-                          onToggleCheck &&
-                          onToggleCheck(activeRoomId, itemKey, 'ผิดปกติ', item.name)
-                        }
-                        className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95 border ${
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (onToggleCheck) {
+                            onToggleCheck(activeRoomId, itemKey, 'ผิดปกติ', item.name);
+                          }
+                        }}
+                        className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors duration-100 cursor-pointer select-none touch-manipulation border ${
                           isBad
                             ? 'bg-rose-500/12 text-rose-700 border-rose-500/30 dark:bg-rose-500/15 dark:text-[#F28B82] dark:border-rose-500/35'
                             : 'bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] hover:bg-rose-500/10 dark:hover:bg-rose-500/15 hover:text-rose-700 dark:hover:text-[#F28B82] border-slate-200 dark:border-white/10'
                         }`}
                       >
-                        <X size={14} strokeWidth={2.5} />
-                        <span>มีปัญหา</span>
+                        <X size={14} strokeWidth={2.5} className="pointer-events-none" />
+                        <span className="pointer-events-none">มีปัญหา</span>
                       </button>
                     </div>
 
@@ -1328,7 +1574,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
       {/* Edit / Add 12-Field Room Equipment Modal */}
       {editingEq && (
         <div
-          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
+          className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
           onClick={() => {
             setEditingEq(null);
             setIsAddingMissing(false);
@@ -1568,7 +1814,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
       {/* Delete Room Equipment Confirmation Modal */}
       {eqToDelete && (
         <div
-          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
+          className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
           onClick={() => setEqToDelete(null)}
         >
           <div
@@ -1616,7 +1862,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
       {/* 🎉 100% Inspection Complete Centered Popup (Preview Only, No Auto GAS Submit) */}
       {showCompletionModal && (
         <div
-          className="fixed inset-0 z-[60] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
+          className="fixed inset-0 z-[80] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
           onClick={() => !isConfirmingPreview && setShowCompletionModal(false)}
         >
           <div

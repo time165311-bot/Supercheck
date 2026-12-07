@@ -1,10 +1,10 @@
 import {
   CheckCheck,
   AlertTriangle,
-  Search,
   MoreVertical,
   X,
   Plus,
+  Minus,
   Check,
   Trash2,
   ChevronDown,
@@ -14,15 +14,23 @@ import {
   Pencil,
   QrCode,
   Eraser,
+  ImagePlus,
+  Package,
+  Save,
+  Layers,
+  Hash,
 } from 'lucide-react';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { PaperAuditModal } from './PaperAuditModal';
 import { CheckItemState, ListConfig, EquipmentItem } from '../types';
-import { EditItemModal } from './EditItemModal';
+import { EditItemModal, SubExpField } from './EditItemModal';
 import { MinimalExpiryDatePicker, formatDisplayDmy } from './MinimalExpiryDatePicker';
 import { getWednesdaysInfoForMonth } from '../utils/wednesdayUtils';
+import { normalizeExpDateToIso } from '../utils/dateUtils';
 import { compressImageForFirestore } from '../utils/helpers';
 import { useHistoryLayer } from '../hooks/useNavigationHistory';
+import { DEFAULT_LISTS } from '../constants/initialData';
 
 import {
   getItemSizes,
@@ -31,6 +39,7 @@ import {
   extractQuantityNumbers,
   getItemQuantityClassification,
   getRealTargetCheckValue,
+  resolveItemUnitText,
   sanitizeItemName,
   sortItemsNaturally,
   matchMedicalItemName,
@@ -105,6 +114,7 @@ export interface EmergencyChecklistProps {
   onWeekDatesChange: (dates: Record<number, string>) => void;
   onSaveByWeek?: (week: number, weekDates: Record<number, string>) => Promise<void> | void;
   onClearWeekChecks?: (week: number) => void;
+  onPassAllWeekChecks?: (week: number, itemTargets: Array<{ itemKey: string; passVal: string }>) => void;
   isSavingReport?: boolean;
   onClearAll?: (type: 'bag' | 'cart' | 'ambulance' | string) => void;
   onResetBagToStandard22?: () => Promise<{ ok: boolean; error?: string; deletedCount?: number; writtenCount?: number }>;
@@ -119,6 +129,10 @@ export interface EmergencyChecklistProps {
     nonce: number;
   } | null;
   onFocusItemHandled?: () => void;
+  searchQuery?: string;
+  onSearchQueryChange?: (q: string) => void;
+  filterHost?: HTMLElement | null;
+  actionsHost?: HTMLElement | null;
 }
 
 export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
@@ -139,6 +153,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
   onWeekDatesChange,
   onSaveByWeek,
   onClearWeekChecks,
+  onPassAllWeekChecks,
   isSavingReport = false,
   onClearAll,
   onResetBagToStandard22,
@@ -147,9 +162,18 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
   canEditStructure = true,
   focusItemRequest = null,
   onFocusItemHandled,
+  searchQuery: controlledSearchQuery,
+  onSearchQueryChange,
+  filterHost,
+  actionsHost,
 }) => {
   const [selectedGroup, setSelectedGroup] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [internalSearchQuery, setInternalSearchQuery] = useState<string>('');
+  const searchQuery = controlledSearchQuery !== undefined ? controlledSearchQuery : internalSearchQuery;
+  const setSearchQuery = (val: string) => {
+    if (onSearchQueryChange) onSearchQueryChange(val);
+    else setInternalSearchQuery(val);
+  };
   const [isPaperAuditOpen, setIsPaperAuditOpen] = useState<boolean>(false);
   const [expandedMultiItems, setExpandedMultiItems] = useState<Record<string, boolean>>({});
   const [pendingBulkAction, setPendingBulkAction] = useState<null | 'clear_all' | 'clear_checks' | 'pass_5_weeks' | 'reset_bag_22'>(null);
@@ -158,24 +182,69 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
   const [isOverflowMenuOpen, setIsOverflowMenuOpen] = useState<boolean>(false);
   const [editingExpItemKey, setEditingExpItemKey] = useState<string | null>(null);
   const [openItemMenuKey, setOpenItemMenuKey] = useState<string | null>(null);
+  const [selectedItemKey, setSelectedItemKey] = useState<string | null>(null);
+  const [isUploadingDetailPhoto, setIsUploadingDetailPhoto] = useState<boolean>(false);
+  const [inspectorName, setInspectorName] = useState<string>('');
+  const [inspectorCategory, setInspectorCategory] = useState<string>('');
+  const [inspectorCustomCategory, setInspectorCustomCategory] = useState<string>('');
+  const [inspectorSpec, setInspectorSpec] = useState<string>('');
+  const [inspectorImg, setInspectorImg] = useState<string>('');
+  const [inspectorUnitText, setInspectorUnitText] = useState<string>('');
+  const [inspectorCheckType, setInspectorCheckType] = useState<'single' | 'sub_items'>('single');
+  const [inspectorQty, setInspectorQty] = useState<string>('1');
+  const [inspectorNoExp, setInspectorNoExp] = useState<boolean>(false);
+  const [inspectorSingleExp, setInspectorSingleExp] = useState<string>('');
+  const [inspectorSubExps, setInspectorSubExps] = useState<SubExpField[]>([]);
+  const [inspectorError, setInspectorError] = useState<string | null>(null);
+  const [inspectorSavedMsg, setInspectorSavedMsg] = useState<string | null>(null);
+  const [inspectorConfirmDelete, setInspectorConfirmDelete] = useState<boolean>(false);
   const isSavingLocalRef = useRef<boolean>(false);
   const overflowMenuRef = useRef<HTMLDivElement>(null);
+  const detailPhotoInputRef = useRef<HTMLInputElement>(null);
+
+  const handleSelectCard = (itemKey: string, keepExpKey = false, keepExpanded = true) => {
+    setSelectedItemKey(itemKey);
+    setOpenItemMenuKey((prev) => (prev && prev !== itemKey ? null : prev));
+    if (!keepExpKey) {
+      setEditingExpItemKey((prev) => (prev && prev !== itemKey ? null : prev));
+    }
+    if (!keepExpanded) {
+      setExpandedMultiItems((prev) => (prev[itemKey] ? { [itemKey]: true } : {}));
+    }
+  };
 
   useEffect(() => {
-    if (!isOverflowMenuOpen && !openItemMenuKey) return;
+    const hasExpandedSub = Object.values(expandedMultiItems).some(Boolean);
+    if (!isOverflowMenuOpen && !openItemMenuKey && !editingExpItemKey && !hasExpandedSub) return;
+
     const handlePointerDown = (e: MouseEvent | TouchEvent) => {
       const target = e.target as HTMLElement | null;
+      if (!target) return;
+
+      // Keep open if clicking inside the MinimalExpiryDatePicker portal popover
+      if (target.closest('[data-exp-picker-portal="true"]')) {
+        return;
+      }
+
       if (isOverflowMenuOpen && overflowMenuRef.current && !overflowMenuRef.current.contains(target)) {
         setIsOverflowMenuOpen(false);
       }
-      if (openItemMenuKey && !target?.closest('[data-item-menu-root="true"]')) {
+      if (openItemMenuKey && !target.closest('[data-item-menu-root="true"]')) {
         setOpenItemMenuKey(null);
+      }
+      if (editingExpItemKey && !target.closest(`[data-exp-editor-key="${editingExpItemKey}"]`)) {
+        setEditingExpItemKey(null);
+      }
+      if (hasExpandedSub && !target.closest('[data-subitems-key]') && !target.closest('[data-inspector-panel="true"]')) {
+        setExpandedMultiItems({});
       }
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsOverflowMenuOpen(false);
         setOpenItemMenuKey(null);
+        setEditingExpItemKey(null);
+        setExpandedMultiItems({});
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -186,7 +255,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
       document.removeEventListener('touchstart', handlePointerDown);
       document.removeEventListener('keydown', handleKey);
     };
-  }, [isOverflowMenuOpen, openItemMenuKey]);
+  }, [isOverflowMenuOpen, openItemMenuKey, editingExpItemKey, expandedMultiItems]);
 
   useHistoryLayer({
     id: `checklist-paper-audit:${type}`,
@@ -325,8 +394,17 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
 
   const groups = useMemo(() => {
     if (!listConfig || !listConfig.groups) return [];
-    return Object.keys(listConfig.groups);
-  }, [listConfig]);
+    const canonicalOrder = Object.keys((DEFAULT_LISTS as Record<string, ListConfig>)[type]?.groups || {});
+    const canonicalIndex = new Map(canonicalOrder.map((name, idx) => [name, idx]));
+    return Object.keys(listConfig.groups).sort((a, b) => {
+      const idxA = canonicalIndex.get(a);
+      const idxB = canonicalIndex.get(b);
+      if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+      if (idxA !== undefined) return -1;
+      if (idxB !== undefined) return 1;
+      return a.localeCompare(b, 'th', { numeric: true, sensitivity: 'base' });
+    });
+  }, [listConfig, type]);
 
   // Auto-reset group filter to 'all' if selected group no longer exists or items were freshly batch-added
   useEffect(() => {
@@ -360,14 +438,15 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
 
     const seenItemKeys = new Set<string>();
     Object.entries(listConfig.groups).forEach(([groupName, groupItems]) => {
-      (groupItems || []).forEach((item, idx) => {
+      (groupItems || []).forEach((item) => {
         if (!isValidInventoryItem(item)) return;
-        const itemKey = item.id || `${type}_${groupName}_${idx}`;
+        const rawId = item.id ? String(item.id).trim() : '';
+        const itemKey = rawId || `${type}_${groupName}_${encodeURIComponent(item.name.trim())}`;
         if (seenItemKeys.has(itemKey)) return;
         seenItemKeys.add(itemKey);
         itemsList.push({
           itemKey,
-          id: item.id || itemKey,
+          id: rawId || itemKey,
           name: item.name,
           no: item.no,
           code: item.code,
@@ -397,14 +476,22 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
       groupedByLocation[item.groupName].push(item);
     });
     
-    // Sort each group and flatten
-    Object.keys(groupedByLocation).forEach(groupName => {
-      const sortedGroup = sortItemsNaturally(groupedByLocation[groupName]);
+    // Sort each group in canonical order and flatten (never dependent on check state)
+    groups.forEach((groupName) => {
+      const groupItems = groupedByLocation[groupName];
+      if (!groupItems || groupItems.length === 0) return;
+      const sortedGroup = sortItemsNaturally(groupItems).sort((a, b) => {
+        const nameA = sanitizeItemName(a.name);
+        const nameB = sanitizeItemName(b.name);
+        const cmp = nameA.localeCompare(nameB, 'th', { numeric: true, sensitivity: 'base' });
+        if (cmp !== 0) return cmp;
+        return a.itemKey.localeCompare(b.itemKey);
+      });
       finalItems.push(...sortedGroup);
     });
 
     return finalItems;
-  }, [listConfig, type]);
+  }, [listConfig, type, groups]);
 
   const onFocusItemHandledRef = useRef(onFocusItemHandled);
   onFocusItemHandledRef.current = onFocusItemHandled;
@@ -454,6 +541,262 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
       return matchesGroup && matchesSearch;
     });
   }, [allItems, selectedGroup, searchQuery]);
+
+  const activeSelectedEntry = useMemo(() => {
+    if (filteredItems.length === 0) return null;
+    const foundIdx = selectedItemKey
+      ? filteredItems.findIndex((it) => it.itemKey === selectedItemKey)
+      : -1;
+    const idx = foundIdx >= 0 ? foundIdx : 0;
+    return { item: filteredItems[idx], idx };
+  }, [filteredItems, selectedItemKey]);
+
+  // Sync Right Inspector Edit Form whenever selected item or its persisted metadata updates
+  const activeSelItem = activeSelectedEntry?.item || null;
+  const activeSelCheckExp = activeSelItem ? checks[activeSelItem.itemKey]?.exp : undefined;
+  useEffect(() => {
+    if (!activeSelItem) return;
+    setInspectorError(null);
+    setInspectorConfirmDelete(false);
+    setInspectorName(activeSelItem.name || '');
+    setInspectorCategory(activeSelItem.location || activeSelItem.groupName || (groups[0] || 'ทั่วไป'));
+    setInspectorCustomCategory('');
+    setInspectorSpec(activeSelItem.spec || '');
+    setInspectorImg(activeSelItem.img || '');
+    setInspectorUnitText(resolveItemUnitText(activeSelItem as any));
+    setInspectorQty(activeSelItem.qty !== undefined && activeSelItem.qty !== null ? String(activeSelItem.qty) : '1');
+
+    let nextType: 'single' | 'sub_items' = 'single';
+    if (activeSelItem.checkType) nextType = activeSelItem.checkType;
+    else if ((activeSelItem.subItems && activeSelItem.subItems.length > 1) || (activeSelItem.subExps && activeSelItem.subExps.length > 1) || getItemSizes(activeSelItem as any).length > 1) {
+      nextType = 'sub_items';
+    }
+    setInspectorCheckType(nextType);
+
+    const rawExp = String(activeSelCheckExp || activeSelItem.exp || '').trim();
+    const isoSingle = normalizeExpDateToIso(rawExp);
+    const isExplicitNoExp = !rawExp || rawExp === '-' || rawExp.toLowerCase() === 'no exp' || /ไม่มี/i.test(rawExp);
+    if (rawExp.includes(',') || rawExp.includes(':')) {
+      setInspectorNoExp(false);
+      setInspectorSingleExp('');
+    } else {
+      setInspectorNoExp(isExplicitNoExp || !isoSingle);
+      setInspectorSingleExp(isExplicitNoExp ? (rawExp === '-' || !rawExp ? '-' : rawExp) : (isoSingle || rawExp));
+    }
+
+    // Build subExps list
+    const info = getItemSubItemsInfo(activeSelItem as any);
+    if (info.isMulti) {
+      setInspectorSubExps(
+        info.subItems.map((se, idx) => {
+          const rDate = (se.date || '').trim();
+          const isoSub = normalizeExpDateToIso(rDate);
+          const isSubNoExp = se.hasNoExp === true && !isoSub ? true : !rDate || rDate === '-' || rDate.toLowerCase() === 'no exp' || /ไม่มี/i.test(rDate) || !isoSub;
+          return {
+            id: `sub_${idx}_${activeSelItem.itemKey}`,
+            label: se.label,
+            date: isSubNoExp ? (rDate || '-') : isoSub,
+            qty: se.qty,
+            hasNoExp: isSubNoExp,
+          };
+        })
+      );
+    } else {
+      setInspectorSubExps([
+        { id: `sub_1_${activeSelItem.itemKey}`, label: 'เบอร์ 1', date: '', qty: 1, hasNoExp: false },
+        { id: `sub_2_${activeSelItem.itemKey}`, label: 'เบอร์ 2', date: '', qty: 1, hasNoExp: false },
+      ]);
+    }
+  }, [
+    activeSelItem?.itemKey,
+    activeSelItem?.name,
+    activeSelItem?.location,
+    activeSelItem?.groupName,
+    activeSelItem?.spec,
+    activeSelItem?.img,
+    activeSelItem?.qty,
+    activeSelItem?.unitText,
+    activeSelItem?.exp,
+    activeSelItem?.checkType,
+    activeSelCheckExp,
+    groups,
+  ]);
+
+  const showInspectorSaved = (msg: string) => {
+    setInspectorSavedMsg(msg);
+    setTimeout(() => setInspectorSavedMsg(null), 2600);
+  };
+
+  const handleDetailPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeSelectedEntry) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setInspectorError('ขนาดไฟล์รูปภาพเกิน 10MB กรุณาเลือกไฟล์ขนาดเล็กกว่านี้');
+      return;
+    }
+    setInspectorError(null);
+    setIsUploadingDetailPhoto(true);
+    try {
+      const compressedBase64 = await compressImageForFirestore(file, 1024, 0.72);
+      if (compressedBase64) {
+        setInspectorImg(compressedBase64);
+        if (onEditItem) {
+          onEditItem({
+            ...(activeSelectedEntry.item as any),
+            img: compressedBase64,
+          });
+          showInspectorSaved('✓ อัปเดตรูปภาพเรียบร้อยแล้ว');
+        }
+      }
+    } catch {
+      setInspectorError('ไม่สามารถประมวลผลรูปภาพได้ กรุณาลองใหม่');
+    } finally {
+      setIsUploadingDetailPhoto(false);
+    }
+  };
+
+  const handleRemoveInspectorPhoto = () => {
+    if (!activeSelectedEntry) return;
+    setInspectorImg('');
+    if (onEditItem) {
+      onEditItem({
+        ...(activeSelectedEntry.item as any),
+        img: '',
+      });
+      showInspectorSaved('✓ ลบรูปภาพเรียบร้อยแล้ว');
+    }
+  };
+
+  const handleSaveInspectorExpInline = () => {
+    if (!activeSelectedEntry) return;
+    const sel = activeSelectedEntry.item;
+    if (inspectorCheckType === 'single') {
+      const finalExp = inspectorNoExp
+        ? (inspectorSingleExp.trim() || '-')
+        : (inspectorSingleExp ? inspectorSingleExp.trim() : '-');
+      onUpdateNote(sel.itemKey, finalExp && finalExp !== '-' ? `EXP:${finalExp}` : 'EXP:-');
+      if (onEditItem) {
+        onEditItem({
+          ...(sel as any),
+          exp: finalExp,
+        });
+      }
+      showInspectorSaved('✓ บันทึกวันหมดอายุ (EXP) แล้ว');
+    } else {
+      const cleanSubExps = (inspectorSubExps.length > 0 ? inspectorSubExps : [{ id: '1', label: 'ชิ้นที่ 1', date: '', qty: 1, hasNoExp: false }]).map((s, idx) => {
+        const lbl = s.label.trim() || `ชิ้นที่ ${idx + 1}`;
+        const isNo = !!s.hasNoExp || !s.date || s.date === '-' || s.date.toLowerCase() === 'no exp';
+        const parsedQ = parseInt(String(s.qty || '1').replace(/\D/g, ''), 10) || 1;
+        return { label: lbl, exp: isNo ? '-' : s.date.trim(), qty: parsedQ, hasNoExp: isNo };
+      });
+      const combinedExp = cleanSubExps.map((s) => `${s.label}: ${s.exp}`).join(', ');
+      onUpdateNote(sel.itemKey, `EXP:${combinedExp}`);
+      if (onEditItem) {
+        onEditItem({
+          ...(sel as any),
+          exp: combinedExp,
+          subExps: cleanSubExps,
+        });
+      }
+      showInspectorSaved('✓ บันทึก EXP รายการย่อยแล้ว');
+    }
+  };
+
+  const handleClearInspectorExpInline = () => {
+    if (!activeSelectedEntry) return;
+    const sel = activeSelectedEntry.item;
+    setInspectorNoExp(false);
+    setInspectorSingleExp('');
+    onUpdateNote(sel.itemKey, 'EXP:-');
+    if (onEditItem) {
+      onEditItem({
+        ...(sel as any),
+        exp: '-',
+      });
+    }
+    showInspectorSaved('✓ ล้างวันที่หมดอายุแล้ว');
+  };
+
+  const handleSaveInspectorAll = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSelectedEntry || !onEditItem) return;
+    const sel = activeSelectedEntry.item;
+    if (!inspectorName.trim()) {
+      setInspectorError('กรุณากรอกชื่อรายการอุปกรณ์');
+      return;
+    }
+    const finalCategory = inspectorCategory === '__custom__' ? inspectorCustomCategory.trim() : inspectorCategory;
+    if (!finalCategory) {
+      setInspectorError('กรุณาเลือกหรือระบุหมวดหมู่/ชั้นวาง');
+      return;
+    }
+    setInspectorError(null);
+
+    if (inspectorCheckType === 'single') {
+      const finalQty = inspectorQty.trim() || '1';
+      const finalExp = inspectorNoExp
+        ? (inspectorSingleExp.trim() || '-')
+        : (inspectorSingleExp ? inspectorSingleExp.trim() : '-');
+      let finalUnitText = inspectorUnitText.trim();
+      if (!finalUnitText || /^\d+$/.test(finalUnitText)) {
+        finalUnitText = finalQty;
+      }
+      onUpdateNote(sel.itemKey, finalExp && finalExp !== '-' ? `EXP:${finalExp}` : 'EXP:-');
+      onEditItem({
+        ...(sel as any),
+        name: inspectorName.trim(),
+        location: finalCategory,
+        category: finalCategory,
+        spec: inspectorSpec.trim(),
+        qty: finalQty,
+        unitText: finalUnitText,
+        initialQtyText: finalUnitText,
+        exp: finalExp,
+        img: inspectorImg.trim(),
+        checkType: 'single',
+        subItems: [],
+        subExps: [],
+        subItemQuantities: [],
+      });
+    } else {
+      const validSubExps = inspectorSubExps.length > 0 ? inspectorSubExps : [{ id: '1', label: 'ชิ้นที่ 1', date: '', qty: 1, hasNoExp: false }];
+      const cleanSubExps = validSubExps.map((s, idx) => {
+        const lbl = s.label.trim() || `ชิ้นที่ ${idx + 1}`;
+        const isNo = !!s.hasNoExp || !s.date || s.date === '-' || s.date.toLowerCase() === 'no exp';
+        const parsedQ = parseInt(String(s.qty || '1').replace(/\D/g, ''), 10) || 1;
+        return { label: lbl, exp: isNo ? '-' : s.date.trim(), qty: parsedQ, hasNoExp: isNo };
+      });
+      const subLabels = cleanSubExps.map((s) => s.label);
+      const subQuantities = cleanSubExps.map((s) => s.qty);
+      const combinedExp = cleanSubExps.map((s) => `${s.label}: ${s.exp}`).join(', ');
+      const totalCount = subQuantities.reduce((a, b) => a + b, 0);
+      const combinedQty = subQuantities.length > 1 ? subQuantities.join(', ') : String(totalCount);
+      let finalUnitText = inspectorUnitText.trim();
+      if (!finalUnitText || finalUnitText === combinedQty) {
+        const allSame = subQuantities.length > 1 && subQuantities.every((q) => q === subQuantities[0]);
+        finalUnitText = allSame ? `อย่างละ ${subQuantities[0]}` : combinedQty;
+      }
+      onUpdateNote(sel.itemKey, `EXP:${combinedExp}`);
+      onEditItem({
+        ...(sel as any),
+        name: inspectorName.trim(),
+        location: finalCategory,
+        category: finalCategory,
+        spec: inspectorSpec.trim(),
+        qty: combinedQty,
+        unitText: finalUnitText,
+        initialQtyText: finalUnitText,
+        exp: combinedExp,
+        img: inspectorImg.trim(),
+        checkType: 'sub_items',
+        subItems: subLabels,
+        subExps: cleanSubExps,
+        subItemQuantities: subQuantities,
+      });
+    }
+    showInspectorSaved('✓ บันทึกการเปลี่ยนแปลงเรียบร้อยแล้ว');
+  };
 
   // Per-week status helper: uses weekVals[selectedWeek] so clearing W1 resets W1 stats/cards to 0 immediately
   const getItemWeekStatus = (item: (typeof allItems)[number]): 'normal' | 'defective' | '' => {
@@ -518,7 +861,8 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
   const handleTogglePassAll = () => {
     if (areAllPassed) {
       // Reset all items in current view/week back to unchecked (0%)
-      if (selectedGroup === 'all' && !searchQuery.trim() && onClearWeekChecks) {
+      const isUnfiltered = selectedGroup === 'all' && !searchQuery.trim();
+      if (isUnfiltered && onClearWeekChecks) {
         onClearWeekChecks(selectedWeek);
       } else {
         filteredItems.forEach((item) => {
@@ -526,11 +870,19 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
         });
       }
     } else {
-      // Mark all items (including sub-items & countable items) as passed with real target quantities
-      filteredItems.forEach((item) => {
-        const passVal = getRealTargetCheckValue(item);
-        onToggleCheck(item.itemKey, 'ปกติ', item.name, selectedWeek, true, passVal);
-      });
+      // Mark all items as passed instantly in a single atomic batch
+      if (onPassAllWeekChecks) {
+        const targets = filteredItems.map((item) => ({
+          itemKey: item.itemKey,
+          passVal: getRealTargetCheckValue(item),
+        }));
+        onPassAllWeekChecks(selectedWeek, targets);
+      } else {
+        filteredItems.forEach((item) => {
+          const passVal = getRealTargetCheckValue(item);
+          onToggleCheck(item.itemKey, 'ปกติ', item.name, selectedWeek, true, passVal);
+        });
+      }
     }
   };
 
@@ -611,8 +963,212 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
     return getItemSizes({ name: newItemName, spec: newItemSpec, qty: newItemQty });
   }, [newItemName, newItemSpec, newItemQty]);
 
+  const headerFilterDropdownNode = groups.length > 0 ? (
+    <select
+      aria-label="กรองหมวดหมู่ย่อย"
+      value={selectedGroup}
+      onChange={(e) => setSelectedGroup(e.target.value)}
+      className="h-8 max-w-[140px] sm:max-w-[160px] px-2 rounded-xl bg-slate-100/90 dark:bg-[#282A2C] border border-slate-200 dark:border-white/10 text-slate-800 dark:text-[#E3E3E3] text-xs font-bold outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] cursor-pointer truncate"
+    >
+      <option value="all">ทั้งหมด ({allItems.length})</option>
+      {groups.map((grp) => {
+        const grpItems = allItems.filter((i) => i.groupName === grp);
+        const grpChecked = grpItems.filter((i) => getItemWeekStatus(i) !== '').length;
+        return (
+          <option key={grp} value={grp}>
+            {grp} ({grpChecked}/{grpItems.length})
+          </option>
+        );
+      })}
+    </select>
+  ) : null;
+
+  const headerActionsNode = (
+    <>
+      <div
+        role="tablist"
+        aria-label={title}
+        className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-[#131314] border border-slate-200/80 dark:border-white/10 shrink-0"
+      >
+        {availableWeeks.map((wk) => (
+          <button
+            key={wk}
+            type="button"
+            role="tab"
+            aria-selected={selectedWeek === wk}
+            onClick={() => setSelectedWeek(wk)}
+            className={`px-2 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
+              selectedWeek === wk
+                ? 'bg-white dark:bg-[#282A2C] text-blue-700 dark:text-[#A8C7FA] shadow-2xs'
+                : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
+            }`}
+          >
+            W{wk}
+          </button>
+        ))}
+      </div>
+
+      <input
+        type="date"
+        aria-label={`วันที่ตรวจเช็กสัปดาห์ที่ ${selectedWeek}`}
+        value={weekDates?.[selectedWeek] || getDeviceTodayDateStr()}
+        onChange={(e) => handleDateChange(selectedWeek, e.target.value)}
+        className="h-8 px-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-[11px] font-bold text-slate-800 dark:text-[#E3E3E3] focus:border-blue-500 dark:focus:border-[#A8C7FA] outline-none tabular-nums w-[118px] sm:w-[126px] shrink-0"
+      />
+
+      <div className="flex items-center gap-1.5 shrink-0">
+        <span
+          title={`ปกติ ${normalCount}/${totalCount} (${readinessPct}%)${defectiveCount > 0 ? ` · ชำรุด ${defectiveCount}` : ''}`}
+          className={`px-2 h-8 rounded-xl border text-[11px] font-extrabold tabular-nums inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
+            readinessPct === 100 && totalCount > 0
+              ? 'bg-emerald-500/12 text-emerald-700 border-emerald-500/25 dark:text-[#81C995]'
+              : defectiveCount > 0
+              ? 'bg-rose-500/10 text-rose-700 border-rose-500/25 dark:text-[#F28B82]'
+              : 'bg-slate-100 dark:bg-[#282A2C] text-slate-700 dark:text-[#E3E3E3] border-slate-200 dark:border-white/10'
+          }`}
+        >
+          <span>{normalCount}/{totalCount}</span>
+          {defectiveCount > 0 && <span className="text-rose-600 dark:text-[#F28B82]">· {defectiveCount}!</span>}
+        </span>
+
+        <button
+          type="button"
+          onClick={handleTogglePassAll}
+          className={`h-8 px-2.5 rounded-xl font-bold text-xs transition flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap shrink-0 border ${
+            areAllPassed
+              ? 'bg-rose-500/12 hover:bg-rose-500/20 text-rose-700 dark:text-[#F28B82] border-rose-500/25 dark:border-rose-500/35'
+              : 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:text-[#81C995] border-emerald-500/25 dark:border-emerald-500/35'
+          }`}
+          title={areAllPassed ? `ยกเลิกการตรวจทั้งหมด (W${selectedWeek})` : `ตรวจผ่านทั้งหมด (W${selectedWeek})`}
+        >
+          {areAllPassed ? <X size={13} strokeWidth={2.5} /> : <Check size={13} strokeWidth={2.5} />}
+          <span>{areAllPassed ? 'ยกเลิกตรวจ' : 'ตรวจผ่านทั้งหมด'}</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={isSavingReport}
+          onClick={handleSaveAndPreview}
+          className="h-8 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] disabled:opacity-60 disabled:cursor-not-allowed text-white dark:text-[#131314] font-bold text-xs transition flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
+          title="บันทึกและพรีวิว PDF"
+        >
+          {isSavingReport ? (
+            <span className="inline-block w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
+          ) : (
+            <FileText size={13} />
+          )}
+          <span>PDF</span>
+        </button>
+
+        <div className="relative shrink-0" ref={overflowMenuRef}>
+          <button
+            type="button"
+            onClick={() => setIsOverflowMenuOpen((prev) => !prev)}
+            aria-label="เมนูเพิ่มเติม"
+            aria-expanded={isOverflowMenuOpen}
+            className="w-8 h-8 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] hover:bg-slate-100 dark:hover:bg-[#333537] text-slate-600 dark:text-[#C4C7C5] flex items-center justify-center transition cursor-pointer active:scale-95"
+            title="ตัวเลือกเพิ่มเติม"
+          >
+            <MoreVertical size={16} />
+          </button>
+
+          {isOverflowMenuOpen && (
+            <div className="absolute right-0 top-9 z-50 w-52 rounded-xl bg-white dark:bg-[#282A2C] border border-slate-200 dark:border-white/15 shadow-lg py-1 text-xs font-bold text-slate-800 dark:text-[#E3E3E3] animate-in fade-in duration-100">
+              {canEditStructure && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOverflowMenuOpen(false);
+                    setNewItemGroup(groups[0] || 'ทั่วไป');
+                    setIsAddItemModalOpen(true);
+                  }}
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-blue-700 dark:text-[#A8C7FA] cursor-pointer"
+                >
+                  <Plus size={14} />
+                  <span>เพิ่มรายการ</span>
+                </button>
+              )}
+
+              {totalWeeksInMonth === 5 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOverflowMenuOpen(false);
+                    setPendingBulkAction('pass_5_weeks');
+                  }}
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                >
+                  <CheckCheck size={14} />
+                  <span>ตรวจผ่าน 5 สัปดาห์</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOverflowMenuOpen(false);
+                  setPendingBulkAction('clear_checks');
+                }}
+                className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+              >
+                <Eraser size={14} />
+                <span>ล้างค่า (W{selectedWeek})</span>
+              </button>
+
+              {onOpenBarcodeScan && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOverflowMenuOpen(false);
+                    onOpenBarcodeScan();
+                  }}
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                >
+                  <QrCode size={14} />
+                  <span>สแกนบาร์โค้ด</span>
+                </button>
+              )}
+
+              {type === 'bag' && onResetBagToStandard22 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOverflowMenuOpen(false);
+                    setPendingBulkAction('reset_bag_22');
+                  }}
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-amber-700 dark:text-[#FDD663] cursor-pointer"
+                >
+                  <RotateCcw size={14} />
+                  <span>รีเซ็ตมาตรฐาน 22 รายการ</span>
+                </button>
+              )}
+
+              {canDelete && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOverflowMenuOpen(false);
+                    setPendingBulkAction('clear_all');
+                  }}
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-500/15 text-rose-600 dark:text-[#F28B82] border-t border-slate-100 dark:border-white/10 mt-0.5 pt-2 cursor-pointer"
+                >
+                  <Trash2 size={14} />
+                  <span>ลบทั้งหมด</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+
   return (
-    <div className="space-y-2.5 font-['TH_Sarabun_New','Sarabun',sans-serif] pb-28 animate-in fade-in duration-200 text-slate-800 dark:text-[#E3E3E3] relative">
+    <div className="space-y-2.5 font-['TH_Sarabun_New','Sarabun',sans-serif] pb-8 animate-in fade-in duration-200 text-slate-800 dark:text-[#E3E3E3] relative">
+      {/* Portal Sub-category Dropdown & Week/Actions directly into the single App Top Bar */}
+      {filterHost && headerFilterDropdownNode ? createPortal(headerFilterDropdownNode, filterHost) : null}
+      {actionsHost ? createPortal(headerActionsNode, actionsHost) : null}
+
       {/* Inline Warning / Notice Banner */}
       {actionNotice && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold shadow-lg flex items-center gap-2 animate-in fade-in">
@@ -624,776 +1180,1361 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
         </div>
       )}
 
-      {/* Compact 2-Row Header */}
-      <div className="w-full z-20 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] p-2.5 sm:p-3 rounded-2xl border border-slate-200 dark:border-white/10 shadow-xs space-y-2">
-        {/* Row 1: Compact Week Capsule (W1-W5) + Date Input + Overflow Menu (⋮) */}
-        <div className="flex items-center justify-between gap-2">
-          <div
-            role="tablist"
-            aria-label={title}
-            className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-[#131314] border border-slate-200/80 dark:border-white/10 shrink-0"
-          >
-            {availableWeeks.map((wk) => (
-              <button
-                key={wk}
-                type="button"
-                role="tab"
-                aria-selected={selectedWeek === wk}
-                onClick={() => setSelectedWeek(wk)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
-                  selectedWeek === wk
-                    ? 'bg-white dark:bg-[#282A2C] text-blue-700 dark:text-[#A8C7FA] shadow-2xs'
-                    : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
-                }`}
-              >
-                W{wk}
-              </button>
-            ))}
-          </div>
+      {/* Desktop Split-Screen Master-Detail (Soft Tonal Elevation Left Cards Pane vs Right All-in-One Inspector Panel) */}
+      <div className="flex flex-col lg:grid lg:grid-cols-12 lg:gap-4 lg:items-start gap-3">
+        {/* Right Dedicated Sticky Inspector Panel on Desktop (All-in-One Inspection + EditItemModal controls) */}
+        <div
+          data-inspector-panel="true"
+          className="hidden lg:block order-1 lg:order-2 lg:col-span-4 lg:sticky lg:top-[68px] min-w-0"
+        >
+          {activeSelectedEntry && (() => {
+            const sel = activeSelectedEntry.item;
+            const selIdx = activeSelectedEntry.idx;
+            const selCheck = checks[sel.itemKey];
+            const selWeekVal = selCheck?.weekVals?.[selectedWeek];
+            const selClass = getItemQuantityClassification(sel);
+            const selSubStatuses = parseSubItemStatuses(selWeekVal, selClass.subQuantities);
+            const selSubExps = parseSubExps(String(selCheck?.exp || sel.exp || '').trim());
+            const selStatus = getItemWeekStatus(sel);
+            const selIsOk = selStatus === 'normal';
+            const selIsBad = selStatus === 'defective';
+            const structureLocked = !canEditStructure;
 
-          <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-initial justify-end">
-            <input
-              type="date"
-              aria-label={`วันที่ตรวจเช็กสัปดาห์ที่ ${selectedWeek}`}
-              value={weekDates?.[selectedWeek] || getDeviceTodayDateStr()}
-              onChange={(e) => handleDateChange(selectedWeek, e.target.value)}
-              className="h-8 px-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-xs font-bold text-slate-800 dark:text-[#E3E3E3] focus:border-blue-500 dark:focus:border-[#A8C7FA] outline-none tabular-nums min-w-0 max-w-[148px]"
-            />
-
-            <div className="relative shrink-0" ref={overflowMenuRef}>
-              <button
-                type="button"
-                onClick={() => setIsOverflowMenuOpen((prev) => !prev)}
-                aria-label="เมนูเพิ่มเติม"
-                aria-expanded={isOverflowMenuOpen}
-                className="w-8 h-8 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] hover:bg-slate-100 dark:hover:bg-[#333537] text-slate-600 dark:text-[#C4C7C5] flex items-center justify-center transition cursor-pointer active:scale-95"
-                title="ตัวเลือกเพิ่มเติม"
-              >
-                <MoreVertical size={16} />
-              </button>
-
-              {isOverflowMenuOpen && (
-                <div className="absolute right-0 top-9 z-40 w-52 rounded-xl bg-white dark:bg-[#282A2C] border border-slate-200 dark:border-white/15 shadow-lg py-1 text-xs font-bold text-slate-800 dark:text-[#E3E3E3] animate-in fade-in duration-100">
-                  {canEditStructure && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsOverflowMenuOpen(false);
-                        setNewItemGroup(groups[0] || 'ทั่วไป');
-                        setIsAddItemModalOpen(true);
-                      }}
-                      className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-blue-700 dark:text-[#A8C7FA] cursor-pointer"
-                    >
-                      <Plus size={14} />
-                      <span>เพิ่มรายการ</span>
-                    </button>
-                  )}
-
-                  {totalWeeksInMonth === 5 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsOverflowMenuOpen(false);
-                        setPendingBulkAction('pass_5_weeks');
-                      }}
-                      className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
-                    >
-                      <CheckCheck size={14} />
-                      <span>ตรวจผ่าน 5 สัปดาห์</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsOverflowMenuOpen(false);
-                      setPendingBulkAction('clear_checks');
-                    }}
-                    className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
-                  >
-                    <Eraser size={14} />
-                    <span>ล้างค่า (W{selectedWeek})</span>
-                  </button>
-
-                  {onOpenBarcodeScan && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsOverflowMenuOpen(false);
-                        onOpenBarcodeScan();
-                      }}
-                      className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
-                    >
-                      <QrCode size={14} />
-                      <span>สแกนบาร์โค้ด</span>
-                    </button>
-                  )}
-
-                  {type === 'bag' && onResetBagToStandard22 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsOverflowMenuOpen(false);
-                        setPendingBulkAction('reset_bag_22');
-                      }}
-                      className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-amber-700 dark:text-[#FDD663] cursor-pointer"
-                    >
-                      <RotateCcw size={14} />
-                      <span>รีเซ็ตมาตรฐาน 22 รายการ</span>
-                    </button>
-                  )}
-
-                  {canDelete && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsOverflowMenuOpen(false);
-                        setPendingBulkAction('clear_all');
-                      }}
-                      className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-500/15 text-rose-600 dark:text-[#F28B82] border-t border-slate-100 dark:border-white/10 mt-0.5 pt-2 cursor-pointer"
-                    >
-                      <Trash2 size={14} />
-                      <span>ลบทั้งหมด</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Row 2: Compact Progress Counter + Bar & Primary Actions ([ตรวจผ่านทั้งหมด] + [PDF]) */}
-        <div className="flex items-center justify-between gap-2.5 pt-2 border-t border-slate-100 dark:border-white/10">
-          <div className="flex items-center gap-2 flex-1 min-w-0">
-            <div className="flex items-center gap-1.5 text-xs font-bold tabular-nums whitespace-nowrap shrink-0">
-              <span className="text-slate-900 dark:text-[#E3E3E3]">
-                {normalCount}/{totalCount}
-              </span>
-              {defectiveCount > 0 && (
-                <span className="text-rose-600 dark:text-[#F28B82]">
-                  · เสีย {defectiveCount}
-                </span>
-              )}
-            </div>
-
-            <div className="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-[#282A2C] overflow-hidden min-w-[44px]">
-              <div
-                className={`h-full rounded-full transition-[width,background-color] duration-300 ease-out ${
-                  readinessPct === 100
-                    ? 'bg-emerald-500 dark:bg-[#81C995]'
-                    : defectiveCount > 0
-                    ? 'bg-amber-500 dark:bg-[#FDD663]'
-                    : 'bg-blue-600 dark:bg-[#A8C7FA]'
-                }`}
-                style={{ width: `${readinessPct}%` }}
-              />
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleTogglePassAll}
-              className={`h-8 px-3 rounded-xl font-bold text-xs transition flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap shrink-0 border ${
-                areAllPassed
-                  ? 'bg-rose-500/12 hover:bg-rose-500/20 text-rose-700 dark:text-[#F28B82] border-rose-500/25 dark:border-rose-500/35'
-                  : 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:text-[#81C995] border-emerald-500/25 dark:border-emerald-500/35'
-              }`}
-              title={areAllPassed ? `ยกเลิกการตรวจทั้งหมด (W${selectedWeek})` : `ตรวจผ่านทั้งหมด (W${selectedWeek})`}
-            >
-              {areAllPassed ? <X size={13} strokeWidth={2.5} /> : <Check size={13} strokeWidth={2.5} />}
-              <span>{areAllPassed ? 'ยกเลิกตรวจ' : 'ตรวจผ่านทั้งหมด'}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={isSavingReport}
-              onClick={handleSaveAndPreview}
-              className="h-8 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] disabled:opacity-60 disabled:cursor-not-allowed text-white dark:text-[#131314] font-bold text-xs transition flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
-              title="บันทึกและพรีวิว PDF"
-            >
-              {isSavingReport ? (
-                <span className="inline-block w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin" />
-              ) : (
-                <FileText size={13} />
-              )}
-              <span>PDF</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Compact Search & Single-Line Group Filter Strip */}
-      <div className="space-y-1.5">
-        <div className="relative">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#8E918F]" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="ค้นหาชื่ออุปกรณ์, รหัส, ตำแหน่ง..."
-            className="w-full h-8.5 pl-8 pr-7 rounded-xl bg-white dark:bg-[#1E1F20] border border-slate-200 dark:border-white/10 text-slate-800 dark:text-[#E3E3E3] text-xs outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] transition placeholder:text-slate-400 dark:placeholder:text-[#8E918F] font-sans"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-[#E3E3E3] cursor-pointer"
-              aria-label="ล้างคำค้นหา"
-            >
-              <X size={13} />
-            </button>
-          )}
-        </div>
-
-        {groups.length > 1 && (
-          <div className="flex gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-            <button
-              type="button"
-              onClick={() => setSelectedGroup('all')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer border ${
-                selectedGroup === 'all'
-                  ? 'bg-blue-50 dark:bg-[#A8C7FA]/15 text-blue-700 dark:text-[#A8C7FA] border-blue-200 dark:border-[#A8C7FA]/35'
-                  : 'bg-white dark:bg-[#1E1F20] text-slate-600 dark:text-[#C4C7C5] border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-[#282A2C]'
-              }`}
-            >
-              ทั้งหมด ({allItems.length})
-            </button>
-            {groups.map((grp) => {
-              const grpItems = allItems.filter((i) => i.groupName === grp);
-              const grpCount = grpItems.length;
-              const grpNormal = grpItems.filter((i) => getItemWeekStatus(i) === 'normal').length;
-              const grpChecked = grpItems.filter((i) => getItemWeekStatus(i) !== '').length;
-              const isGrpDone = grpCount > 0 && grpNormal >= grpCount;
-
-              return (
-                <button
-                  key={grp}
-                  type="button"
-                  onClick={() => setSelectedGroup(grp)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer flex items-center gap-1 border ${
-                    selectedGroup === grp
-                      ? 'bg-blue-50 dark:bg-[#A8C7FA]/15 text-blue-700 dark:text-[#A8C7FA] border-blue-200 dark:border-[#A8C7FA]/35'
-                      : isGrpDone
-                      ? 'bg-emerald-500/12 dark:bg-emerald-500/15 text-emerald-700 dark:text-[#81C995] border-emerald-500/25 dark:border-emerald-500/30'
-                      : 'bg-white dark:bg-[#1E1F20] text-slate-600 dark:text-[#C4C7C5] border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-[#282A2C]'
-                  }`}
-                >
-                  <span>{grp}</span>
-                  <span className="text-[10px] opacity-75 tabular-nums">
-                    {grpChecked}/{grpCount}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Compact Minimal Checklist List */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-2 items-start">
-        {filteredItems.length === 0 ? (
-          <div className="col-span-full w-full p-6 text-center bg-white dark:bg-[#1E1F20] rounded-xl border border-slate-200 dark:border-white/10 text-slate-500 dark:text-[#8E918F] text-xs md:text-sm">
-            ไม่พบรายการอุปกรณ์ตรงตามคำค้นหา
-          </div>
-        ) : (
-          filteredItems.map((item, idx) => {
-            const check = checks[item.itemKey];
-            const weekVal = check?.weekVals?.[selectedWeek];
-
-            const classification = getItemQuantityClassification(item);
-            const isType1 = classification.isType1;
-            const isType2 = classification.isType2;
-            const targetTotalQty = classification.totalQty;
-            const subItems = isType2 ? classification.subItems : [];
-            const hasMultipleSubItems = isType2;
-            const subStatuses = parseSubItemStatuses(weekVal, classification.subQuantities);
-
-            let currentCount: number | null = null;
-            if (weekVal !== undefined && String(weekVal).trim() !== '') {
-              if (weekVal.includes(',')) {
-                const parts = weekVal.split(',').map((p) => p.trim());
-                currentCount = parts.filter((p) => p === '1' || p === '✓' || parseInt(p, 10) > 0).length;
+            let selCount: number | null = null;
+            if (selWeekVal !== undefined && String(selWeekVal).trim() !== '') {
+              if (selWeekVal.includes(',')) {
+                const parts = selWeekVal.split(',').map((p) => p.trim());
+                selCount = parts.filter((p) => p === '1' || p === '✓' || parseInt(p, 10) > 0).length;
               } else {
-                const parsed = parseInt(String(weekVal).replace(/\D/g, ''), 10);
-                currentCount = isNaN(parsed) ? (weekVal === '✗' ? 0 : null) : parsed;
+                const parsed = parseInt(String(selWeekVal).replace(/\D/g, ''), 10);
+                selCount = isNaN(parsed) ? (selWeekVal === '✗' ? 0 : null) : parsed;
               }
             }
 
-            const isCountOk = currentCount !== null && currentCount >= targetTotalQty;
-            const isCountPartial = currentCount !== null && currentCount > 0 && currentCount < targetTotalQty;
-            const isCountZero = currentCount === 0;
-            const hasWeekVal = weekVal !== undefined && String(weekVal).trim() !== '';
-
-            const isOk = isType2
-              ? (hasWeekVal ? subStatuses.every((s, i) => s === String(classification.subQuantities[i] || 1)) : false)
-              : isType1
-              ? isCountOk
-              : (hasWeekVal && weekVal !== '0' && weekVal !== '✗');
-            const isBad = isType2
-              ? (hasWeekVal ? subStatuses.some((s, i) => s === '0' || s === '✗' || (s !== '' && s !== String(classification.subQuantities[i] || 1))) : false)
-              : isType1
-              ? isCountZero || isCountPartial
-              : (weekVal === '0' || weekVal === '✗');
-
-            const currentExp = check?.exp || item.exp || '';
-            const subExps = parseSubExps(currentExp);
-            const cleanExp = String(currentExp || '').trim();
-            const hasValidExp = Boolean(cleanExp && cleanExp !== '-' && !/^no\s*exp$/i.test(cleanExp));
-            const isIsoDateExp = /^\d{4}-\d{2}-\d{2}$/.test(cleanExp);
-            const isEditingThisExp = editingExpItemKey === item.itemKey;
-            const isItemMenuOpen = openItemMenuKey === item.itemKey;
-            const isExpanded = !!expandedMultiItems[item.itemKey];
-            const passedSubCount = subStatuses.filter((s, i) => s === String(classification.subQuantities[i] || 1)).length;
-
-            const handleSetCount = (newCount: number) => {
-              const safeCount = Math.max(0, newCount);
-              const result = safeCount >= targetTotalQty ? 'ปกติ' : 'ผิดปกติ';
-              onToggleCheck(item.itemKey, result, item.name, selectedWeek, true, String(safeCount));
-            };
-
-            const handleToggleSubItem = (subIdx: number, targetStatus: string) => {
-              const nextStatuses = [...subStatuses];
-              const subInfo = getItemSubItemsInfo(item);
-              const realTarget = String(subInfo.quantities[subIdx] || 1);
-
-              if (nextStatuses[subIdx] === targetStatus) {
-                nextStatuses[subIdx] = targetStatus === realTarget ? '0' : realTarget;
-              } else {
-                nextStatuses[subIdx] = targetStatus;
-              }
-
-              const cleaned = nextStatuses.map((s, i) => {
-                const subTarget = String(subInfo.quantities[i] || 1);
-                return (s === '0' || s === '✗') ? '0' : subTarget;
-              });
-
-              const combinedStr = cleaned.join(', ');
-              const hasProblem = cleaned.some((s, i) => {
-                const subTarget = String(subInfo.quantities[i] || 1);
-                return s !== subTarget;
-              });
-              onToggleCheck(item.itemKey, hasProblem ? 'ผิดปกติ' : 'ปกติ', item.name, selectedWeek, true, combinedStr);
-            };
-
-            const handleMasterAllOk = () => {
-              const subInfo = getItemSubItemsInfo(item);
-              const allOk = subInfo.quantities.map((q) => String(q)).join(', ');
-              onToggleCheck(item.itemKey, 'ปกติ', item.name, selectedWeek, true, allOk);
-            };
-
-            const handleMasterAllBad = () => {
-              const allBad = Array(subItems.length).fill('0').join(', ');
-              onToggleCheck(item.itemKey, 'ผิดปกติ', item.name, selectedWeek, true, allBad);
-            };
-
-            const isO2Tank =
-              (item.name.toLowerCase().includes('o2') ||
-                item.name.toLowerCase().includes('oxygen') ||
-                item.name.includes('ออกซิเจน')) &&
-              (item.name.toLowerCase().includes('tank') || item.name.includes('ถัง'));
+            const selIsO2 =
+              (sel.name.toLowerCase().includes('o2') ||
+                sel.name.toLowerCase().includes('oxygen') ||
+                sel.name.includes('ออกซิเจน')) &&
+              (sel.name.toLowerCase().includes('tank') || sel.name.includes('ถัง'));
 
             return (
-              <div
-                key={`${item.itemKey}__${idx}`}
-                className={`w-full px-3 py-2 rounded-xl border transition-colors duration-150 space-y-1.5 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] relative ${
-                  isBad && isCountPartial
-                    ? 'border-amber-300 dark:border-amber-500/40'
-                    : isBad
-                    ? 'border-rose-300 dark:border-rose-500/40'
-                    : isOk
-                    ? 'border-emerald-200 dark:border-emerald-500/30'
-                    : 'border-slate-200 dark:border-white/10 hover:border-slate-300 dark:hover:border-white/25'
-                }`}
+              <form
+                key={sel.itemKey}
+                onSubmit={handleSaveInspectorAll}
+                className="inspector-tonal-panel rounded-2xl overflow-hidden font-sans bg-white border border-slate-200/80 border-l border-l-slate-200/80 shadow-[-8px_0_24px_-12px_rgba(0,0,0,0.08)] text-slate-800 dark:bg-[#1c1d20] dark:border-zinc-800/80 dark:border-l-zinc-800/80 dark:shadow-[-8px_0_24px_-12px_rgba(0,0,0,0.35)] dark:text-[#E3E3E3] lg:max-h-[calc(100vh-5.5rem)] flex flex-col"
               >
-                {/* Compact 1-2 Line Item Row */}
-                <div className="flex items-center justify-between gap-2">
-                  {/* Left: Index + Name + Code + Tap-to-Edit Inline EXP / Sub-Item Trigger */}
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {item.img && (
+                <input
+                  ref={detailPhotoInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={handleDetailPhotoUpload}
+                />
+
+                {/* Soft Tonal Header Strip */}
+                <div className="inspector-tonal-header bg-slate-50/90 dark:bg-[#17181b] px-4 py-2.5 flex items-center justify-between gap-2 border-b border-slate-200/80 dark:border-zinc-800/80 shrink-0">
+                  <div className="min-w-0 flex items-center gap-2">
+                    <span className="text-xs font-extrabold tracking-tight text-slate-900 dark:text-white tabular-nums shrink-0">
+                      #{selIdx + 1}
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400 truncate">
+                      {sel.groupName}
+                    </span>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold whitespace-nowrap shrink-0 border ${
+                      selIsOk
+                        ? 'bg-emerald-500/12 text-emerald-700 border-emerald-500/25 dark:bg-emerald-500/15 dark:text-[#81C995] dark:border-emerald-500/30'
+                        : selIsBad
+                        ? 'bg-rose-500/12 text-rose-700 border-rose-500/25 dark:bg-rose-500/15 dark:text-[#F28B82] dark:border-rose-500/30'
+                        : 'bg-white text-slate-600 border-slate-200/80 dark:bg-[#24262a] dark:text-zinc-300 dark:border-zinc-700/80'
+                    }`}
+                  >
+                    {selIsOk ? `ปกติ · W${selectedWeek}` : selIsBad ? `ชำรุด · W${selectedWeek}` : `รอตรวจ · W${selectedWeek}`}
+                  </span>
+                </div>
+
+                {/* Scrollable Body */}
+                <div className="flex-1 overflow-y-auto p-3.5 space-y-3 min-h-0">
+                  {inspectorSavedMsg && (
+                    <div className="px-3 py-1.5 rounded-xl bg-emerald-500/12 border border-emerald-500/25 text-emerald-700 dark:text-[#81C995] text-xs font-bold animate-in fade-in duration-100">
+                      {inspectorSavedMsg}
+                    </div>
+                  )}
+
+                  {inspectorError && (
+                    <div className="px-3 py-1.5 rounded-xl bg-rose-500/12 border border-rose-500/30 text-rose-700 dark:text-[#F28B82] text-xs font-bold flex items-center justify-between gap-2">
+                      <span>{inspectorError}</span>
+                      <button type="button" onClick={() => setInspectorError(null)} className="cursor-pointer">
+                        <X size={13} className="pointer-events-none" />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Quick Inspection Status Buttons (True Toggle) */}
+                  <div className="space-y-2 pb-3 border-b border-slate-200/80 dark:border-zinc-800/80">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (selIsOk) {
+                            onToggleCheck(sel.itemKey, '', sel.name, selectedWeek, true, '');
+                            return;
+                          }
+                          if (selClass.isType2) {
+                            const subInfo = getItemSubItemsInfo(sel);
+                            onToggleCheck(sel.itemKey, 'ปกติ', sel.name, selectedWeek, true, subInfo.quantities.map((q) => String(q)).join(', '));
+                          } else if (selClass.isType1) {
+                            onToggleCheck(sel.itemKey, 'ปกติ', sel.name, selectedWeek, true, String(selClass.totalQty));
+                          } else {
+                            onToggleCheck(sel.itemKey, 'ปกติ', sel.name, selectedWeek);
+                          }
+                        }}
+                        className={`flex-1 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors duration-100 cursor-pointer select-none touch-manipulation ${
+                          selIsOk
+                            ? 'bg-emerald-500/15 text-emerald-700 border-emerald-500/40 dark:bg-emerald-500/20 dark:text-[#81C995] dark:border-emerald-500/40'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-emerald-400 hover:text-emerald-700 dark:bg-[#24262a] dark:text-zinc-200 dark:border-zinc-700/80 dark:hover:border-emerald-500/60 dark:hover:text-[#81C995]'
+                        }`}
+                      >
+                        <Check size={14} strokeWidth={2.5} className="pointer-events-none" />
+                        <span className="pointer-events-none">ปกติ (W{selectedWeek})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (selIsBad) {
+                            onToggleCheck(sel.itemKey, '', sel.name, selectedWeek, true, '');
+                            return;
+                          }
+                          if (selClass.isType2) {
+                            onToggleCheck(sel.itemKey, 'ผิดปกติ', sel.name, selectedWeek, true, Array(selClass.subItems.length).fill('0').join(', '));
+                          } else if (selClass.isType1) {
+                            onToggleCheck(sel.itemKey, 'ผิดปกติ', sel.name, selectedWeek, true, '0');
+                          } else {
+                            onToggleCheck(sel.itemKey, 'ผิดปกติ', sel.name, selectedWeek);
+                          }
+                        }}
+                        className={`flex-1 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-colors duration-100 cursor-pointer select-none touch-manipulation ${
+                          selIsBad
+                            ? 'bg-rose-500/15 text-rose-700 border-rose-500/40 dark:bg-rose-500/20 dark:text-[#F28B82] dark:border-rose-500/40'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-rose-400 hover:text-rose-700 dark:bg-[#24262a] dark:text-zinc-200 dark:border-zinc-700/80 dark:hover:border-rose-500/60 dark:hover:text-[#F28B82]'
+                        }`}
+                      >
+                        <X size={14} strokeWidth={2.5} className="pointer-events-none" />
+                        <span className="pointer-events-none">ชำรุด</span>
+                      </button>
+                    </div>
+
+                    {/* Type 1 Quick Count Stepper */}
+                    {selClass.isType1 && (
+                      <div className="flex items-center justify-between pt-1.5 text-xs">
+                        <span className="font-bold text-slate-600 dark:text-zinc-300">
+                          จำนวนที่ตรวจนับ (W{selectedWeek})
+                        </span>
+                        <div className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-[#24262a] rounded-lg p-1 border border-slate-200/80 dark:border-zinc-700/80">
+                          <button
+                            type="button"
+                            disabled={selCount === 0}
+                            onClick={() => {
+                              const next = Math.max(0, (selCount ?? selClass.totalQty) - 1);
+                              onToggleCheck(sel.itemKey, next >= selClass.totalQty ? 'ปกติ' : 'ผิดปกติ', sel.name, selectedWeek, true, String(next));
+                            }}
+                            className="w-6 h-6 rounded bg-white hover:bg-slate-200 text-slate-800 border border-slate-200 dark:bg-[#1c1d20] dark:hover:bg-zinc-700 dark:text-zinc-100 dark:border-zinc-700 font-bold flex items-center justify-center cursor-pointer disabled:opacity-40 select-none"
+                          >
+                            <Minus size={12} className="pointer-events-none" />
+                          </button>
+                          <span className="px-2 tabular-nums font-bold text-slate-900 dark:text-white">
+                            {selCount !== null ? selCount : '-'} / {selClass.totalQty}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = (selCount ?? 0) + 1;
+                              onToggleCheck(sel.itemKey, next >= selClass.totalQty ? 'ปกติ' : 'ผิดปกติ', sel.name, selectedWeek, true, String(next));
+                            }}
+                            className="w-6 h-6 rounded bg-white hover:bg-slate-200 text-slate-800 border border-slate-200 dark:bg-[#1c1d20] dark:hover:bg-zinc-700 dark:text-zinc-100 dark:border-zinc-700 font-bold flex items-center justify-center cursor-pointer select-none"
+                          >
+                            <Plus size={12} className="pointer-events-none" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* O2 Tank PSI */}
+                    {selIsO2 && (() => {
+                      const parts = (selWeekVal || '').split(',').map((p) => p.replace(/\D/g, ''));
+                      const psi1 = parts[0] || '';
+                      const psi2 = parts[1] || '';
+                      const updateO2 = (p1: string, p2: string) => {
+                        const c1 = p1.slice(0, 4);
+                        const c2 = p2.slice(0, 4);
+                        const n1 = parseInt(c1, 10);
+                        const n2 = parseInt(c2, 10);
+                        const hasProb = (c1 !== '' && n1 < 500) || (c2 !== '' && n2 < 500);
+                        onToggleCheck(sel.itemKey, hasProb ? 'ผิดปกติ' : 'ปกติ', sel.name, selectedWeek, true, `${c1}, ${c2}`);
+                      };
+                      return (
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <input
+                            type="number"
+                            value={psi1}
+                            onChange={(e) => updateO2(e.target.value.replace(/[^0-9]/g, ''), psi2)}
+                            placeholder="ถัง 1 (PSI)"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#24262a] text-slate-900 dark:text-white text-xs font-bold text-center outline-none focus:border-blue-500"
+                          />
+                          <input
+                            type="number"
+                            value={psi2}
+                            onChange={(e) => updateO2(psi1, e.target.value.replace(/[^0-9]/g, ''))}
+                            placeholder="ถัง 2 (PSI)"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#24262a] text-slate-900 dark:text-white text-xs font-bold text-center outline-none focus:border-blue-500"
+                          />
+                        </div>
+                      );
+                    })()}
+
+                    {/* Type 2 Quick Sub-item Checks */}
+                    {selClass.isType2 && (
+                      <div className="space-y-1 pt-1.5">
+                        <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400">
+                          ตรวจเช็กชิ้นย่อย ({selClass.subItems.length} ขนาด)
+                        </div>
+                        <div className="max-h-32 overflow-y-auto space-y-1 pr-0.5">
+                          {selClass.subItems.map((subLabel, sIdx) => {
+                            const subInfo = getItemSubItemsInfo(sel);
+                            const subTarget = String(subInfo.quantities[sIdx] || 1);
+                            const st = selSubStatuses[sIdx];
+                            const sOk = st === subTarget;
+                            const sBad = st === '0' || st === '✗' || (st !== '' && st !== subTarget);
+                            const subExpStr = (
+                              selSubExps[sIdx]?.date ||
+                              selSubExps.find((s) => s.label?.includes(subLabel))?.date ||
+                              ''
+                            ).trim();
+                            const toggleSidebarSub = (targetStatus: string) => {
+                              const nextStatuses = [...selSubStatuses];
+                              const currentVal = String(nextStatuses[sIdx] || '').trim();
+                              const isAlreadyThisTarget =
+                                targetStatus === '0'
+                                  ? currentVal === '0' || currentVal === '✗' || (currentVal !== '' && currentVal !== subTarget)
+                                  : currentVal === targetStatus;
+                              nextStatuses[sIdx] = isAlreadyThisTarget ? '' : targetStatus;
+                              const cleaned = nextStatuses.map((v, i) => {
+                                const trimmed = String(v || '').trim();
+                                if (!trimmed) return '';
+                                const t = String(subInfo.quantities[i] || 1);
+                                return trimmed === '0' || trimmed === '✗' ? '0' : t;
+                              });
+                              if (cleaned.every((v) => v === '')) {
+                                onToggleCheck(sel.itemKey, '', sel.name, selectedWeek, true, '');
+                                return;
+                              }
+                              const hasProb = cleaned.some((v, i) => v === '0' || (v !== '' && v !== String(subInfo.quantities[i] || 1)));
+                              onToggleCheck(sel.itemKey, hasProb ? 'ผิดปกติ' : 'ปกติ', sel.name, selectedWeek, true, cleaned.join(', '));
+                            };
+                            return (
+                              <div
+                                key={sIdx}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-[#24262a] border border-slate-200/80 dark:border-zinc-700/80 text-xs"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <span className="font-bold text-slate-800 dark:text-zinc-100 truncate block">{subLabel}</span>
+                                  {subExpStr && subExpStr !== '-' && (
+                                    <span className="text-[10px] text-rose-600 dark:text-[#F28B82] tabular-nums">
+                                      EXP {subExpStr}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSidebarSub(subTarget)}
+                                    className={`w-6 h-6 rounded-md border flex items-center justify-center cursor-pointer transition-colors duration-100 ${
+                                      sOk
+                                        ? 'bg-emerald-500/15 text-emerald-700 border-emerald-500/40 dark:text-[#81C995]'
+                                        : 'bg-white border-slate-200 text-slate-500 dark:bg-[#1c1d20] dark:border-zinc-700 dark:text-zinc-400'
+                                    }`}
+                                  >
+                                    <Check size={12} strokeWidth={2.5} className="pointer-events-none" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSidebarSub('0')}
+                                    className={`w-6 h-6 rounded-md border flex items-center justify-center cursor-pointer transition-colors duration-100 ${
+                                      sBad
+                                        ? 'bg-rose-500/15 text-rose-700 border-rose-500/40 dark:text-[#F28B82]'
+                                        : 'bg-white border-slate-200 text-slate-500 dark:bg-[#1c1d20] dark:border-zinc-700 dark:text-zinc-400'
+                                    }`}
+                                  >
+                                    <X size={12} strokeWidth={2.5} className="pointer-events-none" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Admin Structure Lock Notice */}
+                  {structureLocked && (
+                    <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-700 dark:text-[#FDD663] text-[11px] font-semibold">
+                      ผู้ดูแลระบบล็อกโครงสร้างหลัก — อัปเดตวันหมดอายุ สเปก หมายเหตุ และรูปภาพได้ตามปกติ
+                    </div>
+                  )}
+
+                  {/* Image Preview + Upload + Delete Section */}
+                  <div className="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50/80 dark:bg-[#24262a] border border-slate-200/80 dark:border-zinc-800/80">
+                    {inspectorImg ? (
+                      <button
+                        type="button"
+                        onClick={() => onZoomImage?.(inspectorImg)}
+                        className="w-14 h-14 rounded-xl overflow-hidden border border-slate-200 dark:border-zinc-700 shrink-0 cursor-pointer hover:opacity-90 bg-white dark:bg-[#1c1d20]"
+                        title="คลิกเพื่อขยายรูปภาพ"
+                      >
+                        <img
+                          src={inspectorImg}
+                          alt={sanitizeItemName(inspectorName || sel.name)}
+                          className="w-full h-full object-cover pointer-events-none"
+                          referrerPolicy="no-referrer"
+                        />
+                      </button>
+                    ) : (
+                      <div className="w-14 h-14 rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] flex items-center justify-center text-slate-400 dark:text-zinc-500 shrink-0">
+                        <Package size={20} className="pointer-events-none" />
+                      </div>
+                    )}
+
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <span className="block text-[11px] font-bold text-slate-600 dark:text-zinc-300">
+                        รูปภาพอุปกรณ์
+                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <button
                           type="button"
-                          onClick={() => onZoomImage && onZoomImage(item.img!)}
-                          className="w-5 h-5 rounded overflow-hidden border border-slate-200 dark:border-white/10 shrink-0 cursor-pointer hover:opacity-80"
-                          title="ดูรูปภาพ"
+                          disabled={isUploadingDetailPhoto}
+                          onClick={() => detailPhotoInputRef.current?.click()}
+                          className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 dark:bg-[#1c1d20] dark:hover:bg-zinc-800 dark:text-zinc-200 dark:border-zinc-700 font-bold text-[11px] flex items-center gap-1 cursor-pointer disabled:opacity-50"
                         >
-                          <img
-                            src={item.img}
-                            alt={item.name}
-                            loading="lazy"
-                            decoding="async"
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                          />
+                          <ImagePlus size={13} className="pointer-events-none" />
+                          <span className="pointer-events-none">
+                            {isUploadingDetailPhoto ? 'กำลังอัปโหลด...' : inspectorImg ? 'เปลี่ยนรูป' : 'อัปโหลดรูปใหม่'}
+                          </span>
                         </button>
+                        {inspectorImg && (
+                          <button
+                            type="button"
+                            onClick={handleRemoveInspectorPhoto}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-[#F28B82] border border-rose-500/25 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 size={12} className="pointer-events-none" />
+                            <span className="pointer-events-none">ลบรูป</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Full Edit Fields: Name + Category */}
+                  <div className="space-y-2.5 text-xs">
+                    <div>
+                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                        ชื่อรายการ <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={inspectorName}
+                        disabled={structureLocked}
+                        onChange={(e) => setInspectorName(e.target.value)}
+                        placeholder="ชื่อรายการอุปกรณ์..."
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60 disabled:cursor-not-allowed"
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                        หมวดหมู่ย่อย / ชั้นวาง
+                      </label>
+                      <select
+                        value={inspectorCategory}
+                        disabled={structureLocked}
+                        onChange={(e) => setInspectorCategory(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        {groups.map((g) => (
+                          <option key={g} value={g}>{g}</option>
+                        ))}
+                        <option value="__custom__">+ สร้างหมวดหมู่ใหม่...</option>
+                      </select>
+                      {inspectorCategory === '__custom__' && (
+                        <input
+                          type="text"
+                          value={inspectorCustomCategory}
+                          disabled={structureLocked}
+                          onChange={(e) => setInspectorCustomCategory(e.target.value)}
+                          placeholder="พิมพ์ชื่อหมวดหมู่ใหม่..."
+                          className="w-full mt-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60"
+                          required
+                        />
                       )}
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-[#E3E3E3] leading-snug truncate">
-                        {idx + 1}. {sanitizeItemName(item.name)}
-                      </h3>
-                      {(item.code || item.no) && (
-                        <span className="text-[11px] text-slate-400 dark:text-[#8E918F] font-mono shrink-0 whitespace-nowrap">
-                          {item.code || `#${item.no}`}
+                    </div>
+
+                    {/* Check Type Switcher + Unit Text & Base Qty */}
+                    {!structureLocked && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setInspectorCheckType('single')}
+                          className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                            inspectorCheckType === 'single'
+                              ? 'bg-blue-500/12 text-blue-700 border-blue-500/40 dark:bg-[#A8C7FA]/15 dark:text-[#A8C7FA]'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#24262a] dark:text-zinc-300 dark:border-zinc-700'
+                          }`}
+                        >
+                          <Hash size={12} className="pointer-events-none" />
+                          <span className="pointer-events-none">ตรวจเช็กรวม</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInspectorCheckType('sub_items')}
+                          className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                            inspectorCheckType === 'sub_items'
+                              ? 'bg-purple-500/12 text-purple-700 border-purple-500/40 dark:bg-purple-500/20 dark:text-purple-300'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-[#24262a] dark:text-zinc-300 dark:border-zinc-700'
+                          }`}
+                        >
+                          <Layers size={12} className="pointer-events-none" />
+                          <span className="pointer-events-none">แยกชิ้นย่อย</span>
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                          จำนวนตั้งต้น / หน่วยนับ
+                        </label>
+                        <input
+                          type="text"
+                          value={inspectorUnitText}
+                          disabled={structureLocked}
+                          onChange={(e) => setInspectorUnitText(e.target.value)}
+                          placeholder="เช่น อย่างละ 2, 1 set"
+                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold disabled:opacity-60 disabled:cursor-not-allowed"
+                        />
+                      </div>
+                      {inspectorCheckType === 'single' ? (
+                        <div>
+                          <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                            ยอดเป้าหมาย (ตัวเลข)
+                          </label>
+                          <input
+                            type="text"
+                            value={inspectorQty}
+                            disabled={structureLocked}
+                            onChange={(e) => setInspectorQty(e.target.value)}
+                            placeholder="1, 2, 5"
+                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold tabular-nums disabled:opacity-60 disabled:cursor-not-allowed"
+                          />
+                        </div>
+                      ) : (
+                        <div className="flex items-end pb-1">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
+                            {inspectorSubExps.length} ชิ้นย่อย · รวม {inspectorSubExps.reduce((a, b) => a + (parseInt(String(b.qty || '1').replace(/\D/g, ''), 10) || 1), 0)} ชิ้น
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* EXP Date Row: Picker + Clear + Save on the SAME ROW */}
+                    {inspectorCheckType === 'single' ? (
+                      <div className="space-y-1.5 pt-2 border-t border-slate-200/80 dark:border-zinc-800/80">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-slate-600 dark:text-zinc-300 font-bold">
+                            วันหมดอายุ (EXP)
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-bold text-blue-600 dark:text-[#A8C7FA]">
+                            <input
+                              type="checkbox"
+                              checked={inspectorNoExp}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setInspectorNoExp(checked);
+                                if (!checked && (inspectorSingleExp === '-' || /^no\s*exp$/i.test(inspectorSingleExp))) {
+                                  setInspectorSingleExp('');
+                                }
+                              }}
+                              className="w-3.5 h-3.5 rounded text-blue-600 cursor-pointer"
+                            />
+                            <span>No EXP</span>
+                          </label>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {inspectorNoExp ? (
+                            <input
+                              type="text"
+                              value={inspectorSingleExp}
+                              onChange={(e) => setInspectorSingleExp(e.target.value)}
+                              placeholder="เช่น - หรือ ไม่ระบุ"
+                              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white text-xs font-bold outline-none focus:border-blue-500"
+                            />
+                          ) : (
+                            <MinimalExpiryDatePicker
+                              resetKey={sel.itemKey}
+                              value={normalizeExpDateToIso(inspectorSingleExp)}
+                              onChange={(val) => setInspectorSingleExp(val)}
+                              onClear={handleClearInspectorExpInline}
+                              hideInlineClear={true}
+                              compact={true}
+                              showQuickPresets={false}
+                              placeholder="เลือกวันหมดอายุ"
+                              className="flex-1 min-w-0"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={handleClearInspectorExpInline}
+                            className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 hover:bg-rose-500/10 text-slate-600 hover:text-rose-600 dark:bg-[#24262a] dark:text-zinc-300 dark:hover:text-[#F28B82] font-bold text-[11px] shrink-0 cursor-pointer whitespace-nowrap"
+                            title="ล้างวันที่หมดอายุ"
+                          >
+                            ล้าง
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSaveInspectorExpInline}
+                            className="h-8 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] text-white dark:text-[#131314] font-bold text-[11px] shrink-0 cursor-pointer whitespace-nowrap"
+                            title="บันทึกวันหมดอายุ"
+                          >
+                            บันทึก
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      /* Sub-items Full Editor (Label, Qty, EXP per sub-item) */
+                      <div className="space-y-2 pt-2 border-t border-slate-200/80 dark:border-zinc-800/80">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-700 dark:text-zinc-200">
+                            จัดการชิ้นย่อย & EXP ({inspectorSubExps.length})
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {!structureLocked && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setInspectorSubExps((prev) => [
+                                    ...prev,
+                                    { id: `sub_${Date.now()}`, label: `เบอร์ ${prev.length + 1}`, date: '', qty: 1, hasNoExp: false },
+                                  ])
+                                }
+                                className="px-2 py-1 rounded-lg bg-blue-500/12 text-blue-700 dark:bg-[#A8C7FA]/15 dark:text-[#A8C7FA] font-bold text-[10.5px] cursor-pointer"
+                              >
+                                + เพิ่มชิ้น
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={handleSaveInspectorExpInline}
+                              className="px-2 py-1 rounded-lg bg-slate-900 dark:bg-[#A8C7FA] text-white dark:text-[#131314] font-bold text-[10.5px] cursor-pointer"
+                            >
+                              บันทึก EXP
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="max-h-44 overflow-y-auto space-y-1.5 pr-0.5">
+                          {inspectorSubExps.map((sub, sIdx) => (
+                            <div
+                              key={sub.id}
+                              className="p-2 rounded-xl bg-slate-50/80 dark:bg-[#24262a] border border-slate-200/80 dark:border-zinc-700/80 space-y-1.5"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={sub.label}
+                                  disabled={structureLocked}
+                                  onChange={(e) =>
+                                    setInspectorSubExps((prev) => prev.map((it) => (it.id === sub.id ? { ...it, label: e.target.value } : it)))
+                                  }
+                                  className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] text-[11px] font-bold text-slate-900 dark:text-white disabled:opacity-60"
+                                />
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={sub.qty}
+                                  disabled={structureLocked}
+                                  onChange={(e) =>
+                                    setInspectorSubExps((prev) => prev.map((it) => (it.id === sub.id ? { ...it, qty: Number(e.target.value) } : it)))
+                                  }
+                                  className="w-12 px-1.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] text-[11px] font-bold text-center tabular-nums disabled:opacity-60"
+                                />
+                                {!structureLocked && inspectorSubExps.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setInspectorSubExps((prev) => prev.filter((it) => it.id !== sub.id))}
+                                    className="p-1 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                                    title="ลบชิ้นย่อย"
+                                  >
+                                    <Minus size={12} className="pointer-events-none" />
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {sub.hasNoExp ? (
+                                  <input
+                                    type="text"
+                                    value={sub.date}
+                                    onChange={(e) =>
+                                      setInspectorSubExps((prev) => prev.map((it) => (it.id === sub.id ? { ...it, date: e.target.value } : it)))
+                                    }
+                                    placeholder="-"
+                                    className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] text-[11px] font-bold"
+                                  />
+                                ) : (
+                                  <MinimalExpiryDatePicker
+                                    resetKey={`${sel.itemKey}_${sIdx}`}
+                                    value={normalizeExpDateToIso(sub.date)}
+                                    onChange={(val) =>
+                                      setInspectorSubExps((prev) => prev.map((it) => (it.id === sub.id ? { ...it, date: val } : it)))
+                                    }
+                                    onClear={() =>
+                                      setInspectorSubExps((prev) => prev.map((it) => (it.id === sub.id ? { ...it, date: '' } : it)))
+                                    }
+                                    compact={true}
+                                    showQuickPresets={false}
+                                    className="flex-1 min-w-0"
+                                  />
+                                )}
+                                <label className="flex items-center gap-1 text-[10px] font-bold text-slate-600 dark:text-zinc-300 shrink-0 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={!!sub.hasNoExp}
+                                    onChange={(e) =>
+                                      setInspectorSubExps((prev) =>
+                                        prev.map((it) =>
+                                          it.id === sub.id
+                                            ? { ...it, hasNoExp: e.target.checked, date: e.target.checked ? '-' : '' }
+                                            : it
+                                        )
+                                      )
+                                    }
+                                    className="w-3 h-3 rounded cursor-pointer"
+                                  />
+                                  <span>No EXP</span>
+                                </label>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Spec & Check Note */}
+                    <div>
+                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                        สเปกเพิ่มเติม / คุณลักษณะเฉพาะ
+                      </label>
+                      <input
+                        type="text"
+                        value={inspectorSpec}
+                        onChange={(e) => setInspectorSpec(e.target.value)}
+                        placeholder="เช่น ชุดพร้อมใช้, ขนาดมาตรฐาน"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                        หมายเหตุตรวจเช็ก / อาการชำรุด
+                      </label>
+                      <input
+                        type="text"
+                        value={selCheck?.note && selCheck.note.startsWith('PSI:') ? '' : (selCheck?.note || '')}
+                        onChange={(e) => onUpdateNote(sel.itemKey, e.target.value)}
+                        placeholder="พิมพ์หมายเหตุหรือปัญหาที่พบ..."
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Sticky Tonal Action Footer: Save All + Delete (Respecting Admin Lock) */}
+                <div className="inspector-tonal-footer px-3.5 py-2.5 bg-slate-50/90 dark:bg-[#18191c] border-t border-slate-200/80 dark:border-zinc-800/80 flex items-center justify-between gap-2 shrink-0">
+                  {canDelete && onDeleteItem ? (
+                    inspectorConfirmDelete ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInspectorConfirmDelete(false);
+                            onDeleteItem(type, sel.id || sel.itemKey);
+                          }}
+                          className="px-2.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs cursor-pointer"
+                        >
+                          ยืนยันลบ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInspectorConfirmDelete(false)}
+                          className="px-2 py-2 rounded-xl bg-slate-200 dark:bg-zinc-700 text-slate-700 dark:text-zinc-200 font-bold text-xs cursor-pointer"
+                        >
+                          ยกเลิก
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setInspectorConfirmDelete(true)}
+                        className="px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-[#F28B82] border border-rose-500/25 font-bold text-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+                        title="ลบรายการนี้"
+                      >
+                        <Trash2 size={14} className="pointer-events-none" />
+                        <span className="pointer-events-none">ลบรายการนี้</span>
+                      </button>
+                    )
+                  ) : (
+                    <span />
+                  )}
+
+                  {onEditItem && (
+                    <button
+                      type="submit"
+                      className="flex-1 py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                    >
+                      <Save size={14} className="pointer-events-none" />
+                      <span className="pointer-events-none">บันทึกการเปลี่ยนแปลง</span>
+                    </button>
+                  )}
+                </div>
+              </form>
+            );
+          })()}
+        </div>
+
+        {/* Left Column on Desktop (Items Grid 2-3 cols on bg-slate-50/80) */}
+        <div className="order-2 lg:order-1 lg:col-span-8 min-w-0 bg-slate-50/80 dark:bg-[#131314] rounded-2xl p-2 sm:p-3 border border-slate-200/80 dark:border-white/10">
+          {/* Card-Style Category Check Selector (หมวดหมู่ตรวจเช็กแบบการ์ด) */}
+          {groups.length > 0 && (
+            <div className="space-y-1.5 mb-3">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[11px] font-bold text-slate-500 dark:text-[#8E918F] uppercase tracking-wider flex items-center gap-1.5">
+                  <span>หมวดหมู่ตรวจเช็ก</span>
+                  <span className="px-1.5 py-0.2 rounded-md bg-slate-200 dark:bg-[#282A2C] text-[10px] font-bold">
+                    {groups.length} หมวด
+                  </span>
+                </span>
+                <span className="text-[11px] font-semibold text-slate-400 dark:text-[#8E918F] tabular-nums">
+                  แตะการ์ดเพื่อตรวจทีละหมวด
+                </span>
+              </div>
+
+              <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none snap-x">
+                {/* Card "ทั้งหมด" */}
+                {(() => {
+                  const isSelected = selectedGroup === 'all';
+                  const total = allItems.length;
+                  const checked = allItems.filter((i) => getItemWeekStatus(i) !== '').length;
+                  const defective = allItems.filter((i) => getItemWeekStatus(i) === 'defective').length;
+                  const isAllOk = checked === total && defective === 0 && total > 0;
+
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedGroup('all')}
+                      className={`snap-start shrink-0 min-w-[130px] sm:min-w-[145px] p-2.5 rounded-xl border text-left transition-colors duration-150 cursor-pointer active:scale-95 flex flex-col justify-between gap-1.5 ${
+                        isSelected
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-md ring-2 ring-blue-400/40'
+                          : isAllOk
+                          ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/40 text-slate-800 dark:text-[#E3E3E3] hover:border-blue-400'
+                          : defective > 0
+                          ? 'bg-rose-50/70 dark:bg-rose-950/20 border-rose-200 dark:border-rose-800/40 text-slate-800 dark:text-[#E3E3E3] hover:border-blue-400'
+                          : 'bg-white dark:bg-[#1E1F20] border-slate-200 dark:border-white/10 text-slate-800 dark:text-[#E3E3E3] hover:border-blue-400'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 w-full">
+                        <span className={`text-xs font-bold truncate ${isSelected ? 'text-white' : ''}`}>
+                          ทั้งหมด
+                        </span>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded-md font-extrabold tabular-nums whitespace-nowrap shrink-0 ${
+                            isSelected
+                              ? 'bg-white/20 text-white'
+                              : isAllOk
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-[#81C995]'
+                              : defective > 0
+                              ? 'bg-rose-500/15 text-rose-700 dark:text-[#F28B82]'
+                              : 'bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5]'
+                          }`}
+                        >
+                          {checked}/{total}
+                        </span>
+                      </div>
+                      <div className="w-full flex items-center justify-between text-[10px] opacity-80 tabular-nums">
+                        <span>{isAllOk ? '✓ ครบแล้ว' : defective > 0 ? `⚠️ ชำรุด ${defective}` : `รอ ${total - checked}`}</span>
+                        <span>{Math.round((checked / (total || 1)) * 100)}%</span>
+                      </div>
+                    </button>
+                  );
+                })()}
+
+                {/* Cards for each Group */}
+                {groups.map((grp) => {
+                  const isSelected = selectedGroup === grp;
+                  const grpItems = allItems.filter((i) => i.groupName === grp);
+                  const total = grpItems.length;
+                  const checked = grpItems.filter((i) => getItemWeekStatus(i) !== '').length;
+                  const defective = grpItems.filter((i) => getItemWeekStatus(i) === 'defective').length;
+                  const isAllOk = checked === total && defective === 0 && total > 0;
+
+                  return (
+                    <button
+                      key={grp}
+                      type="button"
+                      onClick={() => setSelectedGroup(grp)}
+                      className={`snap-start shrink-0 min-w-[140px] sm:min-w-[160px] p-2.5 rounded-xl border text-left transition-colors duration-150 cursor-pointer active:scale-95 flex flex-col justify-between gap-1.5 ${
+                        isSelected
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-md ring-2 ring-blue-400/40'
+                          : isAllOk
+                          ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/40 text-slate-800 dark:text-[#E3E3E3] hover:border-blue-400'
+                          : defective > 0
+                          ? 'bg-rose-50/70 dark:bg-rose-950/20 border-rose-200 dark:border-rose-800/40 text-slate-800 dark:text-[#E3E3E3] hover:border-blue-400'
+                          : 'bg-white dark:bg-[#1E1F20] border-slate-200 dark:border-white/10 text-slate-800 dark:text-[#E3E3E3] hover:border-blue-400'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 w-full">
+                        <span className={`text-xs font-bold truncate ${isSelected ? 'text-white' : ''}`} title={grp}>
+                          {grp}
+                        </span>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded-md font-extrabold tabular-nums whitespace-nowrap shrink-0 ${
+                            isSelected
+                              ? 'bg-white/20 text-white'
+                              : isAllOk
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-[#81C995]'
+                              : defective > 0
+                              ? 'bg-rose-500/15 text-rose-700 dark:text-[#F28B82]'
+                              : 'bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5]'
+                          }`}
+                        >
+                          {checked}/{total}
+                        </span>
+                      </div>
+                      <div className="w-full flex items-center justify-between text-[10px] opacity-80 tabular-nums">
+                        <span>{isAllOk ? '✓ ครบแล้ว' : defective > 0 ? `⚠️ ชำรุด ${defective}` : `รอ ${total - checked}`}</span>
+                        <span>{Math.round((checked / (total || 1)) * 100)}%</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 items-start">
+            {filteredItems.length === 0 ? (
+              <div className="col-span-full w-full p-6 text-center bg-white dark:bg-[#1E1F20] rounded-xl border border-slate-200 dark:border-white/10 text-slate-500 dark:text-[#8E918F] text-xs md:text-sm">
+                ไม่พบรายการอุปกรณ์ตรงตามคำค้นหา
+              </div>
+            ) : (
+              filteredItems.map((item, idx) => {
+                const check = checks[item.itemKey];
+                const weekVal = check?.weekVals?.[selectedWeek];
+
+                const classification = getItemQuantityClassification(item);
+                const isType1 = classification.isType1;
+                const isType2 = classification.isType2;
+                const targetTotalQty = classification.totalQty;
+                const subItems = isType2 ? classification.subItems : [];
+                const hasMultipleSubItems = isType2;
+                const subStatuses = parseSubItemStatuses(weekVal, classification.subQuantities);
+
+                let currentCount: number | null = null;
+                if (weekVal !== undefined && String(weekVal).trim() !== '') {
+                  if (weekVal.includes(',')) {
+                    const parts = weekVal.split(',').map((p) => p.trim());
+                    currentCount = parts.filter((p) => p === '1' || p === '✓' || parseInt(p, 10) > 0).length;
+                  } else {
+                    const parsed = parseInt(String(weekVal).replace(/\D/g, ''), 10);
+                    currentCount = isNaN(parsed) ? (weekVal === '✗' ? 0 : null) : parsed;
+                  }
+                }
+
+                const isCountOk = currentCount !== null && currentCount >= targetTotalQty;
+                const isCountPartial = currentCount !== null && currentCount > 0 && currentCount < targetTotalQty;
+                const isCountZero = currentCount === 0;
+                const hasWeekVal = weekVal !== undefined && String(weekVal).trim() !== '';
+
+                const isOk = isType2
+                  ? (hasWeekVal ? subStatuses.every((s, i) => s === String(classification.subQuantities[i] || 1)) : false)
+                  : isType1
+                  ? isCountOk
+                  : (hasWeekVal && weekVal !== '0' && weekVal !== '✗');
+                const isBad = isType2
+                  ? (hasWeekVal ? subStatuses.some((s, i) => s === '0' || s === '✗' || (s !== '' && s !== String(classification.subQuantities[i] || 1))) : false)
+                  : isType1
+                  ? isCountZero || isCountPartial
+                  : (weekVal === '0' || weekVal === '✗');
+
+                const currentExp = check?.exp || item.exp || '';
+                const subExps = parseSubExps(currentExp);
+                const cleanExp = String(currentExp || '').trim();
+                const hasValidExp = Boolean(cleanExp && cleanExp !== '-' && !/^no\s*exp$/i.test(cleanExp));
+                const isIsoDateExp = /^\d{4}-\d{2}-\d{2}$/.test(cleanExp);
+                const isEditingThisExp = editingExpItemKey === item.itemKey;
+                const isItemMenuOpen = openItemMenuKey === item.itemKey;
+                const isExpanded = !!expandedMultiItems[item.itemKey];
+                const passedSubCount = subStatuses.filter((s, i) => s === String(classification.subQuantities[i] || 1)).length;
+                const isCardSelected = activeSelectedEntry?.item.itemKey === item.itemKey;
+
+                const handleSetCount = (newCount: number) => {
+                  const safeCount = Math.max(0, newCount);
+                  const result = safeCount >= targetTotalQty ? 'ปกติ' : 'ผิดปกติ';
+                  onToggleCheck(item.itemKey, result, item.name, selectedWeek, true, String(safeCount));
+                };
+
+                const handleToggleSubItem = (subIdx: number, targetStatus: string) => {
+                  const nextStatuses = [...subStatuses];
+                  const subInfo = getItemSubItemsInfo(item);
+                  const realTarget = String(subInfo.quantities[subIdx] || 1);
+                  const currentVal = String(nextStatuses[subIdx] || '').trim();
+                  const isAlreadyThisTarget =
+                    targetStatus === '0'
+                      ? currentVal === '0' || currentVal === '✗' || (currentVal !== '' && currentVal !== realTarget)
+                      : currentVal === targetStatus;
+
+                  nextStatuses[subIdx] = isAlreadyThisTarget ? '' : targetStatus;
+
+                  const cleaned = nextStatuses.map((s, i) => {
+                    const trimmed = String(s || '').trim();
+                    if (!trimmed) return '';
+                    const subTarget = String(subInfo.quantities[i] || 1);
+                    return (trimmed === '0' || trimmed === '✗') ? '0' : subTarget;
+                  });
+
+                  if (cleaned.every((s) => s === '')) {
+                    onToggleCheck(item.itemKey, '', item.name, selectedWeek, true, '');
+                    return;
+                  }
+
+                  const combinedStr = cleaned.join(', ');
+                  const hasProblem = cleaned.some((s, i) => {
+                    const subTarget = String(subInfo.quantities[i] || 1);
+                    return s === '0' || (s !== '' && s !== subTarget);
+                  });
+                  onToggleCheck(item.itemKey, hasProblem ? 'ผิดปกติ' : 'ปกติ', item.name, selectedWeek, true, combinedStr);
+                };
+
+                const handleMasterAllOk = () => {
+                  const subInfo = getItemSubItemsInfo(item);
+                  const allOk = subInfo.quantities.map((q) => String(q)).join(', ');
+                  onToggleCheck(item.itemKey, 'ปกติ', item.name, selectedWeek, true, allOk);
+                };
+
+                const handleMasterAllBad = () => {
+                  const allBad = Array(subItems.length).fill('0').join(', ');
+                  onToggleCheck(item.itemKey, 'ผิดปกติ', item.name, selectedWeek, true, allBad);
+                };
+
+                const isO2Tank =
+                  (item.name.toLowerCase().includes('o2') ||
+                    item.name.toLowerCase().includes('oxygen') ||
+                    item.name.includes('ออกซิเจน')) &&
+                  (item.name.toLowerCase().includes('tank') || item.name.includes('ถัง'));
+
+                return (
+                  <div
+                    key={item.itemKey}
+                    onClick={() => {
+                      handleSelectCard(item.itemKey);
+                      if (isOk) {
+                        onToggleCheck(item.itemKey, '', item.name, selectedWeek, true, '');
+                      } else if (isType2) {
+                        handleMasterAllOk();
+                      } else if (isType1) {
+                        handleSetCount(targetTotalQty);
+                      } else {
+                        onToggleCheck(item.itemKey, 'ปกติ', item.name, selectedWeek, true, getRealTargetCheckValue(item));
+                      }
+                    }}
+                    className={`w-full px-3 py-2.5 rounded-xl border transition-colors duration-150 space-y-2 text-slate-900 dark:text-zinc-100 relative cursor-pointer select-none ${
+                      isOk
+                        ? 'bg-emerald-50/75 border-emerald-300/80 dark:bg-emerald-950/30 dark:border-emerald-800/60'
+                        : isBad && isCountPartial
+                        ? 'bg-white dark:bg-zinc-900 border-amber-300 dark:border-amber-500/40 hover:border-blue-400'
+                        : isBad
+                        ? 'bg-white dark:bg-zinc-900 border-rose-300 dark:border-rose-500/40 hover:border-blue-400'
+                        : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 hover:border-blue-400 dark:hover:border-[#A8C7FA]/60'
+                    } ${
+                      isCardSelected
+                        ? 'ring-2 ring-blue-500/70 dark:ring-[#A8C7FA]/70 z-10'
+                        : ''
+                    }`}
+                  >
+                    {/* Card Header: Thumbnail + Numbered Title + Top-Right Check & Overflow */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        {item.img ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onZoomImage?.(item.img!);
+                            }}
+                            className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 dark:border-white/10 shrink-0 cursor-pointer hover:opacity-85"
+                            title="ดูรูปภาพ"
+                          >
+                            <img
+                              src={item.img}
+                              alt={item.name}
+                              loading="lazy"
+                              decoding="async"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                        ) : (
+                          <div className="w-9 h-9 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] flex items-center justify-center text-slate-400 dark:text-[#8E918F] shrink-0 text-xs font-bold tabular-nums">
+                            {idx + 1}
+                          </div>
+                        )}
+
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-[#E3E3E3] leading-snug line-clamp-2">
+                            {item.img ? `${idx + 1}. ` : ''}{sanitizeItemName(item.name)}
+                          </h3>
+
+                          <div className="flex items-center gap-2 flex-wrap text-[11px] leading-tight">
+                            {!hasMultipleSubItems && (
+                              isEditingThisExp ? (
+                                <div
+                                  data-exp-editor-key={item.itemKey}
+                                  className="flex items-center gap-2 shrink-0 flex-nowrap py-0.5 max-w-full"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <MinimalExpiryDatePicker
+                                    value={isIsoDateExp ? cleanExp : ''}
+                                    onChange={(val) => onUpdateNote(item.itemKey, val ? `EXP:${val}` : 'EXP:-')}
+                                    onClear={() => {
+                                      onUpdateNote(item.itemKey, 'EXP:-');
+                                      setEditingExpItemKey(null);
+                                    }}
+                                    compact={true}
+                                    showQuickPresets={false}
+                                    placeholder="เลือกวันหมดอายุ"
+                                    className="flex-1 min-w-0"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setEditingExpItemKey(null);
+                                    }}
+                                    className="h-8 px-2.5 rounded-lg bg-slate-900 dark:bg-[#A8C7FA] text-white dark:text-[#131314] font-bold hover:opacity-90 cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 relative z-10"
+                                    title="เสร็จสิ้น"
+                                  >
+                                    <Check size={12} strokeWidth={2.5} />
+                                    <span>เสร็จสิ้น</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  data-exp-editor-key={item.itemKey}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleSelectCard(item.itemKey, true, false);
+                                    setEditingExpItemKey(item.itemKey);
+                                  }}
+                                  className={`text-left cursor-pointer hover:underline tabular-nums transition-colors ${
+                                    hasValidExp
+                                      ? 'text-rose-600 dark:text-[#F28B82] font-semibold'
+                                      : 'text-slate-400 dark:text-[#8E918F] hover:text-blue-600 dark:hover:text-[#A8C7FA]'
+                                  }`}
+                                  title="แตะเพื่อแก้ไขวันหมดอายุ (EXP)"
+                                >
+                                  {hasValidExp
+                                    ? `EXP ${isIsoDateExp ? formatDisplayDmy(cleanExp) : cleanExp}`
+                                    : '+ EXP'}
+                                </button>
+                              )
+                            )}
+
+                            {hasMultipleSubItems && (
+                              <button
+                                type="button"
+                                data-subitems-key={item.itemKey}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const nextOpen = !isExpanded;
+                                  handleSelectCard(item.itemKey, false, true);
+                                  setExpandedMultiItems(nextOpen ? { [item.itemKey]: true } : {});
+                                }}
+                                className="inline-flex items-center gap-1 text-slate-500 dark:text-[#C4C7C5] hover:text-blue-600 dark:hover:text-[#A8C7FA] font-semibold cursor-pointer tabular-nums"
+                              >
+                                <span>ย่อย {passedSubCount}/{subItems.length}</span>
+                                {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0" data-item-menu-root="true" onClick={(e) => e.stopPropagation()}>
+                        <span
+                          className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 pointer-events-none ${
+                            isOk
+                              ? 'bg-emerald-100/90 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400'
+                              : 'border border-slate-200/80 dark:border-zinc-700/70 text-transparent'
+                          }`}
+                          aria-label={isOk ? 'ตรวจผ่านแล้ว' : undefined}
+                          aria-hidden={!isOk}
+                        >
+                          <Check size={12} strokeWidth={2.75} />
+                        </span>
+                        <div className="relative lg:hidden">
+                          <button
+                            type="button"
+                            onClick={() => setOpenItemMenuKey(isItemMenuOpen ? null : item.itemKey)}
+                            aria-label={`ตัวเลือก: ${item.name}`}
+                            className="w-7 h-7 rounded-lg hover:bg-slate-100 dark:hover:bg-[#282A2C] text-slate-400 hover:text-slate-700 dark:hover:text-[#E3E3E3] flex items-center justify-center transition cursor-pointer"
+                            title="แก้ไข / ลบ"
+                          >
+                            <MoreVertical size={14} />
+                          </button>
+
+                        {isItemMenuOpen && (
+                          <div className="absolute right-0 top-8 z-30 w-40 rounded-xl bg-white dark:bg-[#282A2C] border border-slate-200 dark:border-white/15 shadow-lg py-1 text-xs font-bold text-slate-800 dark:text-[#E3E3E3] animate-in fade-in duration-100">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenItemMenuKey(null);
+                                handleOpenEditModal(item as any);
+                              }}
+                              className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                            >
+                              <Pencil size={13} />
+                              <span>แก้ไขรายละเอียด</span>
+                            </button>
+
+                            {!hasMultipleSubItems && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenItemMenuKey(null);
+                                  handleSelectCard(item.itemKey, true, false);
+                                  setEditingExpItemKey(item.itemKey);
+                                }}
+                                className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                              >
+                                <FileText size={13} />
+                                <span>แก้ไขวันหมดอายุ</span>
+                              </button>
+                            )}
+
+                            {canDelete && onDeleteItem && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenItemMenuKey(null);
+                                  onDeleteItem(type, item.id || item.itemKey);
+                                }}
+                                className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-500/15 text-rose-600 dark:text-[#F28B82] border-t border-slate-100 dark:border-white/10 mt-0.5 pt-1.5 cursor-pointer"
+                              >
+                                <Trash2 size={13} />
+                                <span>ลบรายการ</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Stepper (Type 1) + Quick Pass / Defective Buttons */}
+                    <div
+                      className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-slate-100 dark:border-white/10 relative z-10"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {!isType1 && (
+                        <span className="text-[11px] text-slate-500 dark:text-[#8E918F] truncate">
+                          {item.unitText || item.qty || '1 ชิ้น'}
                         </span>
                       )}
                     </div>
 
-                    {/* Line 2: Tap-to-Edit EXP + Inline Stepper / Sub-item toggle */}
-                    <div className="flex items-center gap-2.5 flex-wrap text-[11px] leading-tight">
-                      {!hasMultipleSubItems && (
-                        isEditingThisExp ? (
-                          <div className="flex items-center gap-1 flex-wrap py-0.5">
-                            <MinimalExpiryDatePicker
-                              value={isIsoDateExp ? cleanExp : ''}
-                              onChange={(val) => onUpdateNote(item.itemKey, val ? `EXP:${val}` : 'EXP:-')}
-                              onClear={() => {
-                                onUpdateNote(item.itemKey, 'EXP:-');
-                                setEditingExpItemKey(null);
-                              }}
-                              compact={true}
-                              showQuickPresets={false}
-                              placeholder="เลือกวันหมดอายุ"
-                              className="min-w-[165px]"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setEditingExpItemKey(null)}
-                              className="h-7 px-2 rounded-lg bg-slate-100 dark:bg-[#282A2C] text-slate-700 dark:text-[#E3E3E3] font-bold hover:bg-slate-200 dark:hover:bg-[#333537] cursor-pointer"
-                              title="เสร็จสิ้น"
-                            >
-                              <Check size={12} />
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setEditingExpItemKey(item.itemKey)}
-                            className={`text-left cursor-pointer hover:underline tabular-nums transition-colors ${
-                              hasValidExp
-                                ? 'text-rose-600 dark:text-[#F28B82] font-semibold'
-                                : 'text-slate-400 dark:text-[#8E918F] hover:text-blue-600 dark:hover:text-[#A8C7FA]'
-                            }`}
-                            title="แตะเพื่อแก้ไขวันหมดอายุ (EXP)"
-                          >
-                            {hasValidExp
-                              ? `EXP: ${isIsoDateExp ? formatDisplayDmy(cleanExp) : cleanExp}`
-                              : '+ EXP'}
-                          </button>
-                        )
-                      )}
-
-                      {isType1 && (
-                        <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-[#282A2C] rounded-lg p-0.5 border border-slate-200/80 dark:border-white/10">
-                          <button
-                            type="button"
-                            disabled={currentCount === 0}
-                            onClick={() => handleSetCount(Math.max(0, (currentCount ?? targetTotalQty) - 1))}
-                            className="w-5 h-5 rounded bg-white dark:bg-[#1E1F20] disabled:opacity-35 flex items-center justify-center font-bold text-slate-700 dark:text-[#E3E3E3] cursor-pointer"
-                            title="ลดจำนวน"
-                          >
-                            -
-                          </button>
-                          <span className="px-1.5 tabular-nums font-bold text-[11px]">
-                            <span
-                              className={
-                                isCountOk
-                                  ? 'text-emerald-700 dark:text-[#81C995]'
-                                  : isCountPartial
-                                  ? 'text-amber-600 dark:text-[#FDD663]'
-                                  : isCountZero
-                                  ? 'text-rose-600 dark:text-[#F28B82]'
-                                  : 'text-slate-800 dark:text-[#E3E3E3]'
-                              }
-                            >
-                              {currentCount !== null ? currentCount : '-'}
-                            </span>
-                            <span className="text-slate-400 dark:text-[#8E918F]">/{targetTotalQty}</span>
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleSetCount((currentCount ?? 0) + 1)}
-                            className="w-5 h-5 rounded bg-white dark:bg-[#1E1F20] flex items-center justify-center font-bold text-slate-700 dark:text-[#E3E3E3] cursor-pointer"
-                            title="เพิ่มจำนวน"
-                          >
-                            +
-                          </button>
-                        </div>
-                      )}
-
-                      {hasMultipleSubItems && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedMultiItems((prev) => ({
-                              ...prev,
-                              [item.itemKey]: !prev[item.itemKey],
-                            }))
-                          }
-                          className="inline-flex items-center gap-1 text-slate-500 dark:text-[#C4C7C5] hover:text-blue-600 dark:hover:text-[#A8C7FA] font-semibold cursor-pointer tabular-nums"
-                        >
-                          <span>รายการย่อย {passedSubCount}/{subItems.length}</span>
-                          {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Right: Compact Icon Status Buttons (✓ / ✕) + Overflow (⋮) */}
-                  <div className="flex items-center gap-1 shrink-0" data-item-menu-root="true">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (hasMultipleSubItems) handleMasterAllOk();
-                        else if (isType1) handleSetCount(targetTotalQty);
-                        else onToggleCheck(item.itemKey, 'ปกติ', item.name, selectedWeek);
-                      }}
-                      aria-label={`ปกติ: ${item.name}`}
-                      title="ปกติ"
-                      className={`w-9 h-9 rounded-lg border flex items-center justify-center transition cursor-pointer active:scale-95 ${
-                        isOk
-                          ? 'bg-emerald-500/15 text-emerald-700 border-emerald-500/35 dark:text-[#81C995] dark:border-emerald-500/40'
-                          : 'bg-slate-50 dark:bg-[#282A2C] text-slate-500 dark:text-[#C4C7C5] border-slate-200 dark:border-white/10 hover:text-emerald-700 dark:hover:text-[#81C995] hover:border-emerald-300'
-                      }`}
-                    >
-                      <Check size={15} strokeWidth={2.5} />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (hasMultipleSubItems) handleMasterAllBad();
-                        else if (isType1) handleSetCount(0);
-                        else onToggleCheck(item.itemKey, 'ผิดปกติ', item.name, selectedWeek);
-                      }}
-                      aria-label={`มีปัญหา: ${item.name}`}
-                      title="มีปัญหา"
-                      className={`w-9 h-9 rounded-lg border flex items-center justify-center transition cursor-pointer active:scale-95 ${
-                        isBad
-                          ? 'bg-rose-500/15 text-rose-700 border-rose-500/35 dark:text-[#F28B82] dark:border-rose-500/40'
-                          : 'bg-slate-50 dark:bg-[#282A2C] text-slate-500 dark:text-[#C4C7C5] border-slate-200 dark:border-white/10 hover:text-rose-700 dark:hover:text-[#F28B82] hover:border-rose-300'
-                      }`}
-                    >
-                      <X size={15} strokeWidth={2.5} />
-                    </button>
-
-                    <div className="relative">
-                      <button
-                        type="button"
-                        onClick={() => setOpenItemMenuKey(isItemMenuOpen ? null : item.itemKey)}
-                        aria-label={`ตัวเลือก: ${item.name}`}
-                        className="w-8 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-[#282A2C] text-slate-400 hover:text-slate-700 dark:hover:text-[#E3E3E3] flex items-center justify-center transition cursor-pointer"
-                        title="แก้ไข / ลบ"
+                    {/* Collapsible Sub-Items List */}
+                    {hasMultipleSubItems && isExpanded && (
+                      <div
+                        data-subitems-key={item.itemKey}
+                        className="grid grid-cols-1 gap-1 pt-1.5 border-t border-slate-100 dark:border-white/10"
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        <MoreVertical size={15} />
-                      </button>
+                        {subItems.map((subLabel, sIdx) => {
+                          const subInfo = getItemSubItemsInfo(item);
+                          const subTarget = String(subInfo.quantities[sIdx] || 1);
+                          const status = subStatuses[sIdx];
+                          const isSubOk = status === subTarget;
+                          const isSubBad = status === '0' || status === '✗' || (status !== '' && status !== subTarget);
+                          const matchedSubExp = (
+                            subExps[sIdx]?.date ||
+                            subExps.find((s) => s.label?.includes(subLabel))?.date ||
+                            ''
+                          ).trim();
+                          const hasSubExp = Boolean(
+                            matchedSubExp &&
+                            matchedSubExp !== '-' &&
+                            !/^no\s*exp$/i.test(matchedSubExp)
+                          );
 
-                      {isItemMenuOpen && (
-                        <div className="absolute right-0 top-10 z-30 w-40 rounded-xl bg-white dark:bg-[#282A2C] border border-slate-200 dark:border-white/15 shadow-lg py-1 text-xs font-bold text-slate-800 dark:text-[#E3E3E3] animate-in fade-in duration-100">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOpenItemMenuKey(null);
-                              handleOpenEditModal(item as any);
-                            }}
-                            className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
-                          >
-                            <Pencil size={13} />
-                            <span>แก้ไขรายละเอียด</span>
-                          </button>
-
-                          {!hasMultipleSubItems && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenItemMenuKey(null);
-                                setEditingExpItemKey(item.itemKey);
-                              }}
-                              className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                          return (
+                            <div
+                              key={sIdx}
+                              className={`px-2.5 py-1 rounded-lg border flex items-center justify-between gap-2 bg-slate-50 dark:bg-[#282A2C] ${
+                                isSubBad
+                                  ? 'border-rose-300 dark:border-rose-500/40'
+                                  : isSubOk
+                                  ? 'border-emerald-300 dark:border-emerald-500/40'
+                                  : 'border-slate-200 dark:border-white/10'
+                              }`}
                             >
-                              <FileText size={13} />
-                              <span>แก้ไขวันหมดอายุ</span>
-                            </button>
-                          )}
+                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                <span className="font-bold text-xs text-slate-800 dark:text-[#E3E3E3] truncate" title={subLabel}>
+                                  {subLabel}
+                                </span>
+                                {hasSubExp && (
+                                  <span className="text-[10px] text-rose-600 dark:text-[#F28B82] font-semibold truncate">
+                                    · {matchedSubExp}
+                                  </span>
+                                )}
+                              </div>
 
-                          {canDelete && onDeleteItem && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenItemMenuKey(null);
-                                onDeleteItem(type, item.id || item.itemKey);
-                              }}
-                              className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-500/15 text-rose-600 dark:text-[#F28B82] border-t border-slate-100 dark:border-white/10 mt-0.5 pt-1.5 cursor-pointer"
-                            >
-                              <Trash2 size={13} />
-                              <span>ลบรายการ</span>
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const sInfo = getItemSubItemsInfo(item);
+                                    handleToggleSubItem(sIdx, String(sInfo.quantities[sIdx] || 1));
+                                  }}
+                                  className={`w-6 h-6 rounded flex items-center justify-center cursor-pointer transition-colors duration-100 select-none border ${
+                                    isSubOk
+                                      ? 'bg-emerald-500/15 text-emerald-700 border-emerald-500/30 dark:text-[#81C995]'
+                                      : 'bg-white dark:bg-[#1E1F20] border-slate-200 dark:border-white/10 text-slate-500 dark:text-[#C4C7C5]'
+                                  }`}
+                                  title={`ปกติ (${subTarget})`}
+                                >
+                                  <Check size={11} strokeWidth={2.5} className="pointer-events-none" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleToggleSubItem(sIdx, '0');
+                                  }}
+                                  className={`w-6 h-6 rounded flex items-center justify-center cursor-pointer transition-colors duration-100 select-none border ${
+                                    isSubBad
+                                      ? 'bg-rose-500/15 text-rose-700 border-rose-500/30 dark:text-[#F28B82]'
+                                      : 'bg-white dark:bg-[#1E1F20] border-slate-200 dark:border-white/10 text-slate-500 dark:text-[#C4C7C5]'
+                                  }`}
+                                  title="มีปัญหา/ขาด"
+                                >
+                                  <X size={11} strokeWidth={2.5} className="pointer-events-none" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
 
-                {/* Collapsible Sub-Items List */}
-                {hasMultipleSubItems && isExpanded && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1.5 border-t border-slate-100 dark:border-white/10">
-                    {subItems.map((subLabel, sIdx) => {
-                      const subInfo = getItemSubItemsInfo(item);
-                      const subTarget = String(subInfo.quantities[sIdx] || 1);
-                      const status = subStatuses[sIdx];
-                      const isSubOk = status === subTarget;
-                      const isSubBad = status === '0' || status === '✗' || (status !== '' && status !== subTarget);
-                      const matchedSubExp = (
-                        subExps[sIdx]?.date ||
-                        subExps.find((s) => s.label?.includes(subLabel))?.date ||
-                        ''
-                      ).trim();
-                      const hasSubExp = Boolean(
-                        matchedSubExp &&
-                        matchedSubExp !== '-' &&
-                        !/^no\s*exp$/i.test(matchedSubExp)
-                      );
+                    {/* O2 Tank PSI Input */}
+                    {isO2Tank && (() => {
+                      const currentWkVal = check?.weekVals?.[selectedWeek] || '';
+                      const parts = currentWkVal.split(',').map((p) => p.replace(/\D/g, ''));
+                      const psi1 = parts[0] || '';
+                      const psi2 = parts[1] || '';
+
+                      const handleUpdateO2 = (p1: string, p2: string) => {
+                        const clean1 = p1.slice(0, 4);
+                        const clean2 = p2.slice(0, 4);
+                        const combined = `${clean1}, ${clean2}`;
+                        const num1 = parseInt(clean1, 10);
+                        const num2 = parseInt(clean2, 10);
+                        const isLow1 = clean1 !== '' && num1 < 500;
+                        const isLow2 = clean2 !== '' && num2 < 500;
+                        const hasProblem = isLow1 || isLow2;
+                        const res: 'ปกติ' | 'ผิดปกติ' = hasProblem ? 'ผิดปกติ' : 'ปกติ';
+                        onToggleCheck(item.itemKey, res, item.name, selectedWeek, true, combined);
+                      };
+
+                      const num1 = psi1 !== '' ? parseInt(psi1, 10) : NaN;
+                      const num2 = psi2 !== '' ? parseInt(psi2, 10) : NaN;
+                      const isLow1 = !isNaN(num1) && num1 < 500;
+                      const isLow2 = !isNaN(num2) && num2 < 500;
 
                       return (
-                        <div
-                          key={sIdx}
-                          className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-2 bg-slate-50 dark:bg-[#282A2C] ${
-                            isSubBad
-                              ? 'border-rose-300 dark:border-rose-500/40'
-                              : isSubOk
-                              ? 'border-emerald-300 dark:border-emerald-500/40'
-                              : 'border-slate-200 dark:border-white/10'
-                          }`}
-                        >
-                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                            <span className="font-bold text-xs text-slate-800 dark:text-[#E3E3E3] truncate" title={subLabel}>
-                              {subLabel}
-                            </span>
-                            {hasSubExp && (
-                              <span className="text-[10px] text-rose-600 dark:text-[#F28B82] font-semibold hidden sm:inline truncate">
-                                · {matchedSubExp}
+                        <div className="pt-1.5 border-t border-slate-100 dark:border-white/10 grid grid-cols-2 gap-2" onClick={(e) => e.stopPropagation()}>
+                          <div>
+                            <input
+                              type="number"
+                              max="9999"
+                              maxLength={4}
+                              value={psi1}
+                              onChange={(e) => {
+                                const val = e.target.value.replace(/[^0-9]/g, '').slice(0, 4);
+                                handleUpdateO2(val, psi2);
+                              }}
+                              placeholder="ถัง 1 (PSI)"
+                              className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-xs font-bold text-center text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA]"
+                            />
+                            {isLow1 && (
+                              <span className="text-[10px] text-rose-500 dark:text-[#F28B82] font-bold block mt-0.5">
+                                ต่ำกว่า 500 PSI
                               </span>
                             )}
                           </div>
-
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const sInfo = getItemSubItemsInfo(item);
-                                handleToggleSubItem(sIdx, String(sInfo.quantities[sIdx] || 1));
+                          <div>
+                            <input
+                              type="number"
+                              max="9999"
+                              maxLength={4}
+                              value={psi2}
+                              onChange={(e) => {
+                                const val = e.target.value.replace(/[^0-9]/g, '').slice(0, 4);
+                                handleUpdateO2(psi1, val);
                               }}
-                              className={`w-7 h-7 rounded-md flex items-center justify-center cursor-pointer transition border ${
-                                isSubOk
-                                  ? 'bg-emerald-500/15 text-emerald-700 border-emerald-500/30 dark:text-[#81C995]'
-                                  : 'bg-white dark:bg-[#1E1F20] border-slate-200 dark:border-white/10 text-slate-500 dark:text-[#C4C7C5]'
-                              }`}
-                              title={`ปกติ (${subTarget})`}
-                            >
-                              <Check size={12} strokeWidth={2.5} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleSubItem(sIdx, '0')}
-                              className={`w-7 h-7 rounded-md flex items-center justify-center cursor-pointer transition border ${
-                                isSubBad
-                                  ? 'bg-rose-500/15 text-rose-700 border-rose-500/30 dark:text-[#F28B82]'
-                                  : 'bg-white dark:bg-[#1E1F20] border-slate-200 dark:border-white/10 text-slate-500 dark:text-[#C4C7C5]'
-                              }`}
-                              title="มีปัญหา/ขาด"
-                            >
-                              <X size={12} strokeWidth={2.5} />
-                            </button>
+                              placeholder="ถัง 2 (PSI)"
+                              className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-xs font-bold text-center text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA]"
+                            />
+                            {isLow2 && (
+                              <span className="text-[10px] text-rose-500 dark:text-[#F28B82] font-bold block mt-0.5">
+                                ต่ำกว่า 500 PSI
+                              </span>
+                            )}
                           </div>
                         </div>
                       );
-                    })}
+                    })()}
+
+                    {/* Defect note input when marked defective */}
+                    {isBad && (
+                      <input
+                        type="text"
+                        onClick={(e) => e.stopPropagation()}
+                        value={check?.note && check.note.startsWith('PSI:') ? '' : (check?.note || '')}
+                        onChange={(e) => onUpdateNote(item.itemKey, e.target.value)}
+                        placeholder="ระบุอาการเสีย หรือปัญหาที่พบ..."
+                        className="w-full px-2.5 py-1 text-xs rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 outline-none text-rose-900 dark:text-[#F28B82] placeholder:text-rose-400 dark:placeholder:text-rose-300/60 focus:ring-1 focus:ring-rose-300 font-sans"
+                      />
+                    )}
                   </div>
-                )}
-
-                {/* O2 Tank PSI Input (Special handling - 2 distinct tanks) */}
-                {isO2Tank && (() => {
-                  const currentWkVal = check?.weekVals?.[selectedWeek] || '';
-                  const parts = currentWkVal.split(',').map((p) => p.replace(/\D/g, ''));
-                  const psi1 = parts[0] || '';
-                  const psi2 = parts[1] || '';
-
-                  const handleUpdateO2 = (p1: string, p2: string) => {
-                    const clean1 = p1.slice(0, 4);
-                    const clean2 = p2.slice(0, 4);
-                    const combined = `${clean1}, ${clean2}`;
-                    const num1 = parseInt(clean1, 10);
-                    const num2 = parseInt(clean2, 10);
-                    const isLow1 = clean1 !== '' && num1 < 500;
-                    const isLow2 = clean2 !== '' && num2 < 500;
-                    const hasProblem = isLow1 || isLow2;
-                    const res: 'ปกติ' | 'ผิดปกติ' = hasProblem ? 'ผิดปกติ' : 'ปกติ';
-                    onToggleCheck(item.itemKey, res, item.name, selectedWeek, true, combined);
-                  };
-
-                  const num1 = psi1 !== '' ? parseInt(psi1, 10) : NaN;
-                  const num2 = psi2 !== '' ? parseInt(psi2, 10) : NaN;
-                  const isLow1 = !isNaN(num1) && num1 < 500;
-                  const isLow2 = !isNaN(num2) && num2 < 500;
-
-                  return (
-                    <div className="pt-1.5 border-t border-slate-100 dark:border-white/10 grid grid-cols-2 gap-2">
-                      <div>
-                        <input
-                          type="number"
-                          max="9999"
-                          maxLength={4}
-                          value={psi1}
-                          onChange={(e) => {
-                            const val = e.target.value.replace(/[^0-9]/g, '').slice(0, 4);
-                            handleUpdateO2(val, psi2);
-                          }}
-                          placeholder="ถัง 1 (PSI)"
-                          className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-xs font-bold text-center text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA]"
-                        />
-                        {isLow1 && (
-                          <span className="text-[10px] text-rose-500 dark:text-[#F28B82] font-bold block mt-0.5">
-                            ต่ำกว่า 500 PSI
-                          </span>
-                        )}
-                      </div>
-                      <div>
-                        <input
-                          type="number"
-                          max="9999"
-                          maxLength={4}
-                          value={psi2}
-                          onChange={(e) => {
-                            const val = e.target.value.replace(/[^0-9]/g, '').slice(0, 4);
-                            handleUpdateO2(psi1, val);
-                          }}
-                          placeholder="ถัง 2 (PSI)"
-                          className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-xs font-bold text-center text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA]"
-                        />
-                        {isLow2 && (
-                          <span className="text-[10px] text-rose-500 dark:text-[#F28B82] font-bold block mt-0.5">
-                            ต่ำกว่า 500 PSI
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                {/* Defect note input when marked defective */}
-                {isBad && (
-                  <input
-                    type="text"
-                    value={check?.note && check.note.startsWith('PSI:') ? '' : (check?.note || '')}
-                    onChange={(e) => onUpdateNote(item.itemKey, e.target.value)}
-                    placeholder="ระบุอาการเสีย หรือปัญหาที่พบ..."
-                    className="w-full px-2.5 py-1 text-xs rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 outline-none text-rose-900 dark:text-[#F28B82] placeholder:text-rose-400 dark:placeholder:text-rose-300/60 focus:ring-1 focus:ring-rose-300 font-sans"
-                  />
-                )}
-              </div>
-            );
-          })
-        )}
+                );
+              })
+            )}
+          </div>
+        </div>
       </div>
 
       {/* ➕ Modal เพิ่มรายการอุปกรณ์ใหม่ */}
@@ -1431,7 +2572,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
       {/* 🛡️ In-UI Bulk Action Confirmation Modal (Replaces native window.confirm) */}
       {pendingBulkAction && (
         <div
-          className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in"
+          className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-black/60 animate-in fade-in"
           onClick={() => !isExecutingBulk && setPendingBulkAction(null)}
         >
           <div

@@ -7,8 +7,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname);
 
+let isServerListening = false;
+
 process.on('uncaughtException', (err) => {
   console.error('[Server] Uncaught Exception:', err);
+  if (!isServerListening) {
+    process.exit(1);
+  }
 });
 
 process.on('unhandledRejection', (reason, promise) => {
@@ -101,9 +106,37 @@ async function startServer() {
     }
   });
 
+  const distDir = path.resolve(ROOT_DIR, 'dist');
+  const hasDist = fs.existsSync(distDir) && fs.existsSync(path.join(distDir, 'index.html'));
+  const kService = String(process.env.K_SERVICE || '').trim();
+  const isDevSandbox = kService.startsWith('ais-dev-');
+  const isCloudRun = Boolean((kService || process.env.K_REVISION) && !isDevSandbox);
+  const isExplicitDev =
+    !isCloudRun &&
+    process.env.npm_lifecycle_event !== 'start' &&
+    process.env.NODE_ENV !== 'production' &&
+    (process.env.npm_lifecycle_event === 'dev' ||
+      process.argv.includes('--dev') ||
+      (process.env.NODE_ENV === 'development' && (isDevSandbox || !hasDist)));
+
+  console.log(
+    `[Server] Booting on port ${PORT} (mode=${isExplicitDev ? 'dev' : 'prod'}, hasDist=${hasDist}, cloudRun=${isCloudRun})`
+  );
+
   let apiRouter: express.Router | null = null;
   let frontendHandler: express.RequestHandler | null = null;
   let bootstrapError: Error | null = null;
+
+  if (!isExplicitDev && hasDist) {
+    console.log('[Server] Production mode: Serving static files from', distDir);
+    const prodRouter = express.Router();
+    prodRouter.use(express.static(distDir, { maxAge: '1h', index: false }));
+    prodRouter.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+    frontendHandler = prodRouter;
+  }
 
   const bootstrapPromise = (async () => {
     try {
@@ -129,7 +162,7 @@ async function startServer() {
         res.cookie('ac_session', token, {
           httpOnly: true,
           sameSite: 'lax',
-          secure: process.env.NODE_ENV === 'production',
+          secure: process.env.NODE_ENV === 'production' || isCloudRun,
           path: '/',
           maxAge: SESSION_TTL_MS,
         });
@@ -144,15 +177,6 @@ async function startServer() {
       router.use('/api/system', createSystemRouter());
       apiRouter = router;
 
-      const distDir = path.resolve(ROOT_DIR, 'dist');
-      const hasDist = fs.existsSync(distDir) && fs.existsSync(path.join(distDir, 'index.html'));
-      const isExplicitDev =
-        process.env.npm_lifecycle_event === 'dev' ||
-        process.argv.includes('--dev') ||
-        (process.env.NODE_ENV === 'development' &&
-          process.env.npm_lifecycle_event !== 'start' &&
-          !hasDist);
-
       if (isExplicitDev) {
         console.log('[Server] Dev mode: Starting Vite middleware');
         const { createServer: createViteServer } = await import('vite');
@@ -161,19 +185,10 @@ async function startServer() {
           appType: 'spa',
         });
         frontendHandler = vite.middlewares;
-      } else {
-        if (hasDist) {
-          console.log('[Server] Production mode: Serving static files from', distDir);
-          const prodRouter = express.Router();
-          prodRouter.use(express.static(distDir, { maxAge: '1h' }));
-          prodRouter.get('*', (_req, res) => {
-            res.sendFile(path.join(distDir, 'index.html'));
-          });
-          frontendHandler = prodRouter;
-        } else {
-          console.warn('[Server] Warning: dist directory not found at startup. Serving 200 OK recovery page.');
-          frontendHandler = (_req, res) => {
-            res.status(200).send(`<!DOCTYPE html>
+      } else if (!frontendHandler) {
+        console.warn('[Server] Warning: dist directory not found at startup. Serving 200 OK recovery page.');
+        frontendHandler = (_req, res) => {
+          res.status(200).send(`<!DOCTYPE html>
 <html lang="th">
 <head>
   <meta charset="utf-8">
@@ -185,8 +200,7 @@ async function startServer() {
   <p>ระบบกำลังเตรียมข้อมูล หน้าจอจะรีเฟรชอัตโนมัติในสักครู่</p>
 </body>
 </html>`);
-          };
-        }
+        };
       }
       console.log('[Server] API routes and frontend middleware ready.');
     } catch (err: any) {
@@ -196,27 +210,59 @@ async function startServer() {
   })();
 
   app.use(async (req, res, next) => {
-    if (!apiRouter || !frontendHandler) {
-      await bootstrapPromise;
+    try {
+      if (req.path.startsWith('/api')) {
+        if (!apiRouter && !bootstrapError) {
+          await bootstrapPromise;
+        }
+        if (bootstrapError) {
+          return next(bootstrapError);
+        }
+        if (apiRouter) {
+          return apiRouter(req, res, (err?: any) => {
+            if (err) return next(err);
+            return res.status(404).json({
+              success: false,
+              error: 'NOT_FOUND',
+              message: `API endpoint not found: ${req.method} ${req.path}`,
+            });
+          });
+        }
+      }
+
+      if (!frontendHandler) {
+        await bootstrapPromise;
+      }
+      if (bootstrapError && !frontendHandler) {
+        return next(bootstrapError);
+      }
+      if (frontendHandler) {
+        return frontendHandler(req, res, next);
+      }
+      return next();
+    } catch (err) {
+      return next(err);
     }
-    if (bootstrapError) {
-      return next(bootstrapError);
-    }
-    if (apiRouter && req.path.startsWith('/api')) {
-      return apiRouter(req, res, (err?: any) => {
-        if (err) return next(err);
-        if (frontendHandler) return frontendHandler(req, res, next);
-        return next();
-      });
-    }
-    if (frontendHandler) {
-      return frontendHandler(req, res, next);
-    }
-    return next();
+  });
+
+  app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('[Server] Request error:', err);
+    if (res.headersSent) return;
+    res.status(500).json({
+      success: false,
+      error: 'INTERNAL_SERVER_ERROR',
+      message: err?.message || 'Internal server error',
+    });
   });
 
   const server = app.listen(PORT, '0.0.0.0', () => {
+    isServerListening = true;
     console.log(`[Anesthesia Care Server] running at http://0.0.0.0:${PORT}`);
+  });
+
+  server.on('error', (err) => {
+    console.error('[Server] HTTP listen error:', err);
+    process.exit(1);
   });
 
   const gracefulShutdown = () => {

@@ -25,6 +25,9 @@ import {
   where,
   onSnapshot,
   writeBatch,
+  serverTimestamp,
+  Timestamp,
+  FieldValue,
 } from 'firebase/firestore';
 import { getStorage, ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -40,6 +43,8 @@ import {
   WardAiMemoryItem,
   WardMemberRecord,
   WardMemberRole,
+  WardAppRules,
+  WardSystemSnapshot,
   ListConfig,
 } from '../types';
 import {
@@ -264,7 +269,7 @@ export function sanitizeForFirestore<T>(data: T): T {
       .map((item) => sanitizeForFirestore(item)) as unknown as T;
   }
   if (typeof data === 'object') {
-    if (data instanceof Date) {
+    if (data instanceof Date || data instanceof Timestamp || data instanceof FieldValue) {
       return data;
     }
     const cleanObj: Record<string, any> = {};
@@ -2354,6 +2359,298 @@ export async function saveWardAdminLocksToFirebase(
   }
 }
 
+// --- WARD APP RULES & UI BANNER CONFIG (wards/{wardId}/admin_config/app_rules) ---
+
+export const DEFAULT_WARD_APP_RULES: WardAppRules = {
+  id: 'app_rules',
+  expiryAlertDays: 90,
+  hospitalName: 'คลินิกงานบริการผู้ป่วยในวิสัญญี',
+  defaultInspectorPosition: 'พยาบาลวิสัญญี',
+  noticeEnabled: false,
+  noticeText: '',
+};
+
+function normalizeExpiryAlertDays(val: unknown): 15 | 30 | 60 | 90 {
+  const n = Number(val);
+  if (n === 15 || n === 30 || n === 60 || n === 90) return n;
+  return 90;
+}
+
+export function subscribeWardAppRules(
+  wardId: string,
+  callback: (rules: WardAppRules | null) => void
+): () => void {
+  const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
+  if (!resolved) return () => {};
+  try {
+    return onSnapshot(
+      doc(db, 'wards', resolved, 'admin_config', 'app_rules'),
+      (snap) => {
+        if (!snap.exists()) {
+          callback(null);
+          return;
+        }
+        const d = snap.data() || {};
+        callback({
+          id: 'app_rules',
+          wardId: resolved,
+          expiryAlertDays: normalizeExpiryAlertDays(d.expiryAlertDays),
+          hospitalName:
+            typeof d.hospitalName === 'string' && d.hospitalName.trim()
+              ? d.hospitalName
+              : DEFAULT_WARD_APP_RULES.hospitalName,
+          defaultInspectorPosition:
+            typeof d.defaultInspectorPosition === 'string' && d.defaultInspectorPosition.trim()
+              ? d.defaultInspectorPosition
+              : DEFAULT_WARD_APP_RULES.defaultInspectorPosition,
+          noticeEnabled: Boolean(d.noticeEnabled),
+          noticeText: typeof d.noticeText === 'string' ? d.noticeText : '',
+          updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : undefined,
+          updatedBy: typeof d.updatedBy === 'string' ? d.updatedBy : undefined,
+        });
+      },
+      () => {
+        callback(null);
+      }
+    );
+  } catch {
+    return () => {};
+  }
+}
+
+export async function saveWardAppRulesToFirebase(
+  wardId: string,
+  rules: WardAppRules
+): Promise<{ ok: boolean; permissionDenied?: boolean; error?: string }> {
+  const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
+  await ensureWardWorkspaceInitialized(resolved);
+  try {
+    const cleanPayload = sanitizeForFirestore({
+      id: 'app_rules',
+      wardId: resolved,
+      expiryAlertDays: normalizeExpiryAlertDays(rules.expiryAlertDays),
+      hospitalName: String(rules.hospitalName || DEFAULT_WARD_APP_RULES.hospitalName)
+        .trim()
+        .slice(0, 200),
+      defaultInspectorPosition: String(
+        rules.defaultInspectorPosition || DEFAULT_WARD_APP_RULES.defaultInspectorPosition
+      )
+        .trim()
+        .slice(0, 150),
+      noticeEnabled: Boolean(rules.noticeEnabled),
+      noticeText: String(rules.noticeText || '').trim().slice(0, 500),
+      updatedAt: rules.updatedAt || new Date().toISOString(),
+      updatedBy: String(rules.updatedBy || 'Admin').slice(0, 150),
+    });
+    await setDoc(doc(db, 'wards', resolved, 'admin_config', 'app_rules'), cleanPayload, {
+      merge: true,
+    });
+    return { ok: true };
+  } catch (e: any) {
+    const msg = String(e?.code || e?.message || '');
+    return {
+      ok: false,
+      permissionDenied: msg.includes('permission-denied') || msg.includes('PERMISSION_DENIED'),
+      error: msg,
+    };
+  }
+}
+
+// --- WARD SYSTEM SNAPSHOTS (wards/{wardId}/snapshots/{snapshotId}) ---
+
+function compactSnapshotForFirestore(snap: WardSystemSnapshot['snapshot']): WardSystemSnapshot['snapshot'] {
+  const cloned = JSON.parse(JSON.stringify(snap || {}));
+  const rawSize = JSON.stringify(cloned).length;
+  if (rawSize <= 800000) return cloned;
+
+  const stripLargeDataUrl = (val: any) => {
+    if (typeof val === 'string' && val.startsWith('data:image/') && val.length > 2000) {
+      return '';
+    }
+    return val;
+  };
+
+  if (Array.isArray(cloned.drugs)) {
+    cloned.drugs = cloned.drugs.map((d: any) => ({ ...d, img: stripLargeDataUrl(d?.img) }));
+  }
+  if (cloned.equipment && typeof cloned.equipment === 'object') {
+    Object.keys(cloned.equipment).forEach((roomId) => {
+      if (Array.isArray(cloned.equipment[roomId])) {
+        cloned.equipment[roomId] = cloned.equipment[roomId].map((it: any) => ({
+          ...it,
+          img: stripLargeDataUrl(it?.img),
+        }));
+      }
+    });
+  }
+  if (cloned.lists && typeof cloned.lists === 'object') {
+    Object.values(cloned.lists).forEach((listCfg: any) => {
+      if (listCfg?.groups && typeof listCfg.groups === 'object') {
+        Object.keys(listCfg.groups).forEach((g) => {
+          if (Array.isArray(listCfg.groups[g])) {
+            listCfg.groups[g] = listCfg.groups[g].map((it: any) => ({
+              ...it,
+              img: stripLargeDataUrl(it?.img),
+            }));
+          }
+        });
+      }
+    });
+  }
+  return cloned;
+}
+
+export function subscribeWardSnapshots(
+  wardId: string,
+  callback: (snapshots: WardSystemSnapshot[]) => void,
+  enabled: boolean = true
+): () => void {
+  const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
+  if (!enabled || !resolved || !auth.currentUser || !auth.currentUser.emailVerified) {
+    callback([]);
+    return () => {};
+  }
+  try {
+    const q = query(collection(db, 'wards', resolved, 'snapshots'), where('wardId', '==', resolved));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list: WardSystemSnapshot[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as Record<string, any>;
+          if (!data || !data.snapshot) return;
+          list.push({
+            id: String(data.id || d.id),
+            wardId: String(data.wardId || resolved),
+            label: String(data.label || 'จุดกู้คืนระบบ'),
+            createdAt: String(data.createdAt || ''),
+            createdBy: typeof data.createdBy === 'string' ? data.createdBy : undefined,
+            drugCount: typeof data.drugCount === 'number' ? data.drugCount : 0,
+            equipmentCount: typeof data.equipmentCount === 'number' ? data.equipmentCount : 0,
+            snapshot: data.snapshot,
+          });
+        });
+        list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        callback(list.slice(0, 5));
+      },
+      () => {
+        callback([]);
+      }
+    );
+  } catch {
+    callback([]);
+    return () => {};
+  }
+}
+
+export async function saveWardSnapshotToFirebase(
+  wardId: string,
+  snapMeta: WardSystemSnapshot
+): Promise<{ ok: boolean; permissionDenied?: boolean }> {
+  const resolved = resolveWardId(wardId || snapMeta.wardId || getActiveWardIdFromStorage());
+  if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    return { ok: false };
+  }
+  await ensureWardWorkspaceInitialized(resolved);
+  const safeId = normalizeFirestoreDocId(snapMeta.id, 'snap');
+  try {
+    const compactedSnapshot = compactSnapshotForFirestore(snapMeta.snapshot);
+    const cleanPayload = sanitizeForFirestore({
+      id: safeId,
+      wardId: resolved,
+      label: String(snapMeta.label || 'จุดกู้คืนระบบ').slice(0, 300),
+      createdAt: snapMeta.createdAt || new Date().toISOString(),
+      ...(snapMeta.createdBy ? { createdBy: String(snapMeta.createdBy).slice(0, 150) } : {}),
+      ...(typeof snapMeta.drugCount === 'number' ? { drugCount: snapMeta.drugCount } : {}),
+      ...(typeof snapMeta.equipmentCount === 'number'
+        ? { equipmentCount: snapMeta.equipmentCount }
+        : {}),
+      snapshot: compactedSnapshot,
+    });
+    await setDoc(doc(db, 'wards', resolved, 'snapshots', safeId), cleanPayload);
+
+    // Prune older snapshots on Firestore to keep strictly the 5 latest
+    try {
+      const q = query(collection(db, 'wards', resolved, 'snapshots'), where('wardId', '==', resolved));
+      const snap = await getDocs(q);
+      const existing: Array<{ id: string; createdAt: string }> = [];
+      snap.forEach((d) => {
+        const data = d.data() || {};
+        existing.push({ id: d.id, createdAt: String(data.createdAt || '') });
+      });
+      existing.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      const toDelete = existing.slice(5);
+      await Promise.all(
+        toDelete.map((item) =>
+          deleteDoc(doc(db, 'wards', resolved, 'snapshots', item.id)).catch(() => {})
+        )
+      );
+    } catch {
+      // Ignore pruning failures
+    }
+
+    return { ok: true };
+  } catch (e: any) {
+    const msg = String(e?.code || e?.message || '');
+    return {
+      ok: false,
+      permissionDenied: msg.includes('permission-denied') || msg.includes('PERMISSION_DENIED'),
+    };
+  }
+}
+
+export async function deleteWardSnapshotFromFirebase(
+  wardId: string,
+  snapshotId: string
+): Promise<boolean> {
+  const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
+  if (!isValidFirestoreDocId(snapshotId)) return false;
+  try {
+    await deleteDoc(doc(db, 'wards', resolved, 'snapshots', snapshotId));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function removeWardMemberFromFirebase(
+  wardId: string,
+  targetUid: string
+): Promise<{ ok: boolean; error?: string }> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) {
+    return { ok: false, error: 'กรุณาเข้าสู่ระบบบัญชี Google ก่อนจัดการสมาชิก' };
+  }
+  const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
+  const safeUid = normalizeFirestoreDocId(targetUid, 'usr');
+  if (!resolved || !safeUid) return { ok: false, error: 'ข้อมูลสมาชิกไม่ถูกต้อง' };
+  try {
+    await deleteDoc(doc(db, 'wards', resolved, 'members', safeUid));
+    return { ok: true };
+  } catch (e: any) {
+    return { ok: false, error: e?.message || 'ไม่มีสิทธิ์ลบสมาชิกออกจากห้องวอร์ด' };
+  }
+}
+
+export async function checkFirestoreConnectionHealth(
+  wardId?: string
+): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
+  const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  try {
+    await getDocFromServer(doc(db, 'wards', resolved));
+    const endedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    return { ok: true, latencyMs: Math.max(1, Math.round(endedAt - startedAt)) };
+  } catch (e: any) {
+    const endedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    return {
+      ok: false,
+      latencyMs: Math.max(1, Math.round(endedAt - startedAt)),
+      error: e?.message || 'ไม่สามารถติดต่อ Cloud Firestore ได้',
+    };
+  }
+}
+
 export async function saveTrashItemToFirebase(
   record: TrashItemRecord,
   wardId?: string
@@ -2566,10 +2863,12 @@ export async function deleteWardAiMemoryInFirebase(
 // --- WARD MEMBER PERMISSIONS (wards/{wardId}/members/{uid}) ---
 
 const WARD_OWNER_BOOTSTRAP_EMAIL = 'time165311@gmail.com';
+const knownMemberPresencePaths = new Set<string>();
 
 export async function upsertWardMemberPresence(
   wardId: string,
-  user?: Partial<User> | null
+  user?: Partial<User> | null,
+  options?: { isOnline?: boolean }
 ): Promise<boolean> {
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified) return false;
@@ -2580,6 +2879,7 @@ export async function upsertWardMemberPresence(
   const memberRef = doc(db, 'wards', resolved, 'members', safeUid);
   const path = `wards/${resolved}/members/${safeUid}`;
   const nowIso = new Date().toISOString();
+  const isOnline = options?.isOnline !== undefined ? Boolean(options.isOnline) : true;
   const cleanDisplayName =
     String(
       user?.displayName ||
@@ -2590,6 +2890,8 @@ export async function upsertWardMemberPresence(
     )
       .trim()
       .slice(0, 150) || 'เจ้าหน้าที่วิสัญญี';
+  const rawPosition = typeof user?.position === 'string' ? user.position.trim() : '';
+  const cleanPosition = rawPosition ? rawPosition.slice(0, 150) : undefined;
   const cleanEmail = (user?.email || fbUser.email || '').trim().slice(0, 200) || null;
   const rawAvatar = user?.avatarUrl !== undefined ? user.avatarUrl : user?.avatar;
   const cleanAvatar =
@@ -2598,17 +2900,39 @@ export async function upsertWardMemberPresence(
       : null;
 
   try {
+    const updatePayload: Record<string, any> = sanitizeForFirestore({
+      displayName: cleanDisplayName,
+      ...(cleanPosition ? { position: cleanPosition } : {}),
+      email: cleanEmail,
+      avatarUrl: cleanAvatar,
+      isOnline,
+      updatedAt: nowIso,
+    });
+    updatePayload.lastSeen = serverTimestamp();
+
+    if (knownMemberPresencePaths.has(path)) {
+      try {
+        await updateDoc(memberRef, updatePayload);
+        return true;
+      } catch (err: any) {
+        const code = String(err?.code || '');
+        const msg = String(err?.message || '');
+        if (code === 'not-found' || msg.includes('No document to update')) {
+          knownMemberPresencePaths.delete(path);
+        } else {
+          throw err;
+        }
+      }
+    }
+
     const existingSnap = await getDoc(memberRef).catch(() => null);
     if (existingSnap && existingSnap.exists()) {
-      await updateDoc(
-        memberRef,
-        sanitizeForFirestore({
-          displayName: cleanDisplayName,
-          email: cleanEmail,
-          avatarUrl: cleanAvatar,
-          updatedAt: nowIso,
-        })
-      );
+      const existingData = existingSnap.data() || {};
+      if (!updatePayload.position && typeof existingData.position === 'string' && existingData.position.trim()) {
+        updatePayload.position = existingData.position.trim().slice(0, 150);
+      }
+      await updateDoc(memberRef, updatePayload);
+      knownMemberPresencePaths.add(path);
       return true;
     }
 
@@ -2617,19 +2941,48 @@ export async function upsertWardMemberPresence(
       isPersonalScopeId(resolved);
     const initialRole: WardMemberRole = isOwnerOrPersonal ? 'admin' : 'staff';
 
-    const payload: WardMemberRecord = {
+    const createPayload: Record<string, any> = sanitizeForFirestore({
       uid: safeUid,
       wardId: resolved,
       role: initialRole,
       displayName: cleanDisplayName,
+      position: cleanPosition || 'พยาบาลวิสัญญี',
       email: cleanEmail,
       avatarUrl: cleanAvatar,
+      isOnline,
       updatedAt: nowIso,
-    };
-    await setDoc(memberRef, sanitizeForFirestore(payload));
+    });
+    createPayload.lastSeen = serverTimestamp();
+    await setDoc(memberRef, createPayload);
+    knownMemberPresencePaths.add(path);
     return true;
   } catch (e) {
     console.warn(`[firebase] upsertWardMemberPresence(${path}) failed:`, e);
+    return false;
+  }
+}
+
+export async function markWardMemberOffline(
+  wardId: string,
+  uid?: string | null
+): Promise<boolean> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) return false;
+  const resolved = resolveWardId(wardId);
+  const safeUid = normalizeFirestoreDocId(uid || fbUser.uid, 'usr');
+  if (!resolved || !safeUid) return false;
+
+  const memberRef = doc(db, 'wards', resolved, 'members', safeUid);
+  const path = `wards/${resolved}/members/${safeUid}`;
+  try {
+    await updateDoc(memberRef, {
+      isOnline: false,
+      lastSeen: serverTimestamp(),
+      updatedAt: new Date().toISOString(),
+    });
+    return true;
+  } catch (e) {
+    console.warn(`[firebase] markWardMemberOffline(${path}) skipped:`, e);
     return false;
   }
 }
@@ -2640,6 +2993,7 @@ export async function saveWardMemberRole(
   role: WardMemberRole,
   meta?: {
     displayName?: string;
+    position?: string;
     email?: string | null;
     avatarUrl?: string | null;
   }
@@ -2662,6 +3016,11 @@ export async function saveWardMemberRole(
       String(meta?.displayName || existingData?.displayName || 'เจ้าหน้าที่วิสัญญี')
         .trim()
         .slice(0, 150) || 'เจ้าหน้าที่วิสัญญี';
+    const rawPosition = meta?.position ?? existingData?.position;
+    const position =
+      typeof rawPosition === 'string' && rawPosition.trim()
+        ? rawPosition.trim().slice(0, 150)
+        : undefined;
     const email =
       meta?.email !== undefined ? meta.email : existingData?.email ?? null;
     const rawAvatar =
@@ -2676,6 +3035,7 @@ export async function saveWardMemberRole(
       wardId: resolved,
       role: cleanRole,
       displayName,
+      ...(position ? { position } : {}),
       email: email ? String(email).slice(0, 200) : null,
       avatarUrl,
       updatedAt: nowIso,
@@ -2714,8 +3074,11 @@ export function subscribeWardMemberDoc(
           wardId: String(data.wardId || resolved),
           role: data.role === 'admin' ? 'admin' : 'staff',
           displayName: typeof data.displayName === 'string' ? data.displayName : undefined,
+          position: typeof data.position === 'string' ? data.position : undefined,
           email: typeof data.email === 'string' ? data.email : null,
           avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : null,
+          isOnline: typeof data.isOnline === 'boolean' ? data.isOnline : undefined,
+          lastSeen: data.lastSeen ?? data.updatedAt,
           updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
         });
       },
@@ -2753,8 +3116,11 @@ export function subscribeWardMembers(
             wardId: String(data.wardId || resolved),
             role: data.role === 'admin' ? 'admin' : 'staff',
             displayName: typeof data.displayName === 'string' ? data.displayName : undefined,
+            position: typeof data.position === 'string' ? data.position : undefined,
             email: typeof data.email === 'string' ? data.email : null,
             avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : null,
+            isOnline: typeof data.isOnline === 'boolean' ? data.isOnline : undefined,
+            lastSeen: data.lastSeen ?? data.updatedAt,
             updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
           });
         });
@@ -2767,7 +3133,9 @@ export function subscribeWardMembers(
         callback(list);
       },
       (err) => {
-        console.warn(`[firebase] subscribeWardMembers(${path}) warning:`, err);
+        if (auth.currentUser) {
+          console.warn(`[firebase] subscribeWardMembers(${path}) warning:`, err);
+        }
         callback([]);
       }
     );

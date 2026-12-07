@@ -46,7 +46,6 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
   const [joinLoading, setJoinLoading] = useState(false);
   const [duplicateOption, setDuplicateOption] = useState<boolean>(true);
   const [formError, setFormError] = useState<string>('');
-  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [editingChannelId, setEditingChannelId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
@@ -59,7 +58,6 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
       setEditingChannelId(null);
       setJoinCodeInput('');
       setNewWardCode('');
-      setCopiedId(null);
     }
   }, [isOpen]);
 
@@ -123,17 +121,6 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
     setFormError('');
     onRenameChannel(channelId, editingName.trim());
     setEditingChannelId(null);
-  };
-
-  const handleCopyCode = async (e: React.MouseEvent, wardId: string) => {
-    e.stopPropagation();
-    try {
-      await navigator.clipboard.writeText(wardId);
-      setCopiedId(wardId);
-      setTimeout(() => setCopiedId(null), 1800);
-    } catch {
-      // Ignore
-    }
   };
 
   return (
@@ -321,18 +308,6 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
                     ) : (
                       <div className="flex-1 min-w-0">
                         <p className="font-semibold text-xs truncate">{channel.name}</p>
-                        <div className="flex items-center gap-2 mt-0.5">
-                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                            รหัส: ••••••
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => void handleCopyCode(e, channel.id)}
-                            className="text-[10px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                          >
-                            {copiedId === channel.id ? 'คัดลอกแล้ว' : 'คัดลอกรหัส'}
-                          </button>
-                        </div>
                       </div>
                     )}
                   </div>

@@ -35,8 +35,11 @@ export interface WardMemberRecord {
   wardId: string;
   role: WardMemberRole;
   displayName?: string;
+  position?: string;
   email?: string | null;
   avatarUrl?: string | null;
+  isOnline?: boolean;
+  lastSeen?: unknown;
   updatedAt?: string;
 }
 
@@ -413,3 +416,25 @@ export interface WardAiMemoryItem {
   updatedAt: string;
 }
 
+export interface WardAppRules {
+  id?: string;
+  wardId?: string;
+  expiryAlertDays: 15 | 30 | 60 | 90;
+  hospitalName: string;
+  defaultInspectorPosition: string;
+  noticeEnabled: boolean;
+  noticeText: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface WardSystemSnapshot {
+  id: string;
+  wardId: string;
+  label: string;
+  createdAt: string;
+  createdBy?: string;
+  drugCount: number;
+  equipmentCount: number;
+  snapshot: AuraDataSnapshot;
+}

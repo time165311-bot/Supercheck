@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Printer,
   X,
@@ -9,7 +9,6 @@ import {
   ChevronDown,
   SlidersHorizontal,
   CheckCircle2,
-  Calendar,
   Plus,
   Minus,
 } from 'lucide-react';
@@ -366,7 +365,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   initialWeekDates,
   initialRoundId,
 }) => {
-  const { activeChannel } = useDataContext();
+  const { activeChannel, wardAppRules } = useDataContext();
   const [isPrinting, setIsPrinting] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<'eq' | 'bag' | 'cart' | 'drug' | 'ambulance'>('eq');
   const [selectedRoundId, setSelectedRoundId] = useState<string>('current');
@@ -379,40 +378,127 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   const [drugSubCategory, setDrugSubCategory] = useState<'all' | 'monthly' | 'quarterly' | 'adhoc'>(initialDrugSubCategory);
   const [drugHeaderNote, setDrugHeaderNote] = useState<string>('');
   const [scale, setScale] = useState<number>(1.0);
+  const [fitScale, setFitScale] = useState<number>(1.0);
   const [sheetHeight, setSheetHeight] = useState<number>(1123);
+
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const scalableContainerRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const zoomPercentRef = useRef<HTMLSpanElement>(null);
   const scaleRef = useRef<number>(1.0);
+  const sheetHeightRef = useRef<number>(1123);
+  const rafIdRef = useRef<number | null>(null);
+
   useEffect(() => {
     scaleRef.current = scale;
   }, [scale]);
 
+  useEffect(() => {
+    sheetHeightRef.current = sheetHeight;
+  }, [sheetHeight]);
+
   const calculateFitScale = useCallback(() => {
-    const container = scrollContainerRef.current;
-    const viewportWidth = container ? container.clientWidth : (typeof window !== 'undefined' ? window.innerWidth : 794);
-    // User requested formula: fitScale = Math.min(1, (viewportWidth - 24) / 794)
-    const fit = Math.min(1, Math.max(0.4, Number(((viewportWidth - 24) / 794).toFixed(3))));
-    return fit;
+    const viewportWidth =
+      scrollContainerRef.current?.clientWidth ||
+      (typeof window !== 'undefined' ? window.innerWidth : 794);
+    // Exact Fit-to-Screen formula: fitScale = Math.min(1, (viewportWidth - 24) / 794)
+    return Math.min(1, Math.max(0.25, Number(((viewportWidth - 24) / 794).toFixed(4))));
+  }, []);
+
+  // Direct DOM compositor update during pinch/wheel gestures (60fps zero React re-render lag)
+  const applyLiveTransform = useCallback(
+    (nextScale: number, nextScroll?: { left: number; top: number }) => {
+      scaleRef.current = nextScale;
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+      }
+      rafIdRef.current = requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        const sheetEl = sheetRef.current;
+        const boxEl = scalableContainerRef.current;
+        const scroller = scrollContainerRef.current;
+        const badgeEl = zoomPercentRef.current;
+        if (sheetEl) {
+          sheetEl.style.transform = `scale(${nextScale})`;
+        }
+        if (boxEl) {
+          boxEl.style.width = `${Math.ceil(794 * nextScale)}px`;
+          boxEl.style.height = `${Math.ceil(sheetHeightRef.current * nextScale)}px`;
+          boxEl.style.minHeight = `${Math.ceil(sheetHeightRef.current * nextScale)}px`;
+        }
+        if (badgeEl) {
+          badgeEl.textContent = `${Math.round(nextScale * 100)}%`;
+        }
+        if (scroller && nextScroll) {
+          scroller.scrollLeft = Math.max(0, nextScroll.left);
+          scroller.scrollTop = Math.max(0, nextScroll.top);
+        }
+      });
+    },
+    []
+  );
+
+  // Zoom around the center of the viewport smoothly when clicking buttons (- / + / 100%)
+  const zoomToScalePreservingCenter = useCallback((targetScale: number) => {
+    const scroller = scrollContainerRef.current;
+    const prevScale = scaleRef.current || 1;
+    scaleRef.current = targetScale;
+    setScale(targetScale);
+
+    if (!scroller) return;
+    const viewW = scroller.clientWidth;
+    const viewH = scroller.clientHeight;
+    const pad = 12;
+    const prevW = 794 * prevScale;
+    const availW = Math.max(1, viewW - pad * 2);
+    const prevOffsetX = prevW < availW ? pad + (availW - prevW) / 2 : pad;
+    const centerDocX = scroller.scrollLeft + viewW / 2 - prevOffsetX;
+    const centerDocY = scroller.scrollTop + viewH / 2 - pad;
+    const ratio = targetScale / prevScale;
+
+    requestAnimationFrame(() => {
+      if (!scrollContainerRef.current) return;
+      const nextW = 794 * targetScale;
+      const nextOffsetX = nextW < availW ? pad + (availW - nextW) / 2 : pad;
+      scrollContainerRef.current.scrollLeft = Math.max(
+        0,
+        nextOffsetX + centerDocX * ratio - viewW / 2
+      );
+      scrollContainerRef.current.scrollTop = Math.max(
+        0,
+        pad + centerDocY * ratio - viewH / 2
+      );
+    });
   }, []);
 
   const handleFitToScreen = useCallback(() => {
     const fit = calculateFitScale();
+    setFitScale(fit);
+    scaleRef.current = fit;
     setScale(fit);
-    if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTop = 0;
-      scrollContainerRef.current.scrollLeft = 0;
-    }
+    requestAnimationFrame(() => {
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollLeft = 0;
+        scrollContainerRef.current.scrollTop = 0;
+      }
+    });
   }, [calculateFitScale]);
 
+  const minButtonScale = useMemo(() => Math.min(0.4, fitScale), [fitScale]);
+
   const handleZoomOut = useCallback(() => {
-    setScale((prev) => Math.max(0.4, Number((prev - 0.15).toFixed(2))));
-  }, []);
+    const next = Math.max(minButtonScale, Number((scaleRef.current - 0.15).toFixed(2)));
+    zoomToScalePreservingCenter(next);
+  }, [minButtonScale, zoomToScalePreservingCenter]);
 
   const handleZoomIn = useCallback(() => {
-    setScale((prev) => Math.min(2.0, Number((prev + 0.15).toFixed(2))));
-  }, []);
+    const next = Math.min(2.0, Number((scaleRef.current + 0.15).toFixed(2)));
+    zoomToScalePreservingCenter(next);
+  }, [zoomToScalePreservingCenter]);
 
   const handleZoom100 = useCallback(() => {
-    setScale(1.0);
-  }, []);
+    zoomToScalePreservingCenter(1.0);
+  }, [zoomToScalePreservingCenter]);
 
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [orientation] = useState<'landscape' | 'portrait'>('landscape');
@@ -426,39 +512,46 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     () => (currentUser?.displayName || currentUser?.name || inspector || '').trim()
   );
   const [inspectorPosInput, setInspectorPosInput] = useState<string>(
-    () => (currentUser?.position || 'พยาบาลวิสัญญี').trim()
+    () =>
+      (
+        (wardAppRules?.defaultInspectorPosition &&
+        wardAppRules.defaultInspectorPosition.trim() !== 'พยาบาลวิสัญญี'
+          ? wardAppRules.defaultInspectorPosition
+          : currentUser?.position) ||
+        wardAppRules?.defaultInspectorPosition ||
+        'พยาบาลวิสัญญี'
+      ).trim()
   );
-
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const sheetRef = useRef<HTMLDivElement>(null);
 
   // Mouse Drag-to-Scroll (Pan) states & handlers for desktop A4 paper
   const [isMouseDragging, setIsMouseDragging] = useState(false);
   const dragStartRef = useRef({ x: 0, y: 0, scrollLeft: 0, scrollTop: 0 });
 
-  // Update sheet height whenever content or category changes
+  // Measure actual A4 height cleanly whenever content changes while modal is open
   useEffect(() => {
-    if (!sheetRef.current) return;
+    if (!isOpen || !sheetRef.current) return;
     const updateHeight = () => {
       if (sheetRef.current) {
-        setSheetHeight(sheetRef.current.offsetHeight || 1123);
+        const nextH = Math.max(1123, sheetRef.current.offsetHeight || 1123);
+        sheetHeightRef.current = nextH;
+        setSheetHeight(nextH);
       }
     };
     updateHeight();
     const ro = new ResizeObserver(updateHeight);
     ro.observe(sheetRef.current);
     return () => ro.disconnect();
-  }, [selectedCategory, drugSubCategory, activeWeek, isOpen]);
+  }, [isOpen, selectedCategory, drugSubCategory, activeWeek]);
 
   // Handle window resize / orientation change to recalculate fit scale
   useEffect(() => {
+    if (!isOpen) return;
     const handleResize = () => {
-      if (isOpen && scrollContainerRef.current) {
-        const fit = calculateFitScale();
-        // Keep fitted if user was at fit or lower
-        if (scaleRef.current <= fit + 0.05) {
-          setScale(fit);
-        }
+      const fit = calculateFitScale();
+      setFitScale(fit);
+      if (Math.abs(scaleRef.current - fit) < 0.06 || scaleRef.current < fit) {
+        scaleRef.current = fit;
+        setScale(fit);
       }
     };
     window.addEventListener('resize', handleResize, { passive: true });
@@ -469,13 +562,20 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     };
   }, [isOpen, calculateFitScale]);
 
-  // Touch Pinch-to-Zoom and smooth Pan gesture on mobile
+  // Attach 60fps Pinch-to-Zoom (Touch) & Ctrl/Trackpad Pinch (Wheel) whenever modal is open
   useEffect(() => {
+    if (!isOpen) return;
     const el = scrollContainerRef.current;
     if (!el) return;
 
     let touchStartDist = 0;
     let touchStartScale = 1;
+    let focalFx = 0.5;
+    let focalFy = 0.2;
+    let isPinching = false;
+    let wheelCommitTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const getMinAllowedScale = () => Math.min(0.4, calculateFitScale());
 
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length === 2) {
@@ -483,39 +583,124 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         const t1 = e.touches[1];
         touchStartDist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
         touchStartScale = scaleRef.current;
+        isPinching = true;
+
+        const boxRect = scalableContainerRef.current?.getBoundingClientRect();
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const midY = (t0.clientY + t1.clientY) / 2;
+        if (boxRect && boxRect.width > 0 && boxRect.height > 0) {
+          focalFx = Math.max(0, Math.min(1, (midX - boxRect.left) / boxRect.width));
+          focalFy = Math.max(0, Math.min(1, (midY - boxRect.top) / boxRect.height));
+        } else {
+          focalFx = 0.5;
+          focalFy = 0.2;
+        }
       }
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (e.touches.length === 2 && touchStartDist > 0) {
+      if (e.touches.length === 2 && isPinching && touchStartDist > 0) {
         if (e.cancelable) e.preventDefault();
         const t0 = e.touches[0];
         const t1 = e.touches[1];
         const currentDist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
         const ratio = currentDist / touchStartDist;
-        const target = Math.min(2.0, Math.max(0.4, Number((touchStartScale * ratio).toFixed(2))));
-        setScale(target);
+        const minAllowed = getMinAllowedScale();
+        const target = Math.min(2.0, Math.max(minAllowed, touchStartScale * ratio));
+
+        const cRect = el.getBoundingClientRect();
+        const pad = 12;
+        const availW = Math.max(1, el.clientWidth - pad * 2);
+        const nextW = 794 * target;
+        const nextH = sheetHeightRef.current * target;
+        const offsetX = nextW < availW ? pad + (availW - nextW) / 2 : pad;
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const midY = (t0.clientY + t1.clientY) / 2;
+
+        const nextScrollLeft = offsetX + focalFx * nextW - (midX - cRect.left);
+        const nextScrollTop = pad + focalFy * nextH - (midY - cRect.top);
+
+        applyLiveTransform(target, { left: nextScrollLeft, top: nextScrollTop });
       }
     };
 
     const onTouchEnd = (e: TouchEvent) => {
-      if (e.touches.length < 2) {
+      if (isPinching && e.touches.length < 2) {
+        isPinching = false;
         touchStartDist = 0;
+        const committed = Number(scaleRef.current.toFixed(3));
+        setScale(committed);
       }
+    };
+
+    // Trackpad pinch & Ctrl+Wheel GPU zoom on laptops/desktops
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+
+      const minAllowed = getMinAllowedScale();
+      const prevScale = scaleRef.current;
+      const zoomFactor = Math.exp(-e.deltaY * 0.004);
+      const nextScale = Math.min(2.0, Math.max(minAllowed, prevScale * zoomFactor));
+
+      const boxRect = scalableContainerRef.current?.getBoundingClientRect();
+      const cRect = el.getBoundingClientRect();
+      const pad = 12;
+      const availW = Math.max(1, el.clientWidth - pad * 2);
+
+      let nextScroll: { left: number; top: number } | undefined;
+      if (boxRect && boxRect.width > 0 && boxRect.height > 0) {
+        const fx = (e.clientX - boxRect.left) / boxRect.width;
+        const fy = (e.clientY - boxRect.top) / boxRect.height;
+        const nextW = 794 * nextScale;
+        const nextH = sheetHeightRef.current * nextScale;
+        const offsetX = nextW < availW ? pad + (availW - nextW) / 2 : pad;
+        nextScroll = {
+          left: offsetX + fx * nextW - (e.clientX - cRect.left),
+          top: pad + fy * nextH - (e.clientY - cRect.top),
+        };
+      }
+
+      applyLiveTransform(nextScale, nextScroll);
+
+      if (wheelCommitTimer) clearTimeout(wheelCommitTimer);
+      wheelCommitTimer = setTimeout(() => {
+        setScale(Number(scaleRef.current.toFixed(3)));
+      }, 90);
     };
 
     el.addEventListener('touchstart', onTouchStart, { passive: true });
     el.addEventListener('touchmove', onTouchMove, { passive: false });
     el.addEventListener('touchend', onTouchEnd, { passive: true });
     el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: false });
 
     return () => {
+      if (wheelCommitTimer) clearTimeout(wheelCommitTimer);
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchEnd);
+      el.removeEventListener('wheel', onWheel);
     };
-  }, []);
+  }, [isOpen, applyLiveTransform, calculateFitScale]);
+
+  // Synchronously calculate Fit-to-Screen before first paint when opening modal (zero flicker)
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const fit = calculateFitScale();
+    setFitScale(fit);
+    scaleRef.current = fit;
+    setScale(fit);
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+      scrollContainerRef.current.scrollLeft = 0;
+    }
+  }, [isOpen, calculateFitScale]);
 
   useEffect(() => {
     if (isOpen) {
@@ -538,19 +723,8 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       }
       setFeedback(null);
       setIsSettingsOpen(false);
-
-      // Automatic "Fit to Screen" on opening
-      const timer = setTimeout(() => {
-        const fit = calculateFitScale();
-        setScale(fit);
-        if (scrollContainerRef.current) {
-          scrollContainerRef.current.scrollTop = 0;
-          scrollContainerRef.current.scrollLeft = 0;
-        }
-      }, 40);
-      return () => clearTimeout(timer);
     }
-  }, [initialCategory, initialDrugSubCategory, initialWeek, initialWeekDates, initialRoundId, isOpen, calculateFitScale]);
+  }, [initialCategory, initialDrugSubCategory, initialWeek, initialWeekDates, initialRoundId, isOpen]);
 
   const resolvedDrugs: DrugItem[] = useMemo(() => {
     if (propDrugs && propDrugs.length > 0) return propDrugs;
@@ -618,11 +792,24 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       const nextName = (currentUser?.displayName || currentUser?.name || inspector || '').trim();
-      const nextPos = (currentUser?.position || 'พยาบาลวิสัญญี').trim();
+      const adminDefaultPos = (wardAppRules?.defaultInspectorPosition || '').trim();
+      const userPos = (currentUser?.position || '').trim();
+      const nextPos = (
+        adminDefaultPos && (adminDefaultPos !== 'พยาบาลวิสัญญี' || !userPos || userPos === 'พยาบาลวิสัญญี')
+          ? adminDefaultPos
+          : userPos || 'พยาบาลวิสัญญี'
+      ).trim();
       if (nextName) setInspectorNameInput(nextName);
       if (nextPos) setInspectorPosInput(nextPos);
     }
-  }, [isOpen, currentUser?.displayName, currentUser?.name, currentUser?.position, inspector]);
+  }, [
+    isOpen,
+    currentUser?.displayName,
+    currentUser?.name,
+    currentUser?.position,
+    inspector,
+    wardAppRules?.defaultInspectorPosition,
+  ]);
 
   const handleInspectorNameChange = (val: string) => {
     setInspectorNameInput(val);
@@ -715,18 +902,22 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   }, [currentUser, activeUserName, inspectorPosInput]);
 
   const cleanClinicName = useMemo(() => {
+    const customHospital = (wardAppRules?.hospitalName || '').trim();
+    if (customHospital && customHospital !== 'คลินิกงานบริการผู้ป่วยในวิสัญญี') {
+      return customHospital;
+    }
     if (activeChannel && !activeChannel.isDefault) {
       return `คลินิกวิสัญญี (${activeChannel.name})`;
     }
-    const raw = String(displayTitle || 'คลินิกงานบริการผู้ป่วยในวิสัญญี')
+    const raw = String(displayTitle || customHospital || 'คลินิกงานบริการผู้ป่วยในวิสัญญี')
       .replace(/\s*\(ภาพรวมทุกห้อง\)/g, '')
       .replace(/^แบบฟอร์มตรวจสอบ.*$/g, '')
       .trim();
     if (!raw || raw.includes('แบบฟอร์ม') || raw.includes('คลินิกงานบริการ') || selectedCategory === 'eq' || selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance') {
-      return 'คลินิกงานบริการผู้ป่วยในวิสัญญี';
+      return customHospital || 'คลินิกงานบริการผู้ป่วยในวิสัญญี';
     }
     return raw;
-  }, [displayTitle, selectedCategory, activeChannel]);
+  }, [displayTitle, selectedCategory, activeChannel, wardAppRules?.hospitalName]);
 
   const mainDocHeading = useMemo(() => {
     let monthVal = '';
@@ -753,6 +944,103 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   const userSignature = useMemo(() => {
     return currentUser?.signatureDataUrl || currentUser?.signature || '';
   }, [currentUser?.signatureDataUrl, currentUser?.signature]);
+
+  // Memoize inner A4 report content so zooming/panning NEVER re-renders table rows
+  const memoizedReportBody = useMemo(() => {
+    if (selectedCategory === 'drug') {
+      return (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between mb-4 border-b pb-3 no-print flex-wrap gap-2">
+            <div className="flex gap-1.5 flex-wrap">
+              {['all', 'monthly', 'quarterly', 'adhoc'].map((sub) => (
+                <button
+                  key={sub}
+                  type="button"
+                  onClick={() => setDrugSubCategory(sub as any)}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    drugSubCategory === sub
+                      ? 'bg-slate-800 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {sub === 'all'
+                    ? 'ทั้งหมด'
+                    : sub === 'monthly'
+                    ? 'รายเดือน'
+                    : sub === 'quarterly'
+                    ? '3 เดือน'
+                    : 'ครั้งคราว'}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              value={drugHeaderNote}
+              onChange={(e) => setDrugHeaderNote(e.target.value)}
+              placeholder="หมายเหตุท้ายชื่อรายงาน..."
+              className="text-xs border border-slate-300 px-2.5 py-1 rounded-lg outline-none"
+            />
+          </div>
+          <DrugInventoryReportPreview
+            drugs={resolvedDrugs}
+            date={displayDate}
+            inspector={displayInspector}
+            signature={userSignature}
+            clinicName={cleanClinicName}
+            subCategory={drugSubCategory}
+            headerNote={drugHeaderNote}
+          />
+        </div>
+      );
+    }
+
+    if (selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance') {
+      return (
+        <EmergencyChecklistReportPreview
+          type={selectedCategory}
+          items={activeItems}
+          date={displayDate}
+          inspector={displayInspector}
+          signature={userSignature}
+          agencyName={cleanClinicName}
+          weekItemValues={memoizedWeekItemValues}
+          weekDates={selectedRecord ? selectedRecord.weekDates : weekDates}
+          activeWeek={activeWeek}
+          currentUser={resolvedPreviewUser}
+          isBlankForm={isBlankForm}
+        />
+      );
+    }
+
+    return (
+      <EquipmentReportPreview
+        items={activeItems}
+        date={displayDate}
+        inspector={displayInspector}
+        signature={userSignature}
+        clinicName={cleanClinicName}
+        mainDocHeading={mainDocHeading}
+        currentUser={resolvedPreviewUser}
+      />
+    );
+  }, [
+    selectedCategory,
+    drugSubCategory,
+    drugHeaderNote,
+    resolvedDrugs,
+    displayDate,
+    displayInspector,
+    userSignature,
+    cleanClinicName,
+    activeItems,
+    memoizedWeekItemValues,
+    selectedRecord,
+    weekDates,
+    activeWeek,
+    resolvedPreviewUser,
+    isBlankForm,
+    mainDocHeading,
+  ]);
 
   if (!isOpen) return null;
 
@@ -1511,7 +1799,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         <div
           ref={scrollContainerRef}
           onMouseDown={handleMouseDown}
-          className="paper-viewport-area paper-scroll-viewport report-viewport-area w-full flex-1 overflow-auto bg-slate-100 dark:bg-slate-900 p-2 sm:p-4"
+          className="paper-viewport-area paper-scroll-viewport report-viewport-area w-full flex-1 overflow-auto bg-slate-100 dark:bg-slate-900 p-3"
           style={{
             flex: 1,
             overscrollBehavior: 'contain',
@@ -1519,160 +1807,106 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
             width: '100%',
             height: '100%',
             boxSizing: 'border-box',
-            paddingBottom: 'calc(96px + env(safe-area-inset-bottom, 0px))',
+            paddingBottom: 'calc(104px + env(safe-area-inset-bottom, 0px))',
             touchAction: 'pan-x pan-y',
+            WebkitOverflowScrolling: 'touch',
             cursor: isMouseDragging ? 'grabbing' : 'grab',
             userSelect: isMouseDragging ? 'none' : 'auto',
           }}
         >
-          {/* Scalable Container ensuring natural scroll bounds matching scaled dimensions */}
+          {/* Scalable Bounding Wrapper: locks scroll extents to exact scaled A4 dimensions without overflow clipping */}
           <div
+            ref={scalableContainerRef}
             className="a4-scalable-container mx-auto"
             style={{
-              width: `${Math.round(794 * scale)}px`,
-              height: `${Math.round(sheetHeight * scale)}px`,
-              minHeight: `${Math.round(sheetHeight * scale)}px`,
+              width: `${Math.ceil(794 * scale)}px`,
+              height: `${Math.ceil(sheetHeight * scale)}px`,
+              minHeight: `${Math.ceil(sheetHeight * scale)}px`,
               position: 'relative',
               margin: '0 auto',
               flexShrink: 0,
+              overflow: 'hidden',
+              display: 'flex',
+              justifyContent: 'center',
+              alignItems: 'flex-start',
+              borderRadius: '10px',
+              border: '1px solid #cbd5e1',
+              boxShadow: '0 6px 24px rgba(15, 23, 42, 0.12)',
+              backgroundColor: '#ffffff',
             }}
           >
             <div
               id="printable-report"
               ref={sheetRef}
-              className="a4-paper-sheet a4-paper-wrapper bg-white text-gray-900 rounded-xl space-y-6 shadow-md"
+              className="a4-paper-sheet a4-paper-wrapper bg-white text-gray-900 space-y-6"
               style={{
                 width: '794px',
                 minWidth: '794px',
                 maxWidth: '794px',
                 minHeight: '1123px',
                 background: '#ffffff',
-                border: '1px solid #cbd5e1',
-                borderRadius: '12px',
                 boxSizing: 'border-box',
-                padding: '24px',
-                position: 'absolute',
-                top: 0,
-                left: '50%',
-                transform: `translateX(-50%) scale(${scale})`,
+                padding: '18px',
+                flexShrink: 0,
+                transform: `scale(${scale})`,
                 transformOrigin: 'top center',
                 willChange: 'transform',
+                contain: 'layout style',
                 display: 'flex',
                 flexDirection: 'column',
                 justifyContent: 'space-between',
                 color: '#000000',
               }}
             >
-              {/* Unified Report Content Switcher */}
-              {selectedCategory === 'drug' ? (
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between mb-4 border-b pb-3 no-print flex-wrap gap-2">
-                    <div className="flex gap-1.5 flex-wrap">
-                      {['all', 'monthly', 'quarterly', 'adhoc'].map((sub) => (
-                        <button
-                          key={sub}
-                          type="button"
-                          onClick={() => setDrugSubCategory(sub as any)}
-                          className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
-                            drugSubCategory === sub
-                              ? 'bg-slate-800 text-white'
-                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                          }`}
-                        >
-                          {sub === 'all'
-                            ? 'ทั้งหมด'
-                            : sub === 'monthly'
-                            ? 'รายเดือน'
-                            : sub === 'quarterly'
-                            ? '3 เดือน'
-                            : 'ครั้งคราว'}
-                        </button>
-                      ))}
-                    </div>
-                    <input
-                      type="text"
-                      value={drugHeaderNote}
-                      onChange={(e) => setDrugHeaderNote(e.target.value)}
-                      placeholder="หมายเหตุท้ายชื่อรายงาน..."
-                      className="text-xs border border-slate-300 px-2.5 py-1 rounded-lg outline-none"
-                    />
-                  </div>
-                  <DrugInventoryReportPreview
-                    drugs={resolvedDrugs}
-                    date={displayDate}
-                    inspector={displayInspector}
-                    signature={userSignature}
-                    clinicName={cleanClinicName}
-                    subCategory={drugSubCategory}
-                    headerNote={drugHeaderNote}
-                  />
-                </div>
-              ) : selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance' ? (
-                <EmergencyChecklistReportPreview
-                  type={selectedCategory}
-                  items={activeItems}
-                  date={displayDate}
-                  inspector={displayInspector}
-                  signature={userSignature}
-                  agencyName={cleanClinicName}
-                  weekItemValues={memoizedWeekItemValues}
-                  weekDates={selectedRecord ? selectedRecord.weekDates : weekDates}
-                  activeWeek={activeWeek}
-                  currentUser={resolvedPreviewUser}
-                  isBlankForm={isBlankForm}
-                />
-              ) : (
-                <EquipmentReportPreview
-                  items={activeItems}
-                  date={displayDate}
-                  inspector={displayInspector}
-                  signature={userSignature}
-                  clinicName={cleanClinicName}
-                  mainDocHeading={mainDocHeading}
-                  currentUser={resolvedPreviewUser}
-                />
-              )}
+              {memoizedReportBody}
             </div>
           </div>
         </div>
 
         {/* Floating Bottom Action Bar: GPU Zoom Controls + Send Sheets + Print PDF */}
         <div
-          className="fixed bottom-0 left-0 right-0 z-30 pointer-events-none flex justify-center px-3"
+          className="fixed bottom-0 left-0 right-0 z-30 pointer-events-none flex justify-center px-2.5 sm:px-3"
           style={{
             paddingBottom: 'calc(10px + env(safe-area-inset-bottom, 0px))',
           }}
         >
-          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 p-1.5 rounded-2xl bg-white/95 dark:bg-[#181A20]/95 backdrop-blur-md border border-slate-200 dark:border-white/10 shadow-lg max-w-full">
-            {/* GPU Zoom Toolbar */}
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 p-1.5 rounded-2xl bg-white/95 dark:bg-[#181A20]/95 backdrop-blur-md border border-slate-200 dark:border-white/10 shadow-lg max-w-full">
+            {/* Compact GPU Zoom Toolbar */}
             <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 p-0.5 rounded-xl border border-slate-200/80 dark:border-white/5">
               <button
                 type="button"
                 onClick={handleFitToScreen}
-                className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 active:scale-95 transition cursor-pointer whitespace-nowrap"
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap active:scale-95 ${
+                  Math.abs(scale - fitScale) < 0.015
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700'
+                }`}
                 title="ย่อ A4 ให้พอดีความกว้างหน้าจอทันที"
               >
-                พอดีจอ
+                พอดีจอ (Fit)
               </button>
 
               <button
                 type="button"
                 onClick={handleZoomOut}
-                disabled={scale <= 0.4}
+                disabled={scale <= minButtonScale + 0.001}
                 className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 active:scale-95 disabled:opacity-40 transition cursor-pointer shrink-0"
                 title="ย่อลง 15%"
               >
                 <Minus size={13} strokeWidth={2.5} />
               </button>
 
-              <span className="w-12 text-center text-[11px] font-bold tabular-nums text-slate-800 dark:text-slate-200 select-none">
+              <span
+                ref={zoomPercentRef}
+                className="w-11 text-center text-[11px] font-bold tabular-nums text-slate-800 dark:text-slate-200 select-none"
+              >
                 {Math.round(scale * 100)}%
               </span>
 
               <button
                 type="button"
                 onClick={handleZoomIn}
-                disabled={scale >= 2.0}
+                disabled={scale >= 2.0 - 0.001}
                 className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 active:scale-95 disabled:opacity-40 transition cursor-pointer shrink-0"
                 title="ขยายขึ้น 15%"
               >
@@ -1682,10 +1916,10 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
               <button
                 type="button"
                 onClick={handleZoom100}
-                className={`px-2 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                  Math.round(scale * 100) === 100
+                className={`px-2 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap active:scale-95 ${
+                  Math.round(scale * 100) === 100 && Math.abs(fitScale - 1.0) >= 0.015
                     ? 'bg-blue-600 text-white'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 active:scale-95'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700'
                 }`}
                 title="ขนาดตัวอักษรจริง 100% (1:1)"
               >
@@ -1857,6 +2091,8 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           width: 100% !important;
           height: 100% !important;
           overscroll-behavior: contain !important;
+          -webkit-overflow-scrolling: touch !important;
+          touch-action: pan-x pan-y !important;
         }
 
         .a4-print-container {

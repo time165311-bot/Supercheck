@@ -43,7 +43,8 @@ import {
   extractSignificantNumbers,
   sanitizeItemName,
 } from '../utils/itemUtils';
-import { normalizeExpDateToIso } from '../utils/dateUtils';
+import { diffDaysFromBangkokToday, normalizeExpDateToIso } from '../utils/dateUtils';
+import { getWednesdaysInfoForMonth } from '../utils/wednesdayUtils';
 import { useDataContext } from '../context/DataContext';
 import { clearChannelCategory } from '../services/aiEngine';
 import { rotateImageDegrees } from '../utils/imageUtils';
@@ -63,7 +64,7 @@ import {
   VerificationEquipmentRow,
   VerificationPageImage,
 } from './EquipmentVerificationModal';
-import { AuraDataSnapshot, WardAiMemoryItem } from '../types';
+import { AuraDataSnapshot, TrashItemRecord, WardAiMemoryItem, WardChannel } from '../types';
 import { getChannelStorageKeys, buildAuraLiveContext } from '../utils/helpers';
 import { subscribeWardAiMemory } from '../services/firebase';
 import { resolveWardId } from '../utils/wardUtils';
@@ -309,6 +310,81 @@ interface AuraAssistantProps {
     roomCounts: Record<string, number>;
   }>;
   onOpenReportModal?: (category?: 'bag' | 'cart' | 'ambulance' | 'eq' | 'drug', week?: number) => void;
+  channels?: WardChannel[];
+  trashItems?: TrashItemRecord[];
+  onDeduplicateItems?: (targetCategory?: string) => Promise<{
+    success: boolean;
+    removedCount: number;
+    removedLabels: string[];
+    snapshot: AuraDataSnapshot;
+    error?: string;
+  }>;
+  onRemoveExpiredItems?: (targetCategory?: string) => Promise<{
+    success: boolean;
+    removedCount: number;
+    removedLabels: string[];
+    snapshot: AuraDataSnapshot;
+    error?: string;
+  }>;
+  onRestockDirectItems?: (arg: {
+    targetCategory?: string;
+    items: Array<{
+      itemName: string;
+      qty?: string | number;
+      expDate?: string;
+      lotNumber?: string;
+      unit?: string;
+    }>;
+  }) => Promise<{
+    success: boolean;
+    updatedLabels: string[];
+    requisitionId?: string;
+    snapshot: AuraDataSnapshot;
+  }>;
+  onManageItemChecks?: (arg: {
+    operation: 'mark_items' | 'bulk_pass' | 'clear_checks';
+    categories?: string[];
+    weeks?: number[];
+    status?: string;
+    items?: Array<{
+      itemName: string;
+      category?: string;
+      roomId?: string;
+      status?: string;
+      note?: string;
+    }>;
+  }) => Promise<{
+    success: boolean;
+    updatedCount: number;
+    summaryLines: string[];
+    failedNames: string[];
+    snapshot: AuraDataSnapshot;
+  }>;
+  onAssignPhotoToItems?: (arg: {
+    mappings: Array<{
+      imageIndex: number;
+      itemName?: string;
+      equipmentId?: string;
+      orderNumber?: string;
+      category?: string;
+      roomId?: string;
+    }>;
+    attachments: Array<{ index: number; dataUrl: string; fileName?: string }>;
+    autoMatchMissing?: boolean;
+    targetCategory?: string;
+  }) => Promise<{
+    success: boolean;
+    updatedItems: Array<{ label: string; categoryLabel: string }>;
+    failedReasons: string[];
+    snapshot: AuraDataSnapshot;
+  }>;
+  onSwitchWard?: (code: string) => Promise<{ ok: boolean; wardId?: string; message?: string }>;
+  onSetTheme?: (mode: 'dark' | 'light' | 'toggle') => void;
+  onRestoreTrashItem?: (
+    trashItem: TrashItemRecord,
+    linkedAuditLogId?: string
+  ) => Promise<{ ok: boolean; message: string }>;
+  onOpenAdminCenter?: () => void;
   currentView?: 'home' | 'drug_check' | 'room_check' | 'bag_check' | 'cart_check' | 'ambulance_check' | 'eq_overview' | 'users';
   isDarkMode?: boolean;
   isBottomBarVisible?: boolean;
@@ -461,6 +537,17 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
   onAttachEquipmentPhotos,
   onBulkImportEquipment,
   onOpenReportModal,
+  channels = [],
+  trashItems = [],
+  onDeduplicateItems,
+  onRemoveExpiredItems,
+  onRestockDirectItems,
+  onManageItemChecks,
+  onAssignPhotoToItems,
+  onSwitchWard,
+  onSetTheme,
+  onRestoreTrashItem,
+  onOpenAdminCenter,
   currentView = 'home',
   isDarkMode = false,
   isBottomBarVisible = true,
@@ -536,6 +623,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
     });
     activeControllersRef.current.clear();
     setIsLoading(false);
+    setLiveProcessStep(null);
     setScanProgress(null);
   };
 
@@ -554,6 +642,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
   const attachInputRef = useRef<HTMLInputElement>(null);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachmentItem[]>([]);
   const [isProcessingAttachment, setIsProcessingAttachment] = useState(false);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const dragDepthRef = useRef(0);
   const [inputMessage, setInputMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [scanProgress, setScanProgress] = useState<{
@@ -562,6 +652,28 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
     text: string;
   } | null>(null);
   const [dbActionStatus, setDbActionStatus] = useState<string | null>(null);
+  const [liveProcessStep, setLiveProcessStep] = useState<'understand' | 'execute' | 'done' | null>(null);
+  const recentReferencedItemsRef = useRef<
+    Array<{ id: string; name: string; category: string; location?: string; exp?: string }>
+  >([]);
+  const updateRecentReferencedItems = (
+    items: Array<{ id: string; name: string; category: string; location?: string; exp?: string }>
+  ) => {
+    if (!Array.isArray(items) || items.length === 0) return;
+    const merged = [...items];
+    recentReferencedItemsRef.current.forEach((existing) => {
+      if (
+        !merged.some(
+          (m) =>
+            (m.id && existing.id && m.id === existing.id) ||
+            (m.name === existing.name && m.category === existing.category)
+        )
+      ) {
+        merged.push(existing);
+      }
+    });
+    recentReferencedItemsRef.current = merged.slice(0, 30);
+  };
   const [copiedHandoverIdx, setCopiedHandoverIdx] = useState<number | null>(null);
   const [pendingScanMode, setPendingScanMode] = useState<
     'auto' | 'label' | 'audit-paper' | 'match-photos' | 'bulk-import'
@@ -663,13 +775,13 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
     if (expiringCount > 0 || lowStockCount > 0) {
       return {
         text: `สวัสดีค่ะ น้องออร่าตรวจพบยาใกล้หมดอายุ ${expiringCount} รายการ และต่ำกว่าเกณฑ์ ${lowStockCount} รายการ เลือกคำสั่งด้านล่างหรือส่งรูปได้เลยค่ะ`,
-        choices: ['เช็กของใกล้หมด', 'สรุปส่งเวร'],
+        choices: [],
       };
     }
 
     return {
       text: greetings[0],
-      choices: ['สรุปส่งเวร', 'เช็กของใกล้หมด'],
+      choices: [],
     };
   };
 
@@ -755,7 +867,6 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           sender: 'ai',
           text: briefing.text,
           timestamp: timeStr,
-          suggestedChoices: briefing.choices,
         },
       ]);
     }
@@ -938,11 +1049,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
     void handleAttachFileSelect(event);
   };
 
-  const handleAttachFileSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files || []);
-    event.target.value = '';
-    if (files.length === 0) return;
-
+  const processIncomingFiles = async (files: File[]) => {
+    if (!files || files.length === 0) return;
     if (isLoading || dbActionStatus || isProcessingAttachment) return;
 
     const supportedFiles = files.filter((file) => {
@@ -973,8 +1081,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
     try {
       const newlyPrepared: PendingAttachmentItem[] = [];
       for (const file of filesToProcess) {
-        // Optimize resolution: 1100px with 0.82 quality is sharp for handwritten order numbers while keeping base64 compact
-        const prepared = await prepareAttachmentForAura(file, 1100, 0.82);
+        // Optimize resolution: max 1024px at quality 0.75 for fast API upload while keeping labels sharp
+        const prepared = await prepareAttachmentForAura(file, 1024, 0.75);
         newlyPrepared.push({
           index: pendingAttachments.length + newlyPrepared.length,
           fileName: prepared.fileName,
@@ -997,6 +1105,75 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       setTimeout(() => setUiNotice(null), 4000);
     } finally {
       setIsProcessingAttachment(false);
+    }
+  };
+
+  const handleAttachFileSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files || []);
+    event.target.value = '';
+    await processIncomingFiles(files);
+  };
+
+  const handleClipboardPaste = (e: React.ClipboardEvent) => {
+    const clipboard = e.clipboardData;
+    if (!clipboard) return;
+    const imageFiles: File[] = [];
+    if (clipboard.items && clipboard.items.length > 0) {
+      Array.from(clipboard.items).forEach((item) => {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) imageFiles.push(f);
+        }
+      });
+    }
+    if (imageFiles.length === 0 && clipboard.files && clipboard.files.length > 0) {
+      Array.from(clipboard.files).forEach((f) => {
+        if ((f.type || '').startsWith('image/') || f.type === 'application/pdf') {
+          imageFiles.push(f);
+        }
+      });
+    }
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      void processIncomingFiles(imageFiles);
+    }
+  };
+
+  const handlePanelDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+      e.preventDefault();
+      e.stopPropagation();
+      dragDepthRef.current += 1;
+      setIsDraggingOver(true);
+    }
+  };
+
+  const handlePanelDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!isDraggingOver) setIsDraggingOver(true);
+    }
+  };
+
+  const handlePanelDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDraggingOver(false);
+    }
+  };
+
+  const handlePanelDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDraggingOver(false);
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length > 0) {
+      void processIncomingFiles(files);
     }
   };
 
@@ -1650,10 +1827,10 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
     let preparedDataUrl = '';
     try {
       if (isPdfFile) {
-        const prep = await prepareAttachmentForAura(imageFile, 1600, 0.85);
+        const prep = await prepareAttachmentForAura(imageFile, 1024, 0.75);
         preparedDataUrl = prep.dataUrl;
       } else {
-        preparedDataUrl = await compressImageToBase64(imageFile, 1600, 0.85);
+        preparedDataUrl = await compressImageToBase64(imageFile, 1024, 0.75);
       }
     } catch (e) {
       console.error('Compression error:', e);
@@ -2193,7 +2370,82 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
     };
   };
 
-  const buildCompactAppContext = () => {
+  const buildMinimalInventoryContext = () => {
+    const entries: Array<{
+      id: string;
+      name: string;
+      category: string;
+      exp: string;
+      status: string;
+      hasImage: boolean;
+    }> = [];
+
+    (drugs || []).forEach((d: any) => {
+      if (!d?.name) return;
+      const rem = d.remaining ?? d.totalQty ?? 0;
+      const min = d.minStock ?? 0;
+      const unit = String(d.unit || 'ชิ้น').trim();
+      const exp = String(d.expDate || d.exp || '-').trim();
+      const st = `เหลือ ${rem}/${min} ${unit}${Number(rem) <= Number(min) ? '(ต่ำ)' : ''}`;
+      entries.push({
+        id: String(d.id || '-').trim(),
+        name: String(d.name).trim(),
+        category: 'คลังยา',
+        exp,
+        status: st,
+        hasImage: Boolean(d.img),
+      });
+    });
+
+    (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
+      const catLabel = cat === 'bag' ? 'กระเป๋า' : cat === 'ambulance' ? 'รถพยาบาล' : 'รถฉุกเฉิน';
+      const catChecks = globalChecks?.[cat] || {};
+      Object.entries(lists?.[cat]?.groups || {}).forEach(([gName, gItems]: [string, any]) => {
+        (gItems || []).forEach((it: any, idx: number) => {
+          if (isJunkEquipmentRecord(it?.name, it?.id)) return;
+          const itemKey = it.id || `${cat}_${gName}_${idx}`;
+          const chk = catChecks[itemKey] || {};
+          const exp = String(chk.exp || it.exp || '-').trim();
+          const subPart =
+            Array.isArray(it.subExps) && it.subExps.length > 0
+              ? ` [${it.subExps.map((se: any) => `${se.label || ''}:${se.exp || '-'}`).join(',')}]`
+              : Array.isArray(it.subItems) && it.subItems.length > 0
+              ? ` [${it.subItems.join(',')}]`
+              : '';
+          entries.push({
+            id: itemKey,
+            name: `${String(it.name).trim()}${subPart}`,
+            category: `${catLabel}(${gName})`,
+            exp,
+            status: `${String(chk.result || 'รอตรวจ').trim()} (${it.unitText || it.qty || '1'})`,
+            hasImage: Boolean(it.img),
+          });
+        });
+      });
+    });
+
+    Object.entries(equipment || {}).forEach(([roomId, items]) => {
+      const roomChecks = globalChecks?.[roomId] || {};
+      (items || []).forEach((eq: any, idx: number) => {
+        if (isJunkEquipmentRecord(eq?.name, eq?.id)) return;
+        const itemKey = eq.id || `${roomId}_${idx}`;
+        const chk = roomChecks[itemKey] || {};
+        const noPrefix = eq.orderNumber ?? eq.no ? `#${eq.orderNumber ?? eq.no} ` : '';
+        entries.push({
+          id: itemKey,
+          name: `${noPrefix}${String(eq.name).trim()}`,
+          category: `ครุภัณฑ์(${roomId.toUpperCase()})`,
+          exp: String(chk.exp || eq.exp || '-').trim(),
+          status: String(chk.result || eq.status || 'รอตรวจ').trim(),
+          hasImage: Boolean(eq.img),
+        });
+      });
+    });
+
+    return entries;
+  };
+
+  const buildCompactAppContext = (includeEquipmentSummary = false) => {
     const eqSummary: Array<{
       id: string;
       orderNumber: string;
@@ -2202,20 +2454,22 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       status: string;
       hasImage: boolean;
     }> = [];
-    Object.entries(equipment || {}).forEach(([roomId, items]) => {
-      ((items as any[]) || []).forEach((it: any) => {
-        if (it && it.name) {
-          eqSummary.push({
-            id: it.id || '',
-            orderNumber: String(it.orderNumber ?? it.no ?? '').trim(),
-            name: String(it.name).trim(),
-            room: roomId,
-            status: String(it.status || 'ปกติ').trim(),
-            hasImage: Boolean(it.img),
-          });
-        }
+    if (includeEquipmentSummary) {
+      Object.entries(equipment || {}).forEach(([roomId, items]) => {
+        ((items as any[]) || []).forEach((it: any) => {
+          if (it && it.name) {
+            eqSummary.push({
+              id: it.id || '',
+              orderNumber: String(it.orderNumber ?? it.no ?? '').trim(),
+              name: String(it.name).trim(),
+              room: roomId,
+              status: String(it.status || 'ปกติ').trim(),
+              hasImage: Boolean(it.img),
+            });
+          }
+        });
       });
-    });
+    }
 
     const expiringDrugs = (drugs || []).filter((d: any) => {
       const exp = d?.expDate || d?.exp;
@@ -2233,13 +2487,21 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
 
     return {
       currentRoute: currentView,
-      equipmentSummary: eqSummary.slice(0, 300),
+      ...(includeEquipmentSummary ? { equipmentSummary: eqSummary.slice(0, 300) } : {}),
+      recentReferencedItems: recentReferencedItemsRef.current,
       alertSummary: {
         expiringDrugsCount: expiringDrugs.length,
         lowStockDrugsCount: lowDrugs.length,
         uncheckedRoomsCount: Math.max(0, 10 - Object.keys(globalChecks || {}).length),
         totalRoomsCount: 10,
       },
+      availableChannels: (channels || []).map((c) => ({ id: c.id, name: c.name })),
+      trashItemsSummary: (trashItems || []).slice(0, 25).map((t) => ({
+        id: t.id,
+        itemName: t.itemName,
+        targetType: t.targetType,
+        category: t.category,
+      })),
     };
   };
 
@@ -2412,13 +2674,390 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
     }
     setIsLoading(true);
 
+    // ⚡ Fast-path client handlers for Quick Capability Chips + Fast-Track Local UI Router (~0.1s, 0 API calls)
+    if (activeAttachments.length === 0) {
+      if (/^(?:เช็กหมดอายุ|เช็กของหมดอายุ(?:\s*&\s*ขาดรูป)?)$/i.test(query)) {
+        const expiredList: string[] = [];
+        const expiringSoonList: string[] = [];
+        const missingImgList: string[] = [];
+        const refItems: Array<{ id: string; name: string; category: string; location?: string; exp?: string }> = [];
+
+        (drugs || []).forEach((d: any) => {
+          const exp = d?.expDate || d?.exp;
+          const diff = diffDaysFromBangkokToday(exp);
+          if (diff !== null) {
+            if (diff < 0) {
+              expiredList.push(`ยา: ${d.name} (หมดอายุ ${exp})`);
+              refItems.push({ id: String(d.id || ''), name: d.name, category: 'drugs', location: 'คลังยา', exp });
+            } else if (diff <= 90) {
+              expiringSoonList.push(`ยา: ${d.name} (อีก ${diff} วัน)`);
+              refItems.push({ id: String(d.id || ''), name: d.name, category: 'drugs', location: 'คลังยา', exp });
+            }
+          }
+          if (!d?.img) {
+            missingImgList.push(`ยา: ${d.name}`);
+            refItems.push({ id: String(d.id || ''), name: d.name, category: 'drugs', location: 'คลังยา', exp });
+          }
+        });
+
+        (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
+          const catLabel = cat === 'bag' ? 'กระเป๋า' : cat === 'ambulance' ? 'รถพยาบาล' : 'รถฉุกเฉิน';
+          const groups = lists?.[cat]?.groups || {};
+          Object.entries(groups).forEach(([gName, arr]: [string, any]) => {
+            (arr || []).forEach((it: any, idx: number) => {
+              if (!it?.name) return;
+              const itId = String(it.id || `${cat}_${gName}_${idx}`);
+              const diff = it.exp && it.exp !== '-' ? diffDaysFromBangkokToday(it.exp) : null;
+              if (diff !== null) {
+                if (diff < 0) {
+                  expiredList.push(`${catLabel}: ${it.name} (หมดอายุ ${it.exp})`);
+                  refItems.push({ id: itId, name: it.name, category: cat, location: `${catLabel} (${gName})`, exp: it.exp });
+                } else if (diff <= 90) {
+                  expiringSoonList.push(`${catLabel}: ${it.name} (อีก ${diff} วัน)`);
+                  refItems.push({ id: itId, name: it.name, category: cat, location: `${catLabel} (${gName})`, exp: it.exp });
+                }
+              }
+              if (!it.img) {
+                missingImgList.push(`${catLabel}: ${it.name}`);
+                refItems.push({ id: itId, name: it.name, category: cat, location: `${catLabel} (${gName})`, exp: it.exp });
+              }
+            });
+          });
+        });
+
+        Object.entries(equipment || {}).forEach(([roomId, arr]) => {
+          (arr || []).forEach((it: any, idx: number) => {
+            if (it?.name && !it.img) {
+              missingImgList.push(`ครุภัณฑ์ (${roomId.toUpperCase()}): ${it.name}`);
+              refItems.push({
+                id: String(it.id || `${roomId}_${idx}`),
+                name: it.name,
+                category: 'equipment',
+                location: roomId.toUpperCase(),
+              });
+            }
+          });
+        });
+
+        updateRecentReferencedItems(refItems);
+
+        const sections: string[] = [
+          `⏰ **ผลตรวจสอบวันหมดอายุ** (${activeChannel?.name || 'Master'})`,
+          `• **หมดอายุแล้ว (${expiredList.length} รายการ):**\n${
+            expiredList.length > 0
+              ? expiredList.slice(0, 8).map((l) => `  - ${l}`).join('\n') + (expiredList.length > 8 ? `\n  - ...และอีก ${expiredList.length - 8} รายการ` : '')
+              : '  - ไม่มีรายการหมดอายุ ✅'
+          }`,
+          `• **ใกล้หมดอายุภายใน 90 วัน (${expiringSoonList.length} รายการ):**\n${
+            expiringSoonList.length > 0
+              ? expiringSoonList.slice(0, 8).map((l) => `  - ${l}`).join('\n') + (expiringSoonList.length > 8 ? `\n  - ...และอีก ${expiringSoonList.length - 8} รายการ` : '')
+              : '  - ไม่มีรายการใกล้หมดอายุ ✅'
+          }`,
+        ];
+        addMessage('ai', sections.join('\n\n'), true);
+        setIsLoading(false);
+        return;
+      }
+
+      if (/^ขาดรูปภาพ$/i.test(query)) {
+        const missingImgList: string[] = [];
+        const refItems: Array<{ id: string; name: string; category: string; location?: string; exp?: string }> = [];
+
+        (drugs || []).forEach((d: any) => {
+          if (d?.name && !d?.img) {
+            missingImgList.push(`ยา: ${d.name}`);
+            refItems.push({ id: String(d.id || ''), name: d.name, category: 'drugs', location: 'คลังยา' });
+          }
+        });
+        (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
+          const catLabel = cat === 'bag' ? 'กระเป๋า' : cat === 'ambulance' ? 'รถพยาบาล' : 'รถฉุกเฉิน';
+          Object.entries(lists?.[cat]?.groups || {}).forEach(([gName, arr]: [string, any]) => {
+            (arr || []).forEach((it: any, idx: number) => {
+              if (it?.name && !it?.img) {
+                const itId = String(it.id || `${cat}_${gName}_${idx}`);
+                missingImgList.push(`${catLabel}: ${it.name}`);
+                refItems.push({ id: itId, name: it.name, category: cat, location: `${catLabel} (${gName})` });
+              }
+            });
+          });
+        });
+        Object.entries(equipment || {}).forEach(([roomId, arr]) => {
+          (arr || []).forEach((it: any, idx: number) => {
+            if (it?.name && !it?.img) {
+              missingImgList.push(`ครุภัณฑ์ (${roomId.toUpperCase()}): ${it.name}`);
+              refItems.push({ id: String(it.id || `${roomId}_${idx}`), name: it.name, category: 'equipment', location: roomId.toUpperCase() });
+            }
+          });
+        });
+
+        updateRecentReferencedItems(refItems);
+        const body =
+          missingImgList.length > 0
+            ? `🖼️ **รายการที่ยังขาดรูปภาพ (${missingImgList.length} รายการ):**\n${missingImgList
+                .slice(0, 12)
+                .map((l) => `• ${l}`)
+                .join('\n')}${missingImgList.length > 12 ? `\n• ...และอีก ${missingImgList.length - 12} รายการ` : ''}`
+            : '🖼️ **รูปภาพครบทุกรายการแล้วค่ะ** ✅';
+        addMessage('ai', body, true);
+        setIsLoading(false);
+        return;
+      }
+
+      if (/^สรุปส่งเวร$/i.test(query)) {
+        const handoverText = buildShiftHandoverReport();
+        addMessage('ai', handoverText, true, undefined, undefined, undefined, { handoverText });
+        setIsLoading(false);
+        return;
+      }
+
+      if (/^สรุปความพร้อมทั้งวอร์ด$/i.test(query)) {
+        const drugTotal = (drugs || []).length;
+        const drugLow = (drugs || []).filter((d: any) => Number(d?.remaining ?? 0) <= Number(d?.minStock ?? 1)).length;
+        const eqItems = Object.values(equipment || {}).flat().filter((it: any) => it && it.name);
+        const eqTotal = eqItems.length;
+        const eqChecked = Object.entries(equipment || {}).reduce((acc, [rId, arr]) => {
+          const rChecks = globalChecks?.[rId] || {};
+          return acc + (arr || []).filter((it: any, i: number) => Boolean(rChecks[it?.id || `${rId}_${i}`]?.result)).length;
+        }, 0);
+        const eqDefective = Object.entries(equipment || {}).reduce((acc, [rId, arr]) => {
+          const rChecks = globalChecks?.[rId] || {};
+          return acc + (arr || []).filter((it: any, i: number) => String(rChecks[it?.id || `${rId}_${i}`]?.result || '').includes('ผิด')).length;
+        }, 0);
+
+        const emergencySummary = (['bag', 'cart', 'ambulance'] as const).map((cat) => {
+          const label = cat === 'bag' ? '🎒 กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? '🚑 รถพยาบาล' : '🛒 รถฉุกเฉิน';
+          const items = Object.entries(lists?.[cat]?.groups || {}).flatMap(([g, arr]) =>
+            ((arr as any[]) || []).map((it, idx) => ({ it, key: it.id || `${cat}_${g}_${idx}` }))
+          );
+          const checks = globalChecks?.[cat] || {};
+          const checked = items.filter(({ key }) => Boolean(checks[key]?.result)).length;
+          const pct = items.length > 0 ? Math.round((checked / items.length) * 100) : 0;
+          return `• ${label}: ตรวจแล้ว ${checked}/${items.length} (${pct}%)`;
+        });
+
+        const eqPct = eqTotal > 0 ? Math.round((eqChecked / eqTotal) * 100) : 0;
+        const readinessText = [
+          `📊 **สรุปความพร้อมภาพรวมทั้งวอร์ด (${activeChannel?.name || 'Master'})**`,
+          `💊 **คลังยา & สารน้ำ:** ทั้งหมด ${drugTotal} รายการ${drugLow > 0 ? ` (ต่ำกว่าเกณฑ์ ${drugLow} รายการ)` : ' (สต็อกปกติ ✅)'}`,
+          `🩺 **ครุภัณฑ์ห้องผ่าตัด:** ตรวจแล้ว ${eqChecked}/${eqTotal} (${eqPct}%)${eqDefective > 0 ? ` · ชำรุด ${eqDefective} ชิ้น` : ' · ปกติทั้งหมด ✅'}`,
+          `🚑 **ชุดตรวจเช็กฉุกเฉิน:**\n${emergencySummary.join('\n')}`,
+        ].join('\n\n');
+
+        addMessage('ai', readinessText, true);
+        setIsLoading(false);
+        return;
+      }
+
+      if (/^(?:ติ๊กผ่านทั้งหมด|ติ๊กผ่านสัปดาห์นี้ทั้งหมด)$/i.test(query) && onManageItemChecks) {
+        const wedInfo = getWednesdaysInfoForMonth(new Date());
+        const currentWk = Math.min(
+          Math.max(1, Math.ceil(new Date().getDate() / 7)),
+          Math.max(1, wedInfo.totalWednesdays)
+        );
+        setLiveProcessStep('execute');
+        setDbActionStatus(`กำลังติ๊กผ่านสัปดาห์ที่ ${currentWk}...`);
+        try {
+          const res = await onManageItemChecks({
+            operation: 'bulk_pass',
+            categories: ['bag', 'cart', 'ambulance'],
+            weeks: [currentWk],
+          });
+          setLiveProcessStep('done');
+          addMessage(
+            'ai',
+            `✅ **ติ๊กผ่านสัปดาห์นี้ (W${currentWk}${wedInfo.dates[currentWk] ? ` · ${wedInfo.dates[currentWk]}` : ''}) เรียบร้อยแล้วค่ะ!** ✨🌸\n\n${res.summaryLines.join('\n')}`,
+            true,
+            undefined,
+            undefined,
+            undefined,
+            { undoSnapshot: res.snapshot, dbSaved: true }
+          );
+        } finally {
+          setDbActionStatus(null);
+          setIsLoading(false);
+          setTimeout(() => setLiveProcessStep((prev) => (prev === 'done' ? null : prev)), 650);
+        }
+        return;
+      }
+
+      if (/^เปิดพรีวิวรายงาน\s*pdf$/i.test(query)) {
+        const mappedCat: 'bag' | 'cart' | 'ambulance' | 'eq' | 'drug' =
+          currentView === 'drug_check'
+            ? 'drug'
+            : currentView === 'cart_check'
+            ? 'cart'
+            : currentView === 'ambulance_check'
+            ? 'ambulance'
+            : currentView === 'room_check' || currentView === 'eq_overview'
+            ? 'eq'
+            : 'bag';
+        onOpenReportModal?.(mappedCat);
+        handleClose();
+        addMessage('ai', '📄 เปิดหน้าต่างพรีวิวรายงาน PDF (A4) ให้เรียบร้อยแล้วค่ะ ✨🌸');
+        setIsLoading(false);
+        return;
+      }
+
+      // ⚡ Fast-Track Local UI Router (~0.1s, 0 API Calls) — purely local single-step navigation, modal, & theme actions
+      const isCompoundOrMutation =
+        /(แล้ว|และ|พร้อม|ต่อด้วย|จากนั้น|,|\n)/.test(query) ||
+        /(ลบ|แก้|เพิ่ม|เปลี่ยนชื่อ|เปลี่ยน\s*exp|หมดอายุ|ขาดรูป|ติ๊ก|เช็ก|ตรวจ|สรุป|เบิก|ย้าย|ซ้ำ|กู้คืน|จำไว้|สต็อก|เหลือ|เท่าไร|กี่|ใส่รูป|แปะรูป|แนบรูป)/.test(
+          query
+        );
+      if (!isCompoundOrMutation) {
+        if (/^(?:ช่วย|กรุณา)?(?:เปิด|ใช้|เปลี่ยนเป็น|สลับเป็น)?\s*(?:โหมดมืด|dark\s*mode)$/i.test(query) && onSetTheme) {
+          onSetTheme('dark');
+          addMessage('ai', '🌙 เปิดโหมดมืด (Dark Mode) ให้เรียบร้อยแล้วค่ะ ✨🌸');
+          setIsLoading(false);
+          return;
+        }
+        if (/^(?:ช่วย|กรุณา)?(?:เปิด|ใช้|เปลี่ยนเป็น|สลับเป็น)?\s*(?:โหมดสว่าง|light\s*mode)$/i.test(query) && onSetTheme) {
+          onSetTheme('light');
+          addMessage('ai', '☀️ เปิดโหมดสว่าง (Light Mode) ให้เรียบร้อยแล้วค่ะ ✨🌸');
+          setIsLoading(false);
+          return;
+        }
+        if (/^(?:ช่วย)?(?:สลับ|เปลี่ยน)ธีม$/i.test(query) && onSetTheme) {
+          onSetTheme('toggle');
+          addMessage('ai', '🎨 สลับธีมหน้าจอให้เรียบร้อยแล้วค่ะ ✨🌸');
+          setIsLoading(false);
+          return;
+        }
+        if (/^(?:ช่วย|กรุณา)?(?:เปิด|ดู|พรีวิว)?\s*(?:หน้า)?.*(?:รายงาน(?:\s*pdf)?|\bpdf\b)/i.test(query) && onOpenReportModal) {
+          const rCat: 'bag' | 'cart' | 'ambulance' | 'eq' | 'drug' =
+            /ยา|drug/i.test(query)
+              ? 'drug'
+              : /รถพยาบาล|amb/i.test(query)
+              ? 'ambulance'
+              : /รถฉุกเฉิน|cart/i.test(query)
+              ? 'cart'
+              : /ครุ|ห้อง|eq/i.test(query)
+              ? 'eq'
+              : /กระเป๋า|bag/i.test(query)
+              ? 'bag'
+              : currentView === 'drug_check'
+              ? 'drug'
+              : currentView === 'cart_check'
+              ? 'cart'
+              : currentView === 'ambulance_check'
+              ? 'ambulance'
+              : currentView === 'room_check' || currentView === 'eq_overview'
+              ? 'eq'
+              : 'bag';
+          onOpenReportModal(rCat);
+          handleClose();
+          addMessage('ai', '📄 เปิดหน้าต่างพรีวิวรายงาน PDF (A4) ให้เรียบร้อยแล้วค่ะ ✨🌸');
+          setIsLoading(false);
+          return;
+        }
+        if (/^(?:ช่วย|กรุณา)?(?:เปิด|ดู|ตั้งค่า)?\s*.*(?:google\s*sheets?|กูเกิลชีต|ชีต)$/i.test(query) && onOpenSheetsDrawer) {
+          onOpenSheetsDrawer();
+          handleClose();
+          addMessage('ai', '📊 เปิดหน้าต่างตั้งค่าเชื่อมต่อ **Google Sheets** ให้เรียบร้อยแล้วค่ะ ✨🌸');
+          setIsLoading(false);
+          return;
+        }
+        if (/^(?:ช่วย|กรุณา)?(?:เปิด|เข้า|ไป)?\s*(?:หน้า|ศูนย์)?\s*(?:หน้า\s*admin|\badmin\b|แอดมิน|หลังบ้าน|ศูนย์ควบคุม|ตั้งค่าระบบ)/i.test(query) && onOpenAdminCenter) {
+          onOpenAdminCenter();
+          handleClose();
+          addMessage('ai', '🛡️ เปิดศูนย์ควบคุมหลังบ้าน (Admin Center) ให้เรียบร้อยแล้วค่ะ ✨🌸');
+          setIsLoading(false);
+          return;
+        }
+
+        if (/^(?:ช่วย|กรุณา)?(?:เปิด|ไป|ดู|เข้า|แสดง|กลับ)(?:หน้า|ห้อง|ผัง|เมนู)?\s*/i.test(query) && onNavigate) {
+          const roomJumpRules: Array<[RegExp, string, string]> = [
+            [/\bor\s*1\b|ห้องผ่าตัด\s*1/i, 'or1', 'OR 1'],
+            [/\bor\s*2\b|ห้องผ่าตัด\s*2/i, 'or2', 'OR 2'],
+            [/\bor\s*3\b|ห้องผ่าตัด\s*3/i, 'or3', 'OR 3'],
+            [/\bor\s*4\b|ห้องผ่าตัด\s*4/i, 'or4', 'OR 4'],
+            [/\bpacu\b|ห้องพักฟื้น|พักฟื้น/i, 'pacu', 'PACU'],
+            [/minor\s*1|\bmn\s*1\b/i, 'mn1', 'Minor 1'],
+            [/minor\s*2|\bmn\s*2\b/i, 'mn2', 'Minor 2'],
+            [/minor\s*3|\bmn\s*3\b/i, 'mn3', 'Minor 3'],
+            [/ห้องวิสัญญี|\banes\b/i, 'anes', 'ห้องวิสัญญี'],
+            [/sterile|ปลอดเชื้อ/i, 'sterile', 'Sterile'],
+            [/จัดเครื่องมือ/i, 'instrument', 'ห้องจัดเครื่องมือ'],
+            [/เก็บพัสดุ|supply/i, 'supply', 'ห้องเก็บพัสดุ'],
+            [/เตรียมก่อนผ่าตัด|เตรียมผู้ป่วย/i, 'prepare', 'เตรียมก่อนผ่าตัด'],
+            [/ห้องผ้า|linen/i, 'linen', 'ห้องผ้า'],
+            [/ห้องเก็บของ|\bstore\b/i, 'store', 'Store'],
+            [/รับผู้ป่วย|reception/i, 'reception', 'ห้องรับผู้ป่วย'],
+            [/เคาน์เตอร์|counter/i, 'counter', 'เคาน์เตอร์'],
+          ];
+          const closeOnMobile = () => {
+            if (typeof window !== 'undefined' && window.innerWidth < 768) {
+              handleClose();
+            }
+          };
+          for (const [rx, rId, rLabel] of roomJumpRules) {
+            if (rx.test(query)) {
+              onNavigate('room_check', undefined, rId);
+              closeOnMobile();
+              addMessage(
+                'ai',
+                `🧭 เปิดผังครุภัณฑ์ **ห้อง ${rLabel}** ให้เรียบร้อยแล้วค่ะ ✨🌸`
+              );
+              setIsLoading(false);
+              return;
+            }
+          }
+
+          if (/(กระเป๋า|emergency\s*bag|\bbag\b)/i.test(query)) {
+            onNavigate('bag_check');
+            closeOnMobile();
+            addMessage('ai', '🧭 เปิดหน้า **กระเป๋าฉุกเฉิน** เรียบร้อยแล้วค่ะ ✨🌸');
+            setIsLoading(false);
+            return;
+          }
+          if (/(รถพยาบาล|\bambulance\b)/i.test(query)) {
+            onNavigate('ambulance_check');
+            closeOnMobile();
+            addMessage('ai', '🧭 เปิดหน้า **รถพยาบาลฉุกเฉิน** เรียบร้อยแล้วค่ะ ✨🌸');
+            setIsLoading(false);
+            return;
+          }
+          if (/(รถฉุกเฉิน|crash\s*cart|\bcart\b)/i.test(query)) {
+            onNavigate('cart_check');
+            closeOnMobile();
+            addMessage('ai', '🧭 เปิดหน้า **รถฉุกเฉิน** เรียบร้อยแล้วค่ะ ✨🌸');
+            setIsLoading(false);
+            return;
+          }
+          if (/(คลังยา|หน้ายา|\bdrug\b)/i.test(query)) {
+            onNavigate('drug_check');
+            closeOnMobile();
+            addMessage('ai', '🧭 เปิดหน้า **คลังยาวิสัญญี** เรียบร้อยแล้วค่ะ ✨🌸');
+            setIsLoading(false);
+            return;
+          }
+          if (/(ครุภัณฑ์|ผังห้อง|ห้องผ่าตัด|\bequipment\b|\bfloor\s*map\b)/i.test(query)) {
+            onNavigate('room_check');
+            closeOnMobile();
+            addMessage('ai', '🧭 เปิดหน้า **แผนผังครุภัณฑ์ห้องผ่าตัด** เรียบร้อยแล้วค่ะ ✨🌸');
+            setIsLoading(false);
+            return;
+          }
+          if (/(หน้าหลัก|หน้าแรก|\bhome\b)/i.test(query)) {
+            onNavigate('home');
+            closeOnMobile();
+            addMessage('ai', '🏠 กลับสู่ **หน้าหลัก** เรียบร้อยแล้วค่ะ ✨🌸');
+            setIsLoading(false);
+            return;
+          }
+        }
+      }
+    }
+
     isUserStoppedRef.current = false;
+    setLiveProcessStep('understand');
 
     const isPhotoAttachIntent =
       pendingScanMode === 'match-photos' ||
-      /ตามเลข|ตามหมายเลข|ตามรหัส|ใส่รูป|อัปเดตรูป|แนบรูปตัวเครื่อง|แปะรูป|ตัวเลขในภาพ|ตัวเลขบนรูป|ตามลำดับที่ทราบ|รูปพวกนี้ใส่ในครุ|รูปเครื่องมือ|ภาพเครื่องมือ|แอดรูป/i.test(
+      /ตามเลข|ตามหมายเลข|ตามรหัส|ตัวเลขในภาพ|ตัวเลขบนรูป|ตามลำดับที่ทราบ|รูปพวกนี้ใส่ในครุ/i.test(
         query
-      );
+      ) ||
+      (activeAttachments.length > 1 && /ใส่รูป|อัปเดตรูป|แอดรูป|แนบรูปตัวเครื่อง|แปะรูป/.test(query));
     const isChecklistOrLabelIntent =
       /ใบตรวจ|เช็กยอด|เช็กลิส|กระเป๋าฉุกเฉิน|รถฉุกเฉิน|ฉลากยา|วันหมดอายุ|\bexp\b/i.test(query);
     const isBulkEquipmentTable =
@@ -2431,8 +3070,10 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           query.includes('ตารางครุภัณฑ์')) &&
           (/ครุภัณฑ์|นำเข้า|แอดเข้า/i.test(query))));
 
-    const fullInventoryContext = buildFullChatInventoryContext();
-    const compactAppContext = buildCompactAppContext();
+    const compactAppContext = buildCompactAppContext(isPhotoAttachIntent);
+    const fullInventoryContext = isPhotoAttachIntent ? buildFullChatInventoryContext() : null;
+    const minimalInventoryContext =
+      !isBulkEquipmentTable && !isPhotoAttachIntent ? buildMinimalInventoryContext() : undefined;
 
     const requestContext = isBulkEquipmentTable
       ? {
@@ -2444,11 +3085,13 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       ? {
           channelName: activeChannel?.name || 'คลินิกวิสัญญี (Master)',
           modeHint: 'MATCH_EQUIPMENT_PHOTOS',
-          ...fullInventoryContext,
+          ...(fullInventoryContext || {}),
           ...compactAppContext,
         }
       : {
-          ...fullInventoryContext,
+          currentView,
+          grandTotal: stats?.grandTotal ?? 0,
+          grandDefective: stats?.grandDefective ?? 0,
           ...compactAppContext,
         };
 
@@ -3268,11 +3911,11 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           channelName: activeChannel?.name || 'คลินิกวิสัญญี (Master)',
           history: isBulkEquipmentTable
             ? []
-            : messages.slice(-8).map((msg) => ({
+            : messages.slice(-6).map((msg) => ({
                 role: msg.sender === 'user' ? 'user' : 'model',
-                parts: [{ text: msg.text }],
+                parts: [{ text: String(msg.text || '').slice(0, 700) }],
               })),
-          liveContext: requestContext,
+          ...(minimalInventoryContext ? { inventoryContext: minimalInventoryContext } : {}),
           context: requestContext,
           appContext: compactAppContext,
           aiMemory: wardAiMemory,
@@ -3303,6 +3946,44 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
         Array.isArray(data.suggestedChoices) && data.suggestedChoices.length > 0
           ? data.suggestedChoices
           : undefined;
+
+      // 🖼️ Attach images directly to specified named items (drugs, bag, cart, ambulance, or OR equipment)
+      if (data.action?.type === 'ATTACH_ITEM_PHOTOS' && onAssignPhotoToItems) {
+        const mappings = Array.isArray(data.action.mappings) ? data.action.mappings : [];
+        const currentAttachments = processedAttachments.length > 0 ? processedAttachments : activeAttachments;
+        setDbActionStatus('กำลังอัปโหลดและบันทึกรูปภาพ...');
+        try {
+          const assignRes = await onAssignPhotoToItems({
+            mappings,
+            attachments: currentAttachments.map((att, idx) => ({
+              index: idx,
+              dataUrl: att.dataUrl,
+              fileName: att.fileName,
+            })),
+          });
+          if (assignRes.updatedItems.length > 0) {
+            const lines = assignRes.updatedItems.map((u) => `• **${u.label}** (${u.categoryLabel})`).join('\n');
+            addMessage(
+              'ai',
+              `🖼️ บันทึกรูปภาพสำเร็จ ${assignRes.updatedItems.length} รายการค่ะ ✨🌸\n\n${lines}` +
+                (assignRes.failedReasons.length > 0 ? `\n\n⚠️ ไม่สำเร็จ:\n${assignRes.failedReasons.join('\n')}` : ''),
+              true,
+              undefined,
+              undefined,
+              currentChoices || ['เช็กของหมดอายุ & ขาดรูป', 'สรุปความพร้อมทั้งวอร์ด'],
+              { undoSnapshot: assignRes.snapshot, sources: groundingSources }
+            );
+          } else {
+            addMessage(
+              'ai',
+              `⚠️ ยังไม่พบรายการที่ตรงสำหรับใส่รูปภาพค่ะ (${assignRes.failedReasons.join(', ') || 'กรุณาระบุชื่อรายการให้ชัดเจน'})`
+            );
+          }
+        } finally {
+          setDbActionStatus(null);
+        }
+        return;
+      }
 
       // 📸 Match equipment photos when AI returns MATCH_EQUIPMENT_PHOTOS or ATTACH_EQUIPMENT_PHOTOS action
       if (
@@ -3682,6 +4363,59 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           return undefined;
         };
 
+        setLiveProcessStep('execute');
+        const isMultiAction = returnedCalls.length > 1;
+        const mutatingToolNames = new Set([
+          'save_ward_memory',
+          'batch_update_items',
+          'update_item_expiry',
+          'update_specific_item',
+          'updateInventoryItem',
+          'update_item_status',
+          'add_new_item',
+          'manage_inventory',
+          'manage_images',
+          'manage_checks',
+          'resetChecklist',
+        ]);
+        const hasMutatingCall = returnedCalls.some((c) => mutatingToolNames.has(c.name));
+        const sharedMultiSnapshot =
+          isMultiAction && hasMutatingCall && onCaptureSnapshot
+            ? onCaptureSnapshot('ก่อนดำเนินการหลายคำสั่งต่อเนื่อง')
+            : undefined;
+        const multiSummaryParts: string[] = [];
+        let multiUndoFallback: AuraDataSnapshot | undefined;
+        let multiDbSaved = true;
+        let multiHasMutationResult = false;
+        const multiChoices: string[] = [];
+        let deferredModalOp: (() => void) | null = null;
+
+        const dispatchStepMessage = (
+          text: string,
+          isCard = false,
+          choices?: string[],
+          extra?: Partial<ChatMessage>,
+          mutated = false
+        ) => {
+          if (isMultiAction) {
+            if (text.trim()) multiSummaryParts.push(text.trim());
+            if (mutated || extra?.undoSnapshot) {
+              multiHasMutationResult = true;
+              if (!multiUndoFallback && extra?.undoSnapshot) {
+                multiUndoFallback = extra.undoSnapshot;
+              }
+            }
+            if (extra?.dbSaved === false) multiDbSaved = false;
+            if (Array.isArray(choices)) {
+              choices.forEach((c) => {
+                if (c && !multiChoices.includes(c)) multiChoices.push(c);
+              });
+            }
+          } else {
+            addMessage('ai', text, isCard, undefined, undefined, choices, extra);
+          }
+        };
+
         const memoryCalls = returnedCalls.filter((c) => c.name === 'save_ward_memory');
         const updateToolNames = new Set([
           'batch_update_items',
@@ -3738,19 +4472,17 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               const lines = savedList
                 .map((m, i) => `${i + 1}. **"${m.triggerPhrase}"** ➔ ${m.meaning}${m.category ? ` (${m.category})` : ''}`)
                 .join('\n');
-              addMessage(
-                'ai',
+              dispatchStepMessage(
                 allDbSaved
                   ? `🧠 น้องออร่าจดจำคำศัพท์เฉพาะของวอร์ดลงฐานข้อมูลถาวรเรียบร้อยแล้วค่ะ!\n${lines}\n\nต่อไปนี้สั่งด้วยคำเหล่านี้ได้เลยนะคะ ✨🌸`
                   : `⚠️ น้องออร่าจดจำคำศัพท์ในเครื่องไว้ให้ชั่วคราวแล้วค่ะ แต่ยังไม่สามารถยืนยันการบันทึกลง Cloud (Firestore) ได้ในขณะนี้:\n${lines}${errors.length > 0 ? `\n• สาเหตุ: ${errors[0]}` : ''}`,
                 true,
-                undefined,
-                undefined,
                 currentChoices || ['📋 สรุปส่งเวร (Shift Handover)', '💼 ตรวจเช็กกระเป๋าฉุกเฉิน'],
-                { sources: groundingSources, dbSaved: allDbSaved }
+                { sources: groundingSources, dbSaved: allDbSaved },
+                true
               );
             } else {
-              addMessage('ai', '⚠️ รบกวนระบุคำย่อและความหมายที่ต้องการให้น้องออร่าจำให้ชัดเจนอีกครั้งนะคะ ✨');
+              dispatchStepMessage('⚠️ รบกวนระบุคำย่อและความหมายที่ต้องการให้น้องออร่าจำให้ชัดเจนอีกครั้งนะคะ ✨');
             }
           } finally {
             setDbActionStatus(null);
@@ -3919,6 +4651,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                     }${first.reqItem.lotNumber ? ` Lot ${first.reqItem.lotNumber}` : ''}`
                 )
               );
+              setLiveProcessStep(null);
               return;
             }
           }
@@ -3983,8 +4716,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           });
 
           if (batchPayload.length === 0) {
-            addMessage(
-              'ai',
+            dispatchStepMessage(
               `❌ น้องออร่าไม่พบรายการที่ตรงกับ: ${unmatchedNames.map((n) => `"${n}"`).join(', ')} ในระบบค่ะ กรุณาระบุชื่อยา/อุปกรณ์และหมวดหมู่ให้ชัดเจนแล้วลองอีกครั้งนะคะ ✨`
             );
           } else if (onBatchUpdateInventoryItems) {
@@ -3998,6 +4730,15 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               const isDbVerified = batchRes.success && batchRes.dbSaved === true;
 
               if (batchRes.updatedResults.length > 0) {
+                updateRecentReferencedItems(
+                  batchPayload.map((p) => ({
+                    id: p.itemId,
+                    name: p.newName || p.itemName || '',
+                    category: p.targetType,
+                    location: p.locationLabel,
+                    exp: p.newExp,
+                  }))
+                );
                 const lines = batchRes.updatedResults.map((r, idx) => {
                   const subTag = r.subItemLabel ? ` [${r.subItemLabel}]` : '';
                   const formattedChanges =
@@ -4020,22 +4761,19 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                     : `✅ อัปเดตข้อมูลเรียบร้อยแล้ว (บันทึกลงฐานข้อมูลแล้ว):`
                   : `⚠️ อัปเดตข้อมูล ${batchRes.updatedResults.length} รายการในเครื่องชั่วคราวแล้ว แต่ยังไม่สามารถยืนยันการบันทึกลง Cloud (Firestore) ได้ในขณะนี้ค่ะ${batchRes.error ? `\n• สาเหตุ: ${batchRes.error}` : ''}`;
 
-                addMessage(
-                  'ai',
+                dispatchStepMessage(
                   `${headerText}\n${lines.join('\n')}${missedSection}`,
                   true,
-                  undefined,
-                  undefined,
                   currentChoices || ['📋 สรุปส่งเวร (Shift Handover)', '💊 เช็กสต็อกยา'],
                   {
                     undoSnapshot: batchRes.snapshot,
                     sources: groundingSources,
                     dbSaved: isDbVerified,
-                  }
+                  },
+                  true
                 );
               } else {
-                addMessage(
-                  'ai',
+                dispatchStepMessage(
                   `❌ ไม่สามารถอัปเดตรายการได้: ${[...batchRes.failedItems.map((f) => `${f.name}: ${f.reason}`), ...unmatchedNames].join(', ')}`
                 );
               }
@@ -4043,7 +4781,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               setDbActionStatus(null);
             }
           } else if (onUpdateInventoryItem) {
-            const snap = onCaptureSnapshot?.(`ก่อนแก้ไข ${batchPayload.length} รายการ`);
+            const snap = isMultiAction ? sharedMultiSnapshot : onCaptureSnapshot?.(`ก่อนแก้ไข ${batchPayload.length} รายการ`);
             setDbActionStatus('กำลังบันทึกลงฐานข้อมูล...');
             try {
               const okLines: string[] = [];
@@ -4061,16 +4799,23 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                   okLines.push(`${okLines.length + 1}. **${res.updatedName}** (${p.locationLabel || ''}) ➔ ${ch.join(', ') || 'บันทึกแล้ว'}`);
                 }
               }
-              addMessage(
-                'ai',
+              updateRecentReferencedItems(
+                batchPayload.map((p) => ({
+                  id: p.itemId,
+                  name: p.newName || p.itemName || '',
+                  category: p.targetType,
+                  location: p.locationLabel,
+                  exp: p.newExp,
+                }))
+              );
+              dispatchStepMessage(
                 allSaved
                   ? `✅ อัปเดตสำเร็จ ${okLines.length} รายการ:\n${okLines.join('\n')}`
                   : `⚠️ อัปเดตในเครื่องชั่วคราวแล้ว แต่ยังไม่สามารถยืนยัน Cloud ได้:\n${okLines.join('\n')}`,
                 true,
-                undefined,
-                undefined,
                 currentChoices || ['📋 สรุปส่งเวร (Shift Handover)', '💊 เช็กสต็อกยา'],
-                { undoSnapshot: snap, sources: groundingSources, dbSaved: allSaved }
+                { undoSnapshot: snap, sources: groundingSources, dbSaved: allSaved },
+                true
               );
             } finally {
               setDbActionStatus(null);
@@ -4174,11 +4919,18 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             });
 
             if (collectedTargets.length === 0) {
-              addMessage(
-                'ai',
+              dispatchStepMessage(
                 `❌ น้องออร่าไม่พบรายการที่ตรงกับ "${queries.join(', ')}" ในระบบค่ะ กรุณาตรวจสอบชื่อรายการหรือหมวดหมู่แล้วลองระบุใหม่อีกครั้งนะคะ ✨`
               );
             } else {
+              updateRecentReferencedItems(
+                collectedTargets.map((t) => ({
+                  id: t.itemId,
+                  name: t.name,
+                  category: t.targetType,
+                  location: t.locationLabel,
+                }))
+              );
               addConfirmationCard(
                 `ยืนยันการลบ ${collectedTargets.length} รายการเจาะจง`,
                 `⚠️ น้องออร่าพบรายการที่ตรงกับคำสั่ง **${collectedTargets.length} รายการ** กรุณาตรวจสอบรายการด้านล่างแล้วกดยืนยันเพื่อลบออกจากระบบและ Cloud ถาวรนะคะ:`,
@@ -4204,7 +4956,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                 : 'bag';
             const itemName = String(args?.name || '').trim();
             if (!itemName) {
-              addMessage('ai', '⚠️ รบกวนระบุชื่อรายการที่ต้องการเพิ่มให้ชัดเจนด้วยนะคะ ✨');
+              dispatchStepMessage('⚠️ รบกวนระบุชื่อรายการที่ต้องการเพิ่มให้ชัดเจนด้วยนะคะ ✨');
             } else if (onAddNewItem) {
               setDbActionStatus('กำลังเพิ่มรายการใหม่...');
               try {
@@ -4221,17 +4973,24 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                   note: args?.note,
                 });
                 if (addRes.success) {
-                  addMessage(
-                    'ai',
+                  updateRecentReferencedItems([
+                    {
+                      id: '',
+                      name: addRes.addedLabel,
+                      category: resolvedCat,
+                      location: addRes.categoryLabel,
+                      exp: args?.expDate ? String(args.expDate) : undefined,
+                    },
+                  ]);
+                  dispatchStepMessage(
                     `✅ เพิ่มรายการ **${addRes.addedLabel}** ลงในหมวด **${addRes.categoryLabel}** และบันทึกลง Cloud เรียบร้อยแล้วค่ะ ✨🌸`,
                     true,
-                    undefined,
-                    undefined,
                     currentChoices || ['📋 สรุปส่งเวร (Shift Handover)'],
-                    { undoSnapshot: addRes.snapshot, sources: groundingSources }
+                    { undoSnapshot: addRes.snapshot, sources: groundingSources, dbSaved: true },
+                    true
                   );
                 } else {
-                  addMessage('ai', `❌ ไม่สามารถเพิ่ม "${itemName}" ได้ กรุณาลองใหม่อีกครั้งนะคะ`);
+                  dispatchStepMessage(`❌ ไม่สามารถเพิ่ม "${itemName}" ได้ กรุณาลองใหม่อีกครั้งนะคะ`);
                 }
               } finally {
                 setDbActionStatus(null);
@@ -4247,20 +5006,21 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                 : targetArg.includes('bag')
                 ? ['bag']
                 : ['bag', 'cart', 'ambulance'];
-            const snap = onCaptureSnapshot?.(`ก่อนรีเซ็ตตาราง ${targetArg || 'all'}`);
-            setDbActionStatus('กำลังดำเนินการ...');
+            const snap = isMultiAction ? sharedMultiSnapshot : onCaptureSnapshot?.(`ก่อนรีเซ็ตตาราง ${targetArg || 'all'}`);
+            setDbActionStatus('กำลังดำเนินการบนหน้าเว็บ...');
             try {
               catsToReset.forEach((c) => clearChannelCategory(activeChannelId, c));
               reRenderData();
-              addMessage(
-                'ai',
-                data.text ||
-                  'น้องออร่าได้รีเซ็ตและเคลียร์ตารางการตรวจเช็กให้เรียบร้อยแล้วค่ะ! พร้อมสำหรับการตรวจเช็คเวรใหม่นะคะ ✨🌸',
-                false,
-                undefined,
-                undefined,
+              await Promise.resolve();
+              dispatchStepMessage(
+                isMultiAction
+                  ? `🧹 รีเซ็ตตารางการตรวจเช็ก (${catsToReset.join(', ')}) เรียบร้อยแล้วค่ะ`
+                  : data.text ||
+                      'น้องออร่าได้รีเซ็ตและเคลียร์ตารางการตรวจเช็กให้เรียบร้อยแล้วค่ะ! พร้อมสำหรับการตรวจเช็คเวรใหม่นะคะ ✨🌸',
+                true,
                 currentChoices || ['🚗 ตรวจเช็กรถฉุกเฉิน', '💼 ตรวจเช็กกระเป๋าฉุกเฉิน', '💊 เช็กสต็อกคลังยาวิสัญญี'],
-                { undoSnapshot: snap }
+                { undoSnapshot: snap, dbSaved: true },
+                true
               );
             } finally {
               setDbActionStatus(null);
@@ -4268,12 +5028,20 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           } else if (name === 'navigate_or_export' || name === 'navigateToPage') {
             const navAction = String(args?.action || 'navigate').toLowerCase();
             if (navAction === 'open_google_sheets') {
-              onOpenSheetsDrawer?.();
-              handleClose();
-              addMessage(
-                'ai',
-                '📊 เปิดหน้าต่างตั้งค่าเชื่อมต่อ **Google Sheets** ให้เรียบร้อยแล้วค่ะ ✨🌸'
-              );
+              if (isMultiAction) {
+                deferredModalOp = () => {
+                  onOpenSheetsDrawer?.();
+                  handleClose();
+                };
+                dispatchStepMessage('📊 เปิดหน้าต่างตั้งค่าเชื่อมต่อ **Google Sheets** ให้เรียบร้อยแล้วค่ะ');
+              } else {
+                onOpenSheetsDrawer?.();
+                handleClose();
+                addMessage(
+                  'ai',
+                  '📊 เปิดหน้าต่างตั้งค่าเชื่อมต่อ **Google Sheets** ให้เรียบร้อยแล้วค่ะ ✨🌸'
+                );
+              }
               continue;
             }
             if (navAction === 'open_report_preview') {
@@ -4288,9 +5056,17 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                   : pStr.includes('room') || pStr.includes('eq')
                   ? 'eq'
                   : 'bag';
-              onOpenReportModal?.(rCat);
-              handleClose();
-              addMessage('ai', '📄 เปิดหน้าตัวอย่างรายงาน PDF (A4) ให้เรียบร้อยแล้วค่ะ ✨🌸');
+              if (isMultiAction) {
+                deferredModalOp = () => {
+                  onOpenReportModal?.(rCat);
+                  handleClose();
+                };
+                dispatchStepMessage('📄 เปิดหน้าตัวอย่างรายงาน PDF (A4) ให้เรียบร้อยแล้วค่ะ');
+              } else {
+                onOpenReportModal?.(rCat);
+                handleClose();
+                addMessage('ai', '📄 เปิดหน้าตัวอย่างรายงาน PDF (A4) ให้เรียบร้อยแล้วค่ะ ✨🌸');
+              }
               continue;
             }
 
@@ -4308,12 +5084,11 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               eq_overview: 'ภาพรวมครุภัณฑ์',
               home: 'หน้าหลัก',
             };
-            addMessage(
-              'ai',
-              data.text || `น้องออร่านำทางมาที่ [${pageTitles[page] || page}] เรียบร้อยแล้วค่ะพี่พยาบาล ✨🚗`,
+            dispatchStepMessage(
+              isMultiAction
+                ? `🧭 เปิดหน้า **${pageTitles[page] || page}** เรียบร้อยแล้วค่ะ`
+                : data.text || `น้องออร่านำทางมาที่ [${pageTitles[page] || page}] เรียบร้อยแล้วค่ะพี่พยาบาล ✨🚗`,
               false,
-              undefined,
-              undefined,
               currentChoices || ['📸 สแกนใบตรวจเช็ค', '✅ เช็กครบทุกรายการ', '💊 ตรวจยาวิสัญญี']
             );
           } else if (name === 'auditPaperChecklist') {
@@ -4409,13 +5184,440 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                 normalizedCatLabel
               );
             }
-          } else if (data.text) {
-            addMessage('ai', data.text, false, undefined, undefined, currentChoices, { sources: groundingSources });
+            } else if (name === 'manage_inventory') {
+              const op = String(args?.operation || '').toLowerCase();
+              const targetCat = String(args?.targetCategory || 'all');
+              const reqItems = Array.isArray(args?.items) ? args.items : [];
+
+              if (op === 'deduplicate' && onDeduplicateItems) {
+                setDbActionStatus('กำลังค้นหาและลบรายการซ้ำ...');
+                try {
+                  const res = await onDeduplicateItems(targetCat);
+                  if (res.error) {
+                    dispatchStepMessage(`⚠️ ${res.error}`);
+                  } else if (res.removedCount > 0) {
+                    dispatchStepMessage(
+                      `🧹 ลบรายการซ้ำเรียบร้อยแล้ว ${res.removedCount} รายการค่ะ ✨🌸\n\n${res.removedLabels
+                        .slice(0, 12)
+                        .map((l) => `• ${l}`)
+                        .join('\n')}${res.removedLabels.length > 12 ? `\n• ...และอีก ${res.removedLabels.length - 12} รายการ` : ''}`,
+                      true,
+                      currentChoices || ['สรุปความพร้อมทั้งวอร์ด', 'เช็กของหมดอายุ & ขาดรูป'],
+                      { undoSnapshot: res.snapshot, sources: groundingSources, dbSaved: true },
+                      true
+                    );
+                  } else {
+                    dispatchStepMessage('✅ ตรวจสอบแล้วไม่พบรายการที่ซ้ำกันในหมวดนี้ค่ะ ✨🌸');
+                  }
+                } finally {
+                  setDbActionStatus(null);
+                }
+              } else if (op === 'remove_expired' && onRemoveExpiredItems) {
+                setDbActionStatus('กำลังลบรายการที่หมดอายุ...');
+                try {
+                  const res = await onRemoveExpiredItems(targetCat);
+                  if (res.error) {
+                    dispatchStepMessage(`⚠️ ${res.error}`);
+                  } else if (res.removedCount > 0) {
+                    dispatchStepMessage(
+                      `🗑️ ลบรายการที่หมดอายุแล้ว ${res.removedCount} รายการ (ย้ายลงถังขยะปลอดภัย) ค่ะ ✨🌸\n\n${res.removedLabels
+                        .slice(0, 12)
+                        .map((l) => `• ${l}`)
+                        .join('\n')}`,
+                      true,
+                      currentChoices || ['เช็กของหมดอายุ & ขาดรูป', 'สรุปความพร้อมทั้งวอร์ด'],
+                      { undoSnapshot: res.snapshot, sources: groundingSources, dbSaved: true },
+                      true
+                    );
+                  } else {
+                    dispatchStepMessage('✅ ตรวจสอบแล้วไม่พบรายการที่หมดอายุในระบบค่ะ ✨🌸');
+                  }
+                } finally {
+                  setDbActionStatus(null);
+                }
+              } else if (op === 'restock' && onRestockDirectItems) {
+                setDbActionStatus('กำลังเติมสต็อก...');
+                try {
+                  const res = await onRestockDirectItems({
+                    targetCategory: targetCat,
+                    items: reqItems,
+                  });
+                  if (res.updatedLabels.length > 0) {
+                    updateRecentReferencedItems(
+                      reqItems.map((it: any) => ({
+                        id: '',
+                        name: String(it.itemName || ''),
+                        category: targetCat,
+                        exp: it.expDate ? String(it.expDate) : undefined,
+                      }))
+                    );
+                    dispatchStepMessage(
+                      `📦 เติมสต็อกเรียบร้อยแล้วค่ะ ✨🌸\n\n${res.updatedLabels.map((l) => `• ${l}`).join('\n')}`,
+                      true,
+                      currentChoices || ['สรุปความพร้อมทั้งวอร์ด', 'เช็กของหมดอายุ & ขาดรูป'],
+                      { undoSnapshot: res.snapshot, sources: groundingSources, dbSaved: true },
+                      true
+                    );
+                  } else {
+                    dispatchStepMessage('⚠️ กรุณาระบุชื่อรายการและจำนวนที่ต้องการเติมสต็อกนะคะ');
+                  }
+                } finally {
+                  setDbActionStatus(null);
+                }
+              } else if (op === 'add' && onAddNewItem && reqItems.length > 0) {
+                setDbActionStatus('กำลังเพิ่มรายการใหม่...');
+                try {
+                  const addedLines: string[] = [];
+                  let firstSnap: AuraDataSnapshot | undefined;
+                  for (const it of reqItems) {
+                    const c = String(it.targetCategory || targetCat || 'bag').toLowerCase();
+                    const resolvedCat: 'equipment' | 'drug' | 'bag' | 'cart' | 'ambulance' =
+                      /eq|room|ครุ/.test(c) ? 'equipment' : /drug|ยา/.test(c) ? 'drug' : /amb|พยาบาล/.test(c) ? 'ambulance' : /cart|รถฉุกเฉิน/.test(c) ? 'cart' : 'bag';
+                    const res = await onAddNewItem({
+                      category: resolvedCat,
+                      name: String(it.itemName || '').trim(),
+                      subItemLabel: it.subItemLabel,
+                      groupOrRoom: it.roomOrGroup,
+                      qty: it.qty,
+                      unit: it.unit,
+                      expDate: it.expDate,
+                      spec: it.spec,
+                      note: it.note,
+                    });
+                    if (!firstSnap) firstSnap = res.snapshot;
+                    if (res.success) addedLines.push(`• ${res.addedLabel} (${res.categoryLabel})`);
+                  }
+                  if (addedLines.length > 0) {
+                    updateRecentReferencedItems(
+                      reqItems.map((it: any) => ({
+                        id: '',
+                        name: String(it.itemName || ''),
+                        category: String(it.targetCategory || targetCat || 'bag'),
+                        exp: it.expDate ? String(it.expDate) : undefined,
+                      }))
+                    );
+                    dispatchStepMessage(
+                      `✅ เพิ่มรายการใหม่เรียบร้อยแล้วค่ะ ✨🌸\n\n${addedLines.join('\n')}`,
+                      true,
+                      currentChoices || ['สรุปความพร้อมทั้งวอร์ด'],
+                      { undoSnapshot: firstSnap, sources: groundingSources, dbSaved: true },
+                      true
+                    );
+                  } else {
+                    dispatchStepMessage('⚠️ ไม่สามารถเพิ่มรายการได้ กรุณาตรวจสอบชื่อและสิทธิ์การใช้งานนะคะ');
+                  }
+                } finally {
+                  setDbActionStatus(null);
+                }
+              } else if (op === 'delete' && onDeleteSpecificItems && reqItems.length > 0) {
+                const catalog = buildUnifiedCatalog();
+                const resolvedTargets: any[] = [];
+                reqItems.forEach((it: any) => {
+                  const q = String(it.itemName || '').trim();
+                  const hit = catalog.find((c) => matchMedicalItemName(c.name, q));
+                  if (hit) {
+                    resolvedTargets.push({
+                      targetType: hit.targetType,
+                      itemId: hit.itemId,
+                      roomId: hit.roomId,
+                      name: hit.name,
+                      groupName: hit.groupName,
+                    });
+                  }
+                });
+                if (resolvedTargets.length > 0) {
+                  setDbActionStatus('กำลังลบรายการ...');
+                  try {
+                    const delRes = await onDeleteSpecificItems(resolvedTargets);
+                    updateRecentReferencedItems(
+                      resolvedTargets.map((t) => ({
+                        id: t.itemId,
+                        name: t.name,
+                        category: t.targetType,
+                      }))
+                    );
+                    dispatchStepMessage(
+                      `🗑️ ลบรายการเรียบร้อยแล้ว ${delRes.deletedCount} รายการค่ะ ✨🌸\n\n${delRes.deletedLabels.map((l) => `• ${l}`).join('\n')}`,
+                      true,
+                      currentChoices,
+                      { undoSnapshot: delRes.snapshot, sources: groundingSources, dbSaved: true },
+                      true
+                    );
+                  } finally {
+                    setDbActionStatus(null);
+                  }
+                } else {
+                  dispatchStepMessage('⚠️ ไม่พบรายการที่ต้องการลบในระบบค่ะ');
+                }
+              } else if ((op === 'update' || op === 'move') && onBatchUpdateInventoryItems && reqItems.length > 0) {
+                const catalog = buildUnifiedCatalog();
+                const batchPayload: any[] = [];
+                reqItems.forEach((it: any) => {
+                  const q = String(it.itemName || '').trim();
+                  const hit = catalog.find((c) => matchMedicalItemName(c.name, q));
+                  if (hit) {
+                    batchPayload.push({
+                      targetType: hit.targetType,
+                      itemId: hit.itemId,
+                      itemName: hit.name,
+                      locationLabel: hit.locationLabel,
+                      roomId: hit.roomId,
+                      newExp: it.expDate,
+                      subItemLabel: it.subItemLabel,
+                      lotNumber: it.lotNumber,
+                      newQty: it.qty,
+                      newName: it.newName,
+                      moveToRoomOrGroup: it.roomOrGroup,
+                      note: it.note,
+                    });
+                  }
+                });
+                if (batchPayload.length > 0) {
+                  setDbActionStatus('กำลังบันทึกการแก้ไข...');
+                  try {
+                    const bRes = await onBatchUpdateInventoryItems(batchPayload);
+                    updateRecentReferencedItems(
+                      batchPayload.map((p) => ({
+                        id: p.itemId,
+                        name: p.newName || p.itemName,
+                        category: p.targetType,
+                        location: p.locationLabel,
+                        exp: p.newExp,
+                      }))
+                    );
+                    const lines = bRes.updatedResults.map(
+                      (u) => `• **${u.updatedName}** (${u.locationLabel}) ➔ ${u.changesSummary.join(', ')}`
+                    );
+                    dispatchStepMessage(
+                      `✅ อัปเดตข้อมูลเรียบร้อยแล้ว ${bRes.updatedResults.length} รายการค่ะ ✨🌸\n\n${lines.join('\n')}`,
+                      true,
+                      currentChoices,
+                      { undoSnapshot: bRes.snapshot, sources: groundingSources, dbSaved: bRes.dbSaved },
+                      true
+                    );
+                  } finally {
+                    setDbActionStatus(null);
+                  }
+                } else {
+                  dispatchStepMessage('⚠️ ไม่พบรายการที่ต้องการแก้ไขในระบบค่ะ');
+                }
+              }
+            } else if (name === 'manage_images' && onAssignPhotoToItems) {
+              const currentAtts = processedAttachments.length > 0 ? processedAttachments : activeAttachments;
+              if (currentAtts.length === 0) {
+                dispatchStepMessage(
+                  '📸 กรุณาแนบรูปภาพที่ต้องการใส่ในช่องแชทก่อนนะคะ แล้วบอกน้องออร่าได้เลยว่าจะให้ใส่ให้รายการไหนค่ะ ✨🌸',
+                  false,
+                  currentChoices,
+                  { actionMeta: { type: 'open_file_picker', label: '📸 เลือกรูปภาพ' } }
+                );
+              } else {
+                setDbActionStatus('กำลังอัปโหลดและใส่รูปภาพ...');
+                try {
+                  const assignRes = await onAssignPhotoToItems({
+                    mappings: Array.isArray(args?.mappings) ? args.mappings : [],
+                    attachments: currentAtts.map((a, idx) => ({
+                      index: idx,
+                      dataUrl: a.dataUrl,
+                      fileName: a.fileName,
+                    })),
+                    autoMatchMissing: args?.operation === 'auto_match_missing',
+                    targetCategory: args?.targetCategory,
+                  });
+                  if (assignRes.updatedItems.length > 0) {
+                    updateRecentReferencedItems(
+                      assignRes.updatedItems.map((u) => ({
+                        id: '',
+                        name: u.label,
+                        category: u.categoryLabel,
+                      }))
+                    );
+                    dispatchStepMessage(
+                      `🖼️ ใส่รูปภาพให้เรียบร้อยแล้ว ${assignRes.updatedItems.length} รายการค่ะ ✨🌸\n\n${assignRes.updatedItems
+                        .map((u) => `• **${u.label}** (${u.categoryLabel})`)
+                        .join('\n')}`,
+                      true,
+                      currentChoices || ['เช็กของหมดอายุ & ขาดรูป'],
+                      { undoSnapshot: assignRes.snapshot, sources: groundingSources, dbSaved: true },
+                      true
+                    );
+                  } else {
+                    dispatchStepMessage(`⚠️ ${assignRes.failedReasons.join(', ') || 'ไม่สามารถจับคู่รูปภาพได้'}`);
+                  }
+                } finally {
+                  setDbActionStatus(null);
+                }
+              }
+            } else if (name === 'manage_checks' && onManageItemChecks) {
+              setDbActionStatus('กำลังบันทึกผลการตรวจเช็ก...');
+              try {
+                const checkRes = await onManageItemChecks({
+                  operation: (args?.operation || 'bulk_pass') as any,
+                  categories: Array.isArray(args?.categories) ? args.categories : undefined,
+                  weeks: Array.isArray(args?.weeks) ? args.weeks : undefined,
+                  status: args?.status,
+                  items: Array.isArray(args?.items) ? args.items : undefined,
+                });
+                if (checkRes.success) {
+                  if (Array.isArray(args?.items) && args.items.length > 0) {
+                    updateRecentReferencedItems(
+                      args.items.map((it: any) => ({
+                        id: '',
+                        name: String(it.itemName || ''),
+                        category: String(it.category || ''),
+                        location: it.roomId ? String(it.roomId).toUpperCase() : undefined,
+                      }))
+                    );
+                  }
+                  dispatchStepMessage(
+                    `✅ บันทึกผลการตรวจเช็กเรียบร้อยแล้วค่ะ ✨🌸\n\n${checkRes.summaryLines.join('\n')}` +
+                      (checkRes.failedNames.length > 0 ? `\n\n⚠️ ไม่พบชื่อ: ${checkRes.failedNames.join(', ')}` : ''),
+                    true,
+                    currentChoices || ['เปิดพรีวิวรายงาน PDF', 'สรุปความพร้อมทั้งวอร์ด'],
+                    { undoSnapshot: checkRes.snapshot, sources: groundingSources, dbSaved: true },
+                    true
+                  );
+                } else {
+                  dispatchStepMessage(`⚠️ ไม่พบรายการที่ต้องการตรวจเช็ก (${checkRes.failedNames.join(', ') || '-'})`);
+                }
+              } finally {
+                setDbActionStatus(null);
+              }
+            } else if (name === 'system_control') {
+              const op = String(args?.operation || '').toLowerCase();
+              if (op === 'open_pdf_report') {
+                const rCat = (args?.reportCategory as any) || 'bag';
+                if (isMultiAction) {
+                  deferredModalOp = () => {
+                    onOpenReportModal?.(rCat);
+                    handleClose();
+                  };
+                  dispatchStepMessage('📄 เปิดหน้าตัวอย่างรายงาน PDF (A4) ให้เรียบร้อยแล้วค่ะ');
+                } else {
+                  onOpenReportModal?.(rCat);
+                  handleClose();
+                  addMessage('ai', '📄 เปิดหน้าตัวอย่างรายงาน PDF (A4) ให้เรียบร้อยแล้วค่ะ ✨🌸');
+                }
+              } else if (op === 'open_google_sheets') {
+                if (isMultiAction) {
+                  deferredModalOp = () => {
+                    onOpenSheetsDrawer?.();
+                    handleClose();
+                  };
+                  dispatchStepMessage('📊 เปิดหน้าต่างตั้งค่าเชื่อมต่อ **Google Sheets** ให้เรียบร้อยแล้วค่ะ');
+                } else {
+                  onOpenSheetsDrawer?.();
+                  handleClose();
+                  addMessage('ai', '📊 เปิดหน้าต่างตั้งค่าเชื่อมต่อ **Google Sheets** ให้เรียบร้อยแล้วค่ะ ✨🌸');
+                }
+              } else if (op === 'navigate') {
+                const page = (args?.page || 'home') as any;
+                const roomId = args?.roomId ? String(args.roomId).trim().toLowerCase() : undefined;
+                onNavigate?.(page, undefined, roomId);
+                const pageTitles: Record<string, string> = {
+                  bag_check: 'กระเป๋าฉุกเฉิน',
+                  cart_check: 'รถฉุกเฉิน',
+                  ambulance_check: 'รถพยาบาลฉุกเฉิน',
+                  drug_check: 'คลังยาวิสัญญี',
+                  room_check: roomId ? `ครุภัณฑ์ห้อง ${roomId.toUpperCase()}` : 'แผนผังครุภัณฑ์ห้องผ่าตัด',
+                  eq_overview: 'ภาพรวมครุภัณฑ์',
+                  home: 'หน้าหลัก',
+                };
+                dispatchStepMessage(
+                  isMultiAction
+                    ? `🧭 เปิดหน้า **${pageTitles[page] || page}** เรียบร้อยแล้วค่ะ`
+                    : data.text || `🧭 เปิดหน้า **${pageTitles[page] || page}** ให้เรียบร้อยแล้วค่ะ ✨🌸`
+                );
+              } else if (op === 'switch_ward' && onSwitchWard) {
+                const wCode = String(args?.wardCode || '').trim();
+                const matchedCh =
+                  channels.find((c) => c.id.toLowerCase() === wCode.toLowerCase() || c.name.toLowerCase().includes(wCode.toLowerCase())) ||
+                  channels[0];
+                const targetId = matchedCh?.id || wCode;
+                if (!targetId) {
+                  dispatchStepMessage('⚠️ รบกวนระบุรหัสหรือชื่อวอร์ดที่ต้องการสลับด้วยนะคะ');
+                } else {
+                  const res = await onSwitchWard(targetId);
+                  dispatchStepMessage(
+                    res.ok
+                      ? `🏥 สลับมาเชื่อมต่อวอร์ด **${matchedCh?.name || res.wardId || targetId}** เรียบร้อยแล้วค่ะ ✨🌸`
+                      : `⚠️ ${res.message || 'ไม่สามารถสลับวอร์ดได้'}`
+                  );
+                }
+              } else if (op === 'toggle_theme' && onSetTheme) {
+                const mode = args?.themeMode === 'dark' ? 'dark' : args?.themeMode === 'light' ? 'light' : 'toggle';
+                onSetTheme(mode);
+                dispatchStepMessage(
+                  `🎨 ปรับธีมหน้าจอ${mode === 'dark' ? 'เป็นโหมดมืด' : mode === 'light' ? 'เป็นโหมดสว่าง' : ''}ให้เรียบร้อยแล้วค่ะ ✨🌸`
+                );
+              } else if (op === 'restore_trash' && onRestoreTrashItem) {
+                const qId = String(args?.trashItemId || '').trim();
+                const qName = String(args?.trashItemName || '').trim().toLowerCase();
+                const targetTrash =
+                  trashItems.find((t) => t.id === qId) ||
+                  (qName ? trashItems.find((t) => t.itemName.toLowerCase().includes(qName)) : trashItems[0]);
+                if (!targetTrash) {
+                  dispatchStepMessage('⚠️ ไม่พบรายการในถังขยะที่สามารถกู้คืนได้ในขณะนี้ค่ะ');
+                } else {
+                  const rRes = await onRestoreTrashItem(targetTrash);
+                  dispatchStepMessage(
+                    rRes.ok
+                      ? `♻️ กู้คืน **${targetTrash.itemName}** จากถังขยะกลับเข้าคลังเรียบร้อยแล้วค่ะ ✨🌸`
+                      : `⚠️ ${rRes.message}`
+                  );
+                }
+              } else if (op === 'create_snapshot' && onCaptureSnapshot) {
+                const snap = onCaptureSnapshot(String(args?.snapshotLabel || 'สำรองข้อมูลด่วนผ่านน้องออร่า'));
+                dispatchStepMessage(
+                  `💾 บันทึกจุดสำรองข้อมูล (Snapshot: **${snap.label}**) เรียบร้อยแล้วค่ะ ✨🌸`
+                );
+              } else if (op === 'open_admin_center' && onOpenAdminCenter) {
+                if (isMultiAction) {
+                  deferredModalOp = () => {
+                    onOpenAdminCenter();
+                    handleClose();
+                  };
+                  dispatchStepMessage('🛡️ เปิดศูนย์ควบคุมหลังบ้าน (Admin Center) ให้เรียบร้อยแล้วค่ะ');
+                } else {
+                  onOpenAdminCenter();
+                  handleClose();
+                  addMessage('ai', '🛡️ เปิดศูนย์ควบคุมหลังบ้าน (Admin Center) ให้เรียบร้อยแล้วค่ะ ✨🌸');
+                }
+              }
+            } else if (data.text) {
+              dispatchStepMessage(data.text, false, currentChoices, { sources: groundingSources });
+            }
+          }
+
+        if (isMultiAction && multiSummaryParts.length > 0) {
+          addMessage(
+            'ai',
+            multiSummaryParts.join('\n\n'),
+            true,
+            undefined,
+            undefined,
+            multiChoices.length > 0
+              ? multiChoices.slice(0, 3)
+              : currentChoices || ['สรุปความพร้อมทั้งวอร์ด', 'เช็กของหมดอายุ & ขาดรูป', 'เปิดพรีวิวรายงาน PDF'],
+            {
+              ...(multiHasMutationResult
+                ? { undoSnapshot: sharedMultiSnapshot || multiUndoFallback, dbSaved: multiDbSaved }
+                : {}),
+              sources: groundingSources,
+            }
+          );
+          if (deferredModalOp) {
+            deferredModalOp();
           }
         }
+        setLiveProcessStep('done');
+        notifyUnreadIfClosed();
       } else if (data.success && data.text) {
+        setLiveProcessStep('done');
         addMessage('ai', data.text, false, undefined, undefined, currentChoices, { sources: groundingSources });
+        notifyUnreadIfClosed();
       } else {
+        setLiveProcessStep(null);
         addMessage(
           'ai',
           data?.message || '⚠️ ไม่ได้รับการตอบกลับที่สมบูรณ์จาก AI กรุณาลองใหม่อีกครั้งนะคะ ✨',
@@ -4427,6 +5629,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       }
     } catch (err: any) {
       clearTimeout(timeoutTimer);
+      setLiveProcessStep(null);
       const reason = abortControllerRef.current?.signal?.reason;
       if (err?.name === 'AbortError' && isUserStoppedRef.current) {
         addMessage(
@@ -4462,6 +5665,9 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       setIsLoading(false);
       setScanProgress(null);
       abortControllerRef.current = null;
+      setTimeout(() => {
+        setLiveProcessStep((prev) => (prev === 'done' ? null : prev));
+      }, 650);
     }
   };
 
@@ -4530,65 +5736,35 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
   };
 
   const renderQuickChips = () => {
+    const quickItems = [
+      { label: 'เช็กหมดอายุ', icon: <AlertTriangle size={12} className="shrink-0" />, lightCls: 'text-amber-700 hover:bg-amber-50', darkCls: 'text-[#FDD663] hover:bg-[#282A2C]' },
+      { label: 'ขาดรูปภาพ', icon: <Camera size={12} className="shrink-0" />, lightCls: 'text-blue-700 hover:bg-blue-50', darkCls: 'text-[#A8C7FA] hover:bg-[#282A2C]' },
+      { label: 'สรุปส่งเวร', icon: <FileText size={12} className="shrink-0" />, lightCls: 'text-slate-700 hover:bg-slate-100', darkCls: 'text-[#E3E3E3] hover:bg-[#282A2C]' },
+      { label: 'ติ๊กผ่านทั้งหมด', icon: <CheckCircle2 size={12} className="shrink-0" />, lightCls: 'text-emerald-700 hover:bg-emerald-50', darkCls: 'text-[#81C995] hover:bg-[#282A2C]' },
+    ];
     return (
       <div
-        className={`px-3 py-2 border-t transition-colors ${
+        className={`px-3 py-2 border-t transition-colors shrink-0 ${
           isDarkMode ? 'bg-[#131314] border-white/10' : 'bg-slate-50 border-slate-200'
         }`}
       >
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-          {/* 1. ใส่รูปตามเลข */}
-          <button
-            type="button"
-            disabled={isLoading || Boolean(dbActionStatus)}
-            onClick={() => {
-              setPendingScanMode('match-photos');
-              setInputMessage('เอารูปพวกนี้ใส่ในครุตามลำดับที่ทราบมีตัวเลขในภาพอยู่แล้ว');
-              fileInputRef.current?.click();
-            }}
-            className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold whitespace-nowrap transition active:scale-95 cursor-pointer disabled:opacity-50 ${
-              isDarkMode
-                ? 'bg-[#1E1F20] border-white/10 text-[#A8C7FA] hover:bg-[#282A2C]'
-                : 'bg-white border-slate-200 text-blue-700 hover:bg-blue-50'
-            }`}
-          >
-            <Camera size={13} className="shrink-0" />
-            <span>ใส่รูปตามเลข</span>
-          </button>
-
-          {/* 2. สแกนตาราง */}
-          <button
-            type="button"
-            disabled={isLoading || Boolean(dbActionStatus)}
-            onClick={() => {
-              setPendingScanMode('bulk-import');
-              setInputMessage('สแกนทะเบียนตารางครุภัณฑ์เพื่อนำเข้าข้อมูล');
-              fileInputRef.current?.click();
-            }}
-            className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold whitespace-nowrap transition active:scale-95 cursor-pointer disabled:opacity-50 ${
-              isDarkMode
-                ? 'bg-[#1E1F20] border-white/10 text-[#81C995] hover:bg-[#282A2C]'
-                : 'bg-white border-slate-200 text-emerald-700 hover:bg-emerald-50'
-            }`}
-          >
-            <FileText size={13} className="shrink-0" />
-            <span>สแกนตาราง</span>
-          </button>
-
-          {/* 3. เช็กของใกล้หมดอายุ */}
-          <button
-            type="button"
-            disabled={isLoading || Boolean(dbActionStatus)}
-            onClick={() => handleQuickChip('เช็กยาและเวชภัณฑ์ใกล้หมดอายุและของเหลือน้อย')}
-            className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold whitespace-nowrap transition active:scale-95 cursor-pointer disabled:opacity-50 ${
-              isDarkMode
-                ? 'bg-[#1E1F20] border-white/10 text-[#FDD663] hover:bg-[#282A2C]'
-                : 'bg-white border-slate-200 text-amber-700 hover:bg-amber-50'
-            }`}
-          >
-            <AlertTriangle size={13} className="shrink-0" />
-            <span>เช็กของใกล้หมดอายุ</span>
-          </button>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {quickItems.map((chip) => (
+            <button
+              key={chip.label}
+              type="button"
+              disabled={isLoading || Boolean(dbActionStatus)}
+              onClick={() => handleQuickChip(chip.label)}
+              className={`shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-semibold whitespace-nowrap transition-colors active:scale-95 cursor-pointer disabled:opacity-50 ${
+                isDarkMode
+                  ? `bg-[#1E1F20] border-white/10 ${chip.darkCls}`
+                  : `bg-white border-slate-200 ${chip.lightCls}`
+              }`}
+            >
+              {chip.icon}
+              <span>{chip.label}</span>
+            </button>
+          ))}
         </div>
       </div>
     );
@@ -4596,50 +5772,69 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
 
   return (
     <>
-      {/* Floating AI Toggle Button (Bottom-Left on Mobile, Bottom-Right with Label on Desktop) */}
+      {/* Floating AI Toggle Button (Clean Circle on All Screens) */}
       {!isOpen && isBottomBarVisible && !isAnyModalOpen && (
         <button
           type="button"
           onClick={handleOpen}
-          className="fixed bottom-24 left-4 lg:left-auto lg:bottom-8 lg:right-8 z-30 w-14 h-14 lg:w-auto lg:h-13 lg:px-5 rounded-full lg:rounded-2xl bg-gradient-to-tr from-blue-600 via-indigo-500 to-teal-400 text-white flex items-center justify-center lg:gap-2.5 shadow-lg shadow-blue-500/25 hover:brightness-110 active:scale-95 active:opacity-90 transition-all cursor-pointer group border border-white/25 touch-manipulation"
+          className="fixed bottom-24 left-4 lg:left-auto lg:bottom-8 lg:right-8 z-30 w-14 h-14 rounded-full bg-gradient-to-tr from-blue-600 via-indigo-500 to-teal-400 text-white flex items-center justify-center shadow-lg shadow-blue-500/25 hover:brightness-110 active:scale-95 active:opacity-90 transition-all cursor-pointer border border-white/25 touch-manipulation"
           title="ถามน้องออร่า"
+          aria-label="ถามน้องออร่า"
         >
           <Sparkles size={24} className="shrink-0" />
-          <span className="hidden lg:inline text-sm font-extrabold tracking-tight whitespace-nowrap">
-            ถามน้องออร่า
-          </span>
           {hasUnreadAuraMessage && (
             <span
-              className="absolute top-0.5 right-0.5 lg:-top-1 lg:-right-1 w-3.5 h-3.5 bg-emerald-400 rounded-full ring-2 ring-white dark:ring-[#0E0F12] shadow-sm animate-pulse pointer-events-none"
+              className="absolute top-0.5 right-0.5 w-3.5 h-3.5 bg-emerald-400 rounded-full ring-2 ring-white dark:ring-[#0E0F12] shadow-sm animate-pulse pointer-events-none"
               aria-label="มีข้อความใหม่จากน้องออร่า"
             />
           )}
-          <span className="lg:hidden absolute left-full ml-3 px-3 py-1.5 rounded-xl bg-slate-900 text-white text-[10px] font-bold whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-md border border-white/10">
-            ถามน้องออร่า
-          </span>
         </button>
       )}
 
       {isOpen && (
-        <div
-          className="fixed left-0 right-0 z-50 flex items-end md:items-stretch justify-center md:justify-end p-0 bg-black/70 backdrop-blur-[1px]"
-          style={
-            viewportMetrics
-              ? { top: `${viewportMetrics.offsetTop}px`, height: `${viewportMetrics.height}px` }
-              : { top: 0, height: '100dvh' }
-          }
-          onClick={handleClose}
-        >
+        <>
+          {/* Mobile-only Backdrop (md+ has NO blocking overlay so user sees and interacts with the page on the left) */}
           <div
-            className={`w-full md:w-[460px] lg:w-[480px] md:max-w-none h-[92dvh] md:h-full max-h-dvh flex flex-col rounded-t-[2rem] md:rounded-none md:rounded-l-3xl shadow-2xl border transition-[transform,opacity] duration-200 origin-bottom md:origin-right overflow-hidden overscroll-contain ${
-              isAnimating ? 'scale-100 opacity-100' : 'scale-95 opacity-0'
-            } ${isDarkMode ? 'bg-[#0E0E10] border-[#26272B] text-[#E3E3E3]' : 'bg-white border-slate-200 text-slate-900'}`}
-            onClick={(e) => e.stopPropagation()}
+            className="md:hidden fixed inset-0 z-40 bg-black/60"
+            onClick={handleClose}
+            aria-hidden="true"
+          />
+
+          <div
+            className="fixed inset-x-0 bottom-0 z-50 flex items-end justify-center pointer-events-none md:inset-auto md:bottom-6 md:right-6 md:block"
+            style={
+              viewportMetrics && typeof window !== 'undefined' && window.innerWidth < 768
+                ? { top: `${viewportMetrics.offsetTop}px`, height: `${viewportMetrics.height}px` }
+                : undefined
+            }
           >
-            {/* Header - Minimalist Gemini Style */}
-            <div className={`flex items-center justify-between px-5 py-3.5 border-b rounded-t-[2rem] md:rounded-none md:rounded-tl-3xl shrink-0 transition-colors ${
-              isDarkMode ? 'bg-[#0E0E10] border-[#222327] text-[#E3E3E3]' : 'bg-blue-50 border-slate-200'
-            }`}>
+            <div
+              onDragEnter={handlePanelDragEnter}
+              onDragOver={handlePanelDragOver}
+              onDragLeave={handlePanelDragLeave}
+              onDrop={handlePanelDrop}
+              onPaste={handleClipboardPaste}
+              className={`pointer-events-auto relative w-full md:w-[400px] h-[90dvh] md:h-[600px] max-h-dvh md:max-h-[82vh] flex flex-col rounded-t-[2rem] md:rounded-2xl shadow-2xl border transition-[transform,opacity] duration-200 origin-bottom md:origin-bottom-right overflow-hidden overscroll-contain ${
+                isAnimating ? 'scale-100 opacity-100' : 'scale-95 opacity-0'
+              } ${isDarkMode ? 'bg-[#0E0E10] border-[#26272B] text-[#E3E3E3]' : 'bg-white border-slate-200 text-slate-900'}`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Drag & Drop Visual Overlay */}
+              {isDraggingOver && (
+                <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 bg-blue-600/15 dark:bg-blue-500/20 border-2 border-dashed border-blue-500 rounded-t-[2rem] md:rounded-2xl pointer-events-none">
+                  <div className="px-4 py-3 rounded-2xl bg-white dark:bg-[#1E1F20] shadow-xl border border-blue-200 dark:border-blue-500/40 text-center">
+                    <Camera size={24} className="mx-auto mb-1 text-blue-600 dark:text-[#A8C7FA]" />
+                    <p className="text-xs font-bold text-slate-900 dark:text-white">
+                      ปล่อยเพื่อแนบรูปภาพให้น้องออร่า
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Header - Minimalist Gemini Style */}
+              <div className={`flex items-center justify-between px-5 py-3.5 border-b rounded-t-[2rem] md:rounded-t-2xl shrink-0 transition-colors ${
+                isDarkMode ? 'bg-[#0E0E10] border-[#222327] text-[#E3E3E3]' : 'bg-blue-50 border-slate-200'
+              }`}>
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-blue-600 via-indigo-500 to-teal-400 text-white shadow-sm flex items-center justify-center shrink-0">
                   <Sparkles size={18} />
@@ -5474,7 +6669,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                             className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition cursor-pointer disabled:opacity-50"
                           >
                             <Undo2 size={14} />
-                            <span>ย้อนกลับ (Undo)</span>
+                            <span>เลิกทำ (Undo)</span>
                           </button>
                         )}
                       </div>
@@ -5559,38 +6754,77 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                   </div>
                 </div>
               ))}
-              {dbActionStatus && (
-                <div className="flex items-center gap-2 bg-amber-50/90 dark:bg-[#1E1F20] px-3.5 py-2.5 rounded-2xl border border-amber-200 dark:border-[#2F3136] text-xs font-bold text-amber-800 dark:text-[#E3E3E3] animate-in fade-in">
-                  <Loader2 size={14} className="animate-spin text-amber-600 dark:text-[#A8C7FA] shrink-0" />
-                  <span>{dbActionStatus}</span>
-                </div>
-              )}
-              {isLoading && (
-                <div className="flex flex-col gap-2 bg-blue-50/80 dark:bg-[#1E1F20] p-3.5 rounded-2xl border border-blue-200 dark:border-[#2F3136] text-xs animate-in fade-in">
-                  <div className="flex items-center justify-between font-bold text-blue-700 dark:text-[#E3E3E3]">
-                    <div className="flex items-center gap-1.5">
-                      <Sparkles size={14} className="animate-spin text-blue-600 dark:text-[#A8C7FA]" />
-                      <span>
-                        {scanProgress ? scanProgress.text : 'น้องออร่ากำลังประมวลผล...'}
-                      </span>
-                    </div>
-                    {scanProgress && scanProgress.total > 0 && (
-                      <span className="text-[11px] font-mono font-extrabold text-blue-600 dark:text-[#A8C7FA]">
-                        {Math.round((scanProgress.current / scanProgress.total) * 100)}%
-                      </span>
-                    )}
-                  </div>
-                  {scanProgress && scanProgress.total > 0 && (
-                    <div className="w-full h-2 bg-blue-200 dark:bg-[#282A2C] rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-gradient-to-r from-blue-400 via-blue-600 to-indigo-700 dark:from-[#A8C7FA] dark:to-[#8AB4F8] transition-all duration-300 rounded-full"
-                        style={{
-                          width: `${Math.max(
-                            5,
-                            Math.round((scanProgress.current / scanProgress.total) * 100)
-                          )}%`,
-                        }}
-                      />
+              {(isLoading || Boolean(dbActionStatus) || liveProcessStep !== null) && (
+                <div className="flex flex-col gap-2 bg-blue-50/90 dark:bg-[#1E1F20] p-3.5 rounded-2xl border border-blue-200 dark:border-[#2F3136] text-xs animate-in fade-in">
+                  {scanProgress ? (
+                    <>
+                      <div className="flex items-center justify-between font-bold text-blue-700 dark:text-[#E3E3E3]">
+                        <div className="flex items-center gap-1.5">
+                          <Sparkles size={14} className="animate-spin text-blue-600 dark:text-[#A8C7FA]" />
+                          <span>{scanProgress.text}</span>
+                        </div>
+                        {scanProgress.total > 0 && (
+                          <span className="text-[11px] font-mono font-extrabold text-blue-600 dark:text-[#A8C7FA]">
+                            {Math.round((scanProgress.current / scanProgress.total) * 100)}%
+                          </span>
+                        )}
+                      </div>
+                      {scanProgress.total > 0 && (
+                        <div className="w-full h-2 bg-blue-200 dark:bg-[#282A2C] rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-gradient-to-r from-blue-400 via-blue-600 to-indigo-700 dark:from-[#A8C7FA] dark:to-[#8AB4F8] transition-all duration-300 rounded-full"
+                            style={{
+                              width: `${Math.max(
+                                5,
+                                Math.round((scanProgress.current / scanProgress.total) * 100)
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2 font-bold">
+                        {liveProcessStep === 'execute' || liveProcessStep === 'done' || Boolean(dbActionStatus) ? (
+                          <CheckCircle2 size={14} className="text-emerald-500 shrink-0" />
+                        ) : (
+                          <Loader2 size={14} className="text-blue-600 dark:text-[#A8C7FA] animate-spin shrink-0" />
+                        )}
+                        <span
+                          className={
+                            liveProcessStep === 'execute' || liveProcessStep === 'done' || Boolean(dbActionStatus)
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-blue-700 dark:text-[#E3E3E3]'
+                          }
+                        >
+                          กำลังวิเคราะห์คำสั่ง...
+                        </span>
+                      </div>
+                      {(liveProcessStep === 'execute' || liveProcessStep === 'done' || Boolean(dbActionStatus)) && (
+                        <div className="flex items-center gap-2 font-bold">
+                          {liveProcessStep === 'done' && !dbActionStatus ? (
+                            <CheckCircle2 size={14} className="text-emerald-500 shrink-0" />
+                          ) : (
+                            <Loader2 size={14} className="animate-spin text-amber-600 dark:text-[#A8C7FA] shrink-0" />
+                          )}
+                          <span
+                            className={
+                              liveProcessStep === 'done' && !dbActionStatus
+                                ? 'text-emerald-700 dark:text-emerald-300'
+                                : 'text-amber-800 dark:text-[#E3E3E3]'
+                            }
+                          >
+                            {dbActionStatus || 'กำลังดำเนินการบนหน้าเว็บ...'}
+                          </span>
+                        </div>
+                      )}
+                      {liveProcessStep === 'done' && !dbActionStatus && (
+                        <div className="flex items-center gap-2 font-bold text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 size={14} className="text-emerald-500 shrink-0" />
+                          <span>เรียบร้อย ✓</span>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -5608,7 +6842,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             {renderPendingUploadRecoveryCard()}
 
             {/* Input Form */}
-            <div className={`p-4 border-t rounded-b-[2rem] md:rounded-none md:rounded-bl-3xl transition-colors ${
+            <div className={`p-3.5 border-t rounded-none md:rounded-b-2xl transition-colors shrink-0 ${
               isDarkMode ? 'bg-[#131314] border-[#222327]' : 'bg-slate-50/50 border-slate-100'
             }`}>
               {/* 📎 Multi-Image / PDF Pending Attachments Preview Strip */}
@@ -5812,8 +7046,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                       : dbActionStatus
                       ? 'กำลังดำเนินการ...'
                       : pendingAttachments.length > 0
-                      ? 'พิมพ์คำสั่งสำหรับรูป/ไฟล์ที่แนบ (เช่น แอดเข้าครุภัณฑ์ตามเลข)...'
-                      : 'พิมพ์คุยกับน้องออร่า...'
+                      ? 'พิมพ์คำสั่งสำหรับรูป/ไฟล์ที่แนบ...'
+                      : 'พิมพ์คำสั่ง หรือวางรูป (Ctrl+V)...'
                   }
                   className={`flex-1 min-w-0 px-4 py-2.5 rounded-full text-xs md:text-sm font-sans border outline-none transition ${
                     isDarkMode
@@ -5850,8 +7084,9 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                 )}
               </form>
             </div>
+            </div>
           </div>
-        </div>
+        </>
       )}
 
       {/* 📋 Split-View Equipment Registry Verification Table Modal */}

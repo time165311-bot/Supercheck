@@ -559,10 +559,9 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
         className="border-collapse border border-slate-400"
         style={{
           width: '100%',
-          minWidth: '760px',
           tableLayout: 'fixed',
           borderCollapse: 'collapse',
-          fontSize: '12px',
+          fontSize: '11px',
           lineHeight: '1.4',
           color: '#000000 !important',
           backgroundColor: '#ffffff !important',
@@ -570,12 +569,12 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
         }}
       >
         <thead>
-          <tr className="font-bold text-center" style={{ fontSize: '12pt', backgroundColor: '#f1f5f9 !important', color: '#000000 !important' }}>
+          <tr className="font-bold text-center" style={{ fontSize: '10.5pt', backgroundColor: '#f1f5f9 !important', color: '#000000 !important' }}>
             {/* Col 1: รายการ */}
             <th
               rowSpan={2}
               className="border border-slate-400"
-              style={{ width: '280px', minWidth: '220px', textAlign: 'center', verticalAlign: 'middle', paddingLeft: '10px', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+              style={{ width: 'auto', textAlign: 'center', verticalAlign: 'middle', paddingLeft: '8px', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
             >
               รายการ
             </th>
@@ -583,7 +582,7 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
             <th
               rowSpan={2}
               className="border border-slate-400 nowrap"
-              style={{ width: '85px', minWidth: '85px', textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+              style={{ width: '74px', textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap', lineHeight: '1.4 !important', padding: '6px 3px !important' }}
             >
               จำนวนตั้งต้น
             </th>
@@ -591,7 +590,7 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
             <th
               colSpan={totalWednesdays}
               className="border border-slate-400"
-              style={{ verticalAlign: 'middle', lineHeight: '1.4 !important', padding: '6px 4px !important', textAlign: 'center' }}
+              style={{ verticalAlign: 'middle', lineHeight: '1.4 !important', padding: '6px 3px !important', textAlign: 'center' }}
             >
               สัปดาห์ที่ตรวจ
             </th>
@@ -599,13 +598,13 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
             <th
               rowSpan={2}
               className="border border-slate-400"
-              style={{ width: '120px', minWidth: '120px', textAlign: 'center', verticalAlign: 'middle', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+              style={{ width: '104px', textAlign: 'center', verticalAlign: 'middle', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
             >
               วันหมดอายุ (EXP)
             </th>
           </tr>
           {/* Header Row 2: dynamic weeks header */}
-          <tr className="text-center text-xs" style={{ fontSize: '10pt', backgroundColor: '#f1f5f9 !important', color: '#000000 !important' }}>
+          <tr className="text-center text-xs" style={{ fontSize: '9.5pt', backgroundColor: '#f1f5f9 !important', color: '#000000 !important' }}>
             {weeks.map((w) => {
               const wkDate = resolvedWeekDates[w] || (currentWeek === w ? shortDate : '');
               return (
@@ -614,10 +613,10 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
                   className={`border border-slate-400 p-1 text-center font-semibold ${
                     currentWeek === w && !isBlankForm ? 'bg-blue-50/80 font-bold text-blue-900' : ''
                   }`}
-                  style={{ width: '75px' }}
+                  style={{ width: '64px' }}
                 >
-                  <div className="font-bold text-[11px] text-black">สัปดาห์ที่ {w}</div>
-                  <div style={{ color: '#000000', fontSize: '10px' }}>
+                  <div className="font-bold text-[10.5px] text-black">สัปดาห์ที่ {w}</div>
+                  <div style={{ color: '#000000', fontSize: '9.5px' }}>
                     {isBlankForm ? 'วันที่ ...../...../.....' : (wkDate || 'ว/ด/ป')}
                   </div>
                 </th>

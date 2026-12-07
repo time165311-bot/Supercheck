@@ -18,6 +18,9 @@ import {
   TrashItemRecord,
   WardMemberRecord,
   WardMemberRole,
+  WardAppRules,
+  WardSystemSnapshot,
+  AuraDataSnapshot,
 } from '../types';
 import {
   auth,
@@ -31,8 +34,16 @@ import {
   DEFAULT_WARD_PERMISSION_LOCKS,
   subscribeWardAdminLocks,
   saveWardAdminLocksToFirebase,
+  DEFAULT_WARD_APP_RULES,
+  subscribeWardAppRules,
+  saveWardAppRulesToFirebase,
+  subscribeWardSnapshots,
+  saveWardSnapshotToFirebase,
+  deleteWardSnapshotFromFirebase,
+  removeWardMemberFromFirebase,
   subscribeWardTrash,
   upsertWardMemberPresence,
+  markWardMemberOffline,
   subscribeWardMemberDoc,
   subscribeWardMembers,
 } from '../services/firebase';
@@ -195,12 +206,24 @@ export interface DataContextType {
   ) => void;
   pinConfig: PinProtectionState;
 
-  // Owner / Super Admin Permission Locks, Ward Member Permissions & Restorable Trash
+  // Owner / Super Admin Permission Locks, App Rules, Snapshots, Ward Members & Trash
   wardPermissionLocks: WardPermissionLocks;
   updatePermissionLocks: (
     patch: Partial<WardPermissionLocks>,
     options?: { superAdminToken?: string | null; operatorName?: string }
   ) => Promise<{ ok: boolean; error?: string }>;
+  wardAppRules: WardAppRules;
+  updateWardAppRules: (
+    patch: Partial<WardAppRules>,
+    operatorName?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  wardSnapshots: WardSystemSnapshot[];
+  recordWardSnapshot: (
+    snap: AuraDataSnapshot,
+    createdBy?: string
+  ) => Promise<WardSystemSnapshot>;
+  removeWardSnapshot: (id: string) => Promise<void>;
+  removeWardMember: (targetUid: string) => Promise<{ ok: boolean; error?: string }>;
   trashItems: TrashItemRecord[];
   currentMemberRole: WardMemberRole | null;
   wardMembers: WardMemberRecord[];
@@ -372,6 +395,71 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     isWardSessionUnlocked(getActiveWardIdFromStorage(), channelData.pinHash)
   );
   const seededDefaultOnceRef = useRef<Set<string>>(new Set());
+  const latestChannelDataRef = useRef<ChannelData>(channelData);
+  latestChannelDataRef.current = channelData;
+  const pendingRemotePatchRef = useRef<{ wardId: string; patch: Record<string, any> } | null>(null);
+  const remotePatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingLocalPersistRef = useRef<{
+    wardId: string;
+    data: ChannelData;
+    writeLists: boolean;
+    writeChecks: boolean;
+    writeWeekDates: boolean;
+  } | null>(null);
+  const localPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushLocalStoragePersist = useCallback(() => {
+    if (localPersistTimerRef.current) {
+      clearTimeout(localPersistTimerRef.current);
+      localPersistTimerRef.current = null;
+    }
+    const pending = pendingLocalPersistRef.current;
+    if (!pending) return;
+    pendingLocalPersistRef.current = null;
+    const { wardId, data, writeLists, writeChecks, writeWeekDates } = pending;
+    setStored(getChannelDbKey(wardId), data);
+    if (writeLists) {
+      setStored(getChannelListsKey(wardId), data.lists);
+      if (isDefaultWard(wardId)) setStored(STORAGE_KEYS.CUSTOM_LISTS, data.lists);
+    }
+    if (writeChecks) {
+      setStored(getChannelChecksKey(wardId), data.globalChecks);
+      if (isDefaultWard(wardId)) setStored(STORAGE_KEYS.GLOBAL_CHECKS, data.globalChecks);
+    }
+    if (writeWeekDates) {
+      setStored(getChannelWeekDatesKey(wardId), data.emergencyWeekDates);
+      if (isDefaultWard(wardId)) setStored(STORAGE_KEYS.EMER_WEEK_DATES, data.emergencyWeekDates);
+    }
+  }, []);
+
+  const flushPendingRemotePatch = useCallback(() => {
+    if (remotePatchTimerRef.current) {
+      clearTimeout(remotePatchTimerRef.current);
+      remotePatchTimerRef.current = null;
+    }
+    const pending = pendingRemotePatchRef.current;
+    if (!pending || Object.keys(pending.patch).length === 0) {
+      pendingRemotePatchRef.current = null;
+      return;
+    }
+    const { wardId, patch } = pending;
+    pendingRemotePatchRef.current = null;
+    void saveWardWorkspacePatchToFirebase(wardId, patch).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const flushAll = () => {
+      flushLocalStoragePersist();
+      flushPendingRemotePatch();
+    };
+    window.addEventListener('pagehide', flushAll);
+    window.addEventListener('beforeunload', flushAll);
+    return () => {
+      window.removeEventListener('pagehide', flushAll);
+      window.removeEventListener('beforeunload', flushAll);
+      flushAll();
+    };
+  }, [flushLocalStoragePersist, flushPendingRemotePatch]);
 
   // Sync DataContext strictly with Firebase Auth UID transitions
   useEffect(() => {
@@ -598,10 +686,25 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             ? (remoteDoc.emergencyWeekDates as Record<string, Record<number, string>>)
             : {};
 
+        const pendingForWard =
+          pendingRemotePatchRef.current && pendingRemotePatchRef.current.wardId === wardId
+            ? pendingRemotePatchRef.current.patch
+            : null;
+
+        const mergedLists = pendingForWard?.lists !== undefined
+          ? pendingForWard.lists
+          : nextLists;
+        const mergedGlobalChecks = pendingForWard?.globalChecks !== undefined
+          ? (pendingForWard.globalChecks as Record<string, Record<string, CheckItemState>>)
+          : nextGlobalChecks;
+        const mergedWeekDates = pendingForWard?.emergencyWeekDates !== undefined
+          ? (pendingForWard.emergencyWeekDates as Record<string, Record<number, string>>)
+          : nextWeekDates;
+
         const nextData: ChannelData = {
-          lists: nextLists,
-          globalChecks: nextGlobalChecks,
-          emergencyWeekDates: nextWeekDates,
+          lists: mergedLists,
+          globalChecks: mergedGlobalChecks,
+          emergencyWeekDates: mergedWeekDates,
           deletedItemIds: resolvedTombstones,
           bagCleared,
           cartCleared,
@@ -616,14 +719,16 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         };
 
         setChannelData(nextData);
-        setStored(getChannelDbKey(wardId), nextData);
-        setStored(getChannelListsKey(wardId), nextLists);
-        setStored(getChannelChecksKey(wardId), nextGlobalChecks);
-        setStored(getChannelWeekDatesKey(wardId), nextWeekDates);
-        if (isMaster) {
-          setStored(STORAGE_KEYS.CUSTOM_LISTS, nextLists);
-          setStored(STORAGE_KEYS.GLOBAL_CHECKS, nextGlobalChecks);
-          setStored(STORAGE_KEYS.EMER_WEEK_DATES, nextWeekDates);
+        if (!pendingForWard) {
+          setStored(getChannelDbKey(wardId), nextData);
+          setStored(getChannelListsKey(wardId), mergedLists);
+          setStored(getChannelChecksKey(wardId), mergedGlobalChecks);
+          setStored(getChannelWeekDatesKey(wardId), mergedWeekDates);
+          if (isMaster) {
+            setStored(STORAGE_KEYS.CUSTOM_LISTS, mergedLists);
+            setStored(STORAGE_KEYS.GLOBAL_CHECKS, mergedGlobalChecks);
+            setStored(STORAGE_KEYS.EMER_WEEK_DATES, mergedWeekDates);
+          }
         }
 
         if (typeof window !== 'undefined') {
@@ -664,6 +769,11 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     currentAuthUid && (isOwnerEmail || currentMemberRole === 'admin' || isPersonalWorkspace)
   );
 
+  const latestUserProfileRef = useRef<User | null>(userProfile);
+  useEffect(() => {
+    latestUserProfileRef.current = userProfile;
+  }, [userProfile]);
+
   useEffect(() => {
     const wardId = resolveWardId(activeChannelId);
     if (!wardId || !currentAuthUid) {
@@ -672,22 +782,75 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     let cancelled = false;
-    void upsertWardMemberPresence(wardId, userProfile).catch(() => {});
+    const sendOnlineHeartbeat = () => {
+      if (cancelled) return;
+      void upsertWardMemberPresence(wardId, latestUserProfileRef.current, { isOnline: true }).catch(() => {});
+    };
+
+    sendOnlineHeartbeat();
 
     const unsubMember = subscribeWardMemberDoc(wardId, currentAuthUid, (member) => {
       if (cancelled) return;
       setCurrentMemberRole(member?.role ?? null);
     });
 
+    const heartbeatInterval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      sendOnlineHeartbeat();
+    }, 45_000);
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        sendOnlineHeartbeat();
+      }
+    };
+
+    const handlePageHide = () => {
+      void markWardMemberOffline(wardId, currentAuthUid).catch(() => {});
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', handlePageHide);
+      window.addEventListener('beforeunload', handlePageHide);
+    }
+
     return () => {
       cancelled = true;
+      window.clearInterval(heartbeatInterval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', handlePageHide);
+        window.removeEventListener('beforeunload', handlePageHide);
+      }
       unsubMember();
     };
   }, [activeChannelId, currentAuthUid]);
 
+  // Sync profile edits (displayName / position / avatar) immediately to ward member presence doc
   useEffect(() => {
     const wardId = resolveWardId(activeChannelId);
-    if (!wardId || !currentAuthUid || !canAccessAdmin) {
+    if (!wardId || !currentAuthUid || !userProfile) return;
+    void upsertWardMemberPresence(wardId, userProfile, { isOnline: true }).catch(() => {});
+  }, [
+    activeChannelId,
+    currentAuthUid,
+    userProfile?.displayName,
+    userProfile?.name,
+    userProfile?.position,
+    userProfile?.avatarUrl,
+    userProfile?.avatar,
+  ]);
+
+  useEffect(() => {
+    const wardId = resolveWardId(activeChannelId);
+    if (!wardId || !currentAuthUid) {
       setWardMembers([]);
       return;
     }
@@ -697,15 +860,16 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return () => {
       unsubMembers();
     };
-  }, [activeChannelId, currentAuthUid, canAccessAdmin]);
+  }, [activeChannelId, currentAuthUid]);
 
-  // Write only the changed patch fields back to `wards/{wardId}` (prevents overwriting other clients' edits)
+  // Optimistic 0ms React state update with debounced localStorage & Firestore background sync
   const updateChannelData = useCallback(
     (newData: Partial<ChannelData> | ((prev: ChannelData) => Partial<ChannelData>)) => {
       const wardId = resolveWardId(activeChannelId);
       setChannelData((prev) => {
         const patch = typeof newData === 'function' ? newData(prev) : newData;
         const updated: ChannelData = { ...prev, ...patch };
+        latestChannelDataRef.current = updated;
         const remotePatch: Record<string, any> = {};
 
         if (patch.lists !== undefined) remotePatch.lists = patch.lists;
@@ -713,48 +877,84 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         if (patch.emergencyWeekDates !== undefined) {
           remotePatch.emergencyWeekDates = patch.emergencyWeekDates;
         }
+        let hasCriticalStructuralChange = false;
         if (patch.deletedItemIds !== undefined) {
           const cleanIds = setDeletedItemIds(wardId, patch.deletedItemIds || []);
           updated.deletedItemIds = cleanIds;
           remotePatch.deletedItemIds = cleanIds;
+          hasCriticalStructuralChange = true;
         }
-        if (patch.bagCleared !== undefined) remotePatch.bagCleared = patch.bagCleared;
-        if (patch.cartCleared !== undefined) remotePatch.cartCleared = patch.cartCleared;
+        if (patch.bagCleared !== undefined) {
+          remotePatch.bagCleared = patch.bagCleared;
+          hasCriticalStructuralChange = true;
+        }
+        if (patch.cartCleared !== undefined) {
+          remotePatch.cartCleared = patch.cartCleared;
+          hasCriticalStructuralChange = true;
+        }
         if (patch.ambulanceCleared !== undefined) {
           remotePatch.ambulanceCleared = patch.ambulanceCleared;
+          hasCriticalStructuralChange = true;
         }
         if (patch.equipmentCleared !== undefined) {
           remotePatch.equipmentCleared = patch.equipmentCleared;
+          hasCriticalStructuralChange = true;
         }
-        if (patch.drugsCleared !== undefined) remotePatch.drugsCleared = patch.drugsCleared;
+        if (patch.drugsCleared !== undefined) {
+          remotePatch.drugsCleared = patch.drugsCleared;
+          hasCriticalStructuralChange = true;
+        }
         if (patch.equipmentSeeded !== undefined) {
           remotePatch.equipmentSeeded = patch.equipmentSeeded;
+          hasCriticalStructuralChange = true;
         }
-        if (patch.drugsSeeded !== undefined) remotePatch.drugsSeeded = patch.drugsSeeded;
+        if (patch.drugsSeeded !== undefined) {
+          remotePatch.drugsSeeded = patch.drugsSeeded;
+          hasCriticalStructuralChange = true;
+        }
 
-        setStored(getChannelDbKey(wardId), updated);
-        if (patch.lists) {
-          setStored(getChannelListsKey(wardId), patch.lists);
-          if (isDefaultWard(wardId)) setStored(STORAGE_KEYS.CUSTOM_LISTS, patch.lists);
+        const prevLocal = pendingLocalPersistRef.current;
+        if (prevLocal && prevLocal.wardId !== wardId) {
+          flushLocalStoragePersist();
         }
-        if (patch.globalChecks) {
-          setStored(getChannelChecksKey(wardId), patch.globalChecks);
-          if (isDefaultWard(wardId)) setStored(STORAGE_KEYS.GLOBAL_CHECKS, patch.globalChecks);
-        }
-        if (patch.emergencyWeekDates) {
-          setStored(getChannelWeekDatesKey(wardId), patch.emergencyWeekDates);
-          if (isDefaultWard(wardId)) {
-            setStored(STORAGE_KEYS.EMER_WEEK_DATES, patch.emergencyWeekDates);
-          }
+        pendingLocalPersistRef.current = {
+          wardId,
+          data: updated,
+          writeLists: Boolean(patch.lists) || Boolean(prevLocal?.wardId === wardId && prevLocal.writeLists),
+          writeChecks: Boolean(patch.globalChecks) || Boolean(prevLocal?.wardId === wardId && prevLocal.writeChecks),
+          writeWeekDates: Boolean(patch.emergencyWeekDates) || Boolean(prevLocal?.wardId === wardId && prevLocal.writeWeekDates),
+        };
+        if (localPersistTimerRef.current) clearTimeout(localPersistTimerRef.current);
+        if (hasCriticalStructuralChange) {
+          localPersistTimerRef.current = setTimeout(flushLocalStoragePersist, 20);
+        } else {
+          localPersistTimerRef.current = setTimeout(flushLocalStoragePersist, 180);
         }
 
         if (Object.keys(remotePatch).length > 0) {
-          void saveWardWorkspacePatchToFirebase(wardId, remotePatch).catch(() => {});
+          if (pendingRemotePatchRef.current && pendingRemotePatchRef.current.wardId !== wardId) {
+            flushPendingRemotePatch();
+          }
+          pendingRemotePatchRef.current = {
+            wardId,
+            patch: {
+              ...(pendingRemotePatchRef.current?.wardId === wardId
+                ? pendingRemotePatchRef.current.patch
+                : {}),
+              ...remotePatch,
+            },
+          };
+          if (remotePatchTimerRef.current) clearTimeout(remotePatchTimerRef.current);
+          if (hasCriticalStructuralChange) {
+            remotePatchTimerRef.current = setTimeout(flushPendingRemotePatch, 40);
+          } else {
+            remotePatchTimerRef.current = setTimeout(flushPendingRemotePatch, 650);
+          }
         }
         return updated;
       });
     },
-    [activeChannelId]
+    [activeChannelId, flushLocalStoragePersist, flushPendingRemotePatch]
   );
 
   // Hydrates React state + local cache from real-time overlay without echoing back to Firestore
@@ -1538,6 +1738,214 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     [activeChannelId, userName, userProfile, wardPermissionLocks]
   );
 
+  // Ward App Rules (Expiry Alert Threshold, PDF Header, Ward Notice Banner)
+  const [wardAppRules, setWardAppRules] = useState<WardAppRules>(DEFAULT_WARD_APP_RULES);
+  const [wardSnapshots, setWardSnapshots] = useState<WardSystemSnapshot[]>([]);
+
+  useEffect(() => {
+    const wardId = resolveWardId(activeChannelId);
+    if (!wardId) {
+      setWardAppRules(DEFAULT_WARD_APP_RULES);
+      return;
+    }
+
+    // Immediate local cache hydration
+    try {
+      const cached = getStored<WardAppRules | null>(`anesthesia_ward_app_rules_${wardId}`, null);
+      if (cached) {
+        setWardAppRules({ ...DEFAULT_WARD_APP_RULES, ...cached, wardId });
+      } else {
+        setWardAppRules(DEFAULT_WARD_APP_RULES);
+      }
+    } catch {
+      setWardAppRules(DEFAULT_WARD_APP_RULES);
+    }
+
+    const unsubRules = subscribeWardAppRules(wardId, (remoteRules) => {
+      if (!remoteRules) return;
+      const merged: WardAppRules = { ...DEFAULT_WARD_APP_RULES, ...remoteRules, wardId };
+      setWardAppRules(merged);
+      setStored(`anesthesia_ward_app_rules_${wardId}`, merged);
+    });
+
+    return () => {
+      unsubRules();
+    };
+  }, [activeChannelId]);
+
+  const updateWardAppRules = useCallback(
+    async (
+      patch: Partial<WardAppRules>,
+      operatorName?: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const wardId = resolveWardId(activeChannelId);
+      const actorName = operatorName || userName || 'Admin';
+      const nextRules: WardAppRules = {
+        ...DEFAULT_WARD_APP_RULES,
+        ...wardAppRules,
+        ...patch,
+        id: 'app_rules',
+        wardId,
+        updatedAt: new Date().toISOString(),
+        updatedBy: actorName,
+      };
+      const prevRules = wardAppRules;
+      setWardAppRules(nextRules);
+      setStored(`anesthesia_ward_app_rules_${wardId}`, nextRules);
+
+      const res = await saveWardAppRulesToFirebase(wardId, nextRules);
+      if (!res.ok) {
+        if (res.permissionDenied) {
+          setWardAppRules(prevRules);
+          setStored(`anesthesia_ward_app_rules_${wardId}`, prevRules);
+          return {
+            ok: false,
+            error: 'ไม่มีสิทธิ์แก้ไขกฎการทำงานของวอร์ด (ต้องเป็น Admin ของห้อง)',
+          };
+        }
+        return { ok: true };
+      }
+
+      void logAuditEvent({
+        action: 'UPDATE',
+        targetCollection: `wards/${wardId}/admin_config`,
+        targetId: 'app_rules',
+        wardId,
+        operatorName: actorName,
+        itemName: `กฎการทำงานหน้าบ้าน (${wardId})`,
+        category: 'ตั้งค่าแอป',
+        oldValue: `แจ้งเตือน ${prevRules.expiryAlertDays} วัน · ประกาศ ${prevRules.noticeEnabled ? 'เปิด' : 'ปิด'}`,
+        newValue: `แจ้งเตือน ${nextRules.expiryAlertDays} วัน · ประกาศ ${nextRules.noticeEnabled ? 'เปิด' : 'ปิด'}`,
+        details: { wardId, expiryAlertDays: nextRules.expiryAlertDays, noticeEnabled: nextRules.noticeEnabled },
+        currentUser: userProfile,
+      });
+      return { ok: true };
+    },
+    [activeChannelId, userName, userProfile, wardAppRules]
+  );
+
+  // Ward System Snapshots (5 latest checkpoints per ward)
+  useEffect(() => {
+    const wardId = resolveWardId(activeChannelId);
+    if (!wardId) {
+      setWardSnapshots([]);
+      return;
+    }
+
+    const storageKey = `anesthesia_ward_snapshots_${wardId}`;
+    const localList = getStored<WardSystemSnapshot[]>(storageKey, []);
+    setWardSnapshots(Array.isArray(localList) ? localList.slice(0, 5) : []);
+
+    const unsubSnaps = subscribeWardSnapshots(
+      wardId,
+      (remoteSnaps) => {
+        if (!remoteSnaps || remoteSnaps.length === 0) return;
+        const currentLocal = getStored<WardSystemSnapshot[]>(storageKey, []);
+        const byId = new Map<string, WardSystemSnapshot>();
+        [...currentLocal, ...remoteSnaps].forEach((s) => {
+          if (s && s.id) byId.set(s.id, s);
+        });
+        const merged = Array.from(byId.values())
+          .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+          .slice(0, 5);
+        setWardSnapshots(merged);
+        setStored(storageKey, merged);
+      },
+      canAccessAdmin
+    );
+
+    return () => {
+      unsubSnaps();
+    };
+  }, [activeChannelId, canAccessAdmin]);
+
+  const recordWardSnapshot = useCallback(
+    async (snap: AuraDataSnapshot, createdBy?: string): Promise<WardSystemSnapshot> => {
+      const wardId = resolveWardId(snap.channelId || activeChannelId);
+      const storageKey = `anesthesia_ward_snapshots_${wardId}`;
+
+      const roomEqCount = Object.values(snap.equipment || {}).reduce(
+        (sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0),
+        0
+      );
+      const listEqCount = ['bag', 'cart', 'ambulance'].reduce((sum, cat) => {
+        const groups = snap.lists?.[cat]?.groups || {};
+        return (
+          sum +
+          Object.values(groups).reduce(
+            (gSum, items) => gSum + (Array.isArray(items) ? items.length : 0),
+            0
+          )
+        );
+      }, 0);
+
+      const snapMeta: WardSystemSnapshot = {
+        id: snap.id || `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        wardId,
+        label: snap.label || 'จุดกู้คืนระบบอัตโนมัติ',
+        createdAt: snap.createdAt || new Date().toISOString(),
+        createdBy: createdBy || userName || 'Admin',
+        drugCount: Array.isArray(snap.drugs) ? snap.drugs.length : 0,
+        equipmentCount: roomEqCount + listEqCount,
+        snapshot: snap,
+      };
+
+      const prevLocal = getStored<WardSystemSnapshot[]>(storageKey, []);
+      const nextList = [snapMeta, ...prevLocal.filter((s) => s.id !== snapMeta.id)]
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+        .slice(0, 5);
+
+      setWardSnapshots(nextList);
+      setStored(storageKey, nextList);
+
+      if (canAccessAdmin) {
+        void saveWardSnapshotToFirebase(wardId, snapMeta).catch(() => {});
+      }
+
+      return snapMeta;
+    },
+    [activeChannelId, canAccessAdmin, userName]
+  );
+
+  const removeWardSnapshot = useCallback(
+    async (id: string): Promise<void> => {
+      const wardId = resolveWardId(activeChannelId);
+      const storageKey = `anesthesia_ward_snapshots_${wardId}`;
+      const nextList = getStored<WardSystemSnapshot[]>(storageKey, []).filter((s) => s.id !== id);
+      setWardSnapshots(nextList);
+      setStored(storageKey, nextList);
+      if (canAccessAdmin) {
+        await deleteWardSnapshotFromFirebase(wardId, id).catch(() => false);
+      }
+    },
+    [activeChannelId, canAccessAdmin]
+  );
+
+  const removeWardMember = useCallback(
+    async (targetUid: string): Promise<{ ok: boolean; error?: string }> => {
+      const wardId = resolveWardId(activeChannelId);
+      const res = await removeWardMemberFromFirebase(wardId, targetUid);
+      if (res.ok) {
+        setWardMembers((prev) => prev.filter((m) => m.uid !== targetUid));
+        void logAuditEvent({
+          action: 'PERMISSION_CHANGE',
+          targetCollection: `wards/${wardId}/members`,
+          targetId: targetUid,
+          wardId,
+          operatorName: userName || 'Admin',
+          itemName: `นำสมาชิก ${targetUid} ออกจากห้องวอร์ด`,
+          category: 'จัดการสมาชิกวอร์ด',
+          oldValue: 'สมาชิกในวอร์ด',
+          newValue: 'นำออกจากห้องวอร์ดแล้ว',
+          details: { wardId, targetUid },
+          currentUser: userProfile,
+        });
+      }
+      return res;
+    },
+    [activeChannelId, userName, userProfile]
+  );
+
   // Strict UID-isolated Personal Operator Profile handlers
   const setUserName = (name: string) => {
     const trimmed = name.trim();
@@ -1673,6 +2081,12 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         pinConfig,
         wardPermissionLocks,
         updatePermissionLocks,
+        wardAppRules,
+        updateWardAppRules,
+        wardSnapshots,
+        recordWardSnapshot,
+        removeWardSnapshot,
+        removeWardMember,
         trashItems,
         currentMemberRole,
         wardMembers,
@@ -1756,6 +2170,20 @@ export const useDataContext = (): DataContextType => {
       },
       wardPermissionLocks: DEFAULT_WARD_PERMISSION_LOCKS,
       updatePermissionLocks: async () => ({ ok: true }),
+      wardAppRules: DEFAULT_WARD_APP_RULES,
+      updateWardAppRules: async () => ({ ok: true }),
+      wardSnapshots: [],
+      recordWardSnapshot: async (snap) => ({
+        id: snap.id,
+        wardId: snap.channelId || '',
+        label: snap.label,
+        createdAt: snap.createdAt,
+        drugCount: Array.isArray(snap.drugs) ? snap.drugs.length : 0,
+        equipmentCount: 0,
+        snapshot: snap,
+      }),
+      removeWardSnapshot: async () => {},
+      removeWardMember: async () => ({ ok: false }),
       trashItems: [],
       currentMemberRole: null,
       wardMembers: [],

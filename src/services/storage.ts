@@ -584,7 +584,10 @@ export function importFullBackup(jsonInput: string | object): {
 }
 
 // Expiration calculation locked to Asia/Bangkok (UTC+7)
-export function calculateExpirationStatus(expDateStr?: string): { daysRemaining: number; status: 'expired' | 'warning' | 'good' } {
+export function calculateExpirationStatus(
+  expDateStr?: string,
+  warningDays: number = 30
+): { daysRemaining: number; status: 'expired' | 'warning' | 'good' } {
   if (!expDateStr || !expDateStr.trim() || expDateStr.trim() === '-' || /no\s*exp/i.test(expDateStr)) {
     return { daysRemaining: 9999, status: 'good' };
   }
@@ -596,7 +599,7 @@ export function calculateExpirationStatus(expDateStr?: string): { daysRemaining:
 
   if (diffDays < 0) {
     return { daysRemaining: diffDays, status: 'expired' };
-  } else if (diffDays <= 30) {
+  } else if (diffDays <= warningDays) {
     return { daysRemaining: diffDays, status: 'warning' };
   } else {
     return { daysRemaining: diffDays, status: 'good' };
@@ -625,7 +628,7 @@ export function getAllExpiryAlerts(
     if (diffDays === null || diffDays > maxDays) return;
 
     const status: ExpiryAlertItem['status'] =
-      diffDays < 0 ? 'expired' : diffDays <= 30 ? 'warning' : 'good';
+      diffDays < 0 ? 'expired' : diffDays <= maxDays ? 'warning' : 'good';
     const cleanSub = subLabel?.trim() || undefined;
     const dedupKey = `${category}_${groupName}_${item.name}_${cleanSub || ''}_${expStr}`;
     if (seenKeys.has(dedupKey)) return;

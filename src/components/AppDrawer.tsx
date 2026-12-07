@@ -25,9 +25,11 @@ import {
   Download,
   Settings,
 } from 'lucide-react';
-import { User as UserType } from '../types';
-import { formatRelativeActiveTime } from '../utils/timeFormat';
+import { User as UserType, WardMemberRecord } from '../types';
+import { formatWardMemberPresence } from '../utils/timeFormat';
 import { UserAvatarBadge } from './UserAvatarBadge';
+import { WardMembersPanel } from './WardMembersPanel';
+import { useHistoryLayer } from '../hooks/useNavigationHistory';
 import { downloadBackupFile, importFullBackup } from '../services/storage';
 
 interface AppDrawerProps {
@@ -35,6 +37,9 @@ interface AppDrawerProps {
   onClose: () => void;
   currentUser: UserType | null;
   allUsers?: UserType[];
+  wardMembers?: WardMemberRecord[];
+  wardId?: string;
+  wardName?: string;
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
   onGoHome: () => void;
@@ -67,6 +72,9 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
   onClose,
   currentUser,
   allUsers = [],
+  wardMembers = [],
+  wardId,
+  wardName,
   theme = 'light',
   onToggleTheme,
   onGoHome,
@@ -89,12 +97,13 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
   firebaseProjectId,
   firebaseDatabaseId,
   onTestFirebaseConnection,
-  canAccessAdmin = false,
-  onOpenAdminCenter,
+  canAccessAdmin: _canAccessAdmin = false,
+  onOpenAdminCenter: _onOpenAdminCenter,
 }) => {
+  void _canAccessAdmin;
+  void _onOpenAdminCenter;
   const [menuView, setMenuView] = useState<'main' | 'friends' | 'settings' | 'security' | 'firebase'>('main');
-  const [friendsSearch, setFriendsSearch] = useState('');
-  const [friendsTab, setFriendsTab] = useState<'all' | 'online' | 'admin'>('all');
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   // Settings View States
   const [localApiUrl, setLocalApiUrl] = useState(apiUrl || '');
@@ -120,73 +129,97 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
     if (sheetUrl) setLocalSheetUrl(sheetUrl);
   }, [apiUrl, sheetUrl, isOpen]);
 
-  // Reset drawer sub-view when closing drawer
+  // Reset drawer sub-view when closing drawer & tick presence every 30s while open
   useEffect(() => {
     if (!isOpen) {
       setMenuView('main');
-      setFriendsSearch('');
+      return;
     }
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
   }, [isOpen]);
 
-  // Compute online colleagues count
-  const onlineCount = allUsers.filter((u) => {
-    const status = formatRelativeActiveTime(u.last, u.id === currentUser?.id);
-    return status.isOnline;
-  }).length;
-
-  // Filtered friends list for the slide-in sub-panel
-  const filteredFriends = allUsers.filter((u) => {
-    const dept = (u as any).department || '';
-    const matchesSearch =
-      u.name.toLowerCase().includes(friendsSearch.toLowerCase()) ||
-      u.username.toLowerCase().includes(friendsSearch.toLowerCase()) ||
-      dept.toLowerCase().includes(friendsSearch.toLowerCase()) ||
-      (u.position && u.position.toLowerCase().includes(friendsSearch.toLowerCase()));
-
-    if (friendsTab === 'online') {
-      const status = formatRelativeActiveTime(u.last, u.id === currentUser?.id);
-      return matchesSearch && status.isOnline;
-    }
-    if (friendsTab === 'admin') {
-      return matchesSearch && u.role === 'admin';
-    }
-    return matchesSearch;
+  // Layered Back Gesture (popstate): Back once returns from sub-view to main; back twice closes drawer
+  useHistoryLayer({
+    id: 'modal:app-drawer',
+    isOpen,
+    priority: 2,
+    onClose: () => {
+      setMenuView('main');
+      onClose();
+    },
   });
+  useHistoryLayer({
+    id: 'subview:app-drawer-panel',
+    isOpen: isOpen && menuView !== 'main',
+    priority: 1,
+    onClose: () => setMenuView('main'),
+  });
+
+  const currentUid = currentUser?.uid || currentUser?.id || null;
+  const resolvedMembers: WardMemberRecord[] = React.useMemo(() => {
+    if (wardMembers.length > 0) return wardMembers;
+    return allUsers.map((u) => ({
+      uid: u.uid || u.id,
+      wardId: wardId || 'ANES-MASTER',
+      role: u.role === 'admin' ? 'admin' : 'staff',
+      displayName: u.displayName || u.name,
+      position: u.position,
+      email: u.email ?? null,
+      avatarUrl: u.avatarUrl ?? u.avatar ?? null,
+      isOnline: u.id === currentUser?.id,
+      lastSeen: u.last,
+      updatedAt: u.last,
+    }));
+  }, [wardMembers, allUsers, wardId, currentUser?.id]);
+
+  // Compute online colleagues count accurately (isOnline && lastSeen within 2 min)
+  const onlineCount = resolvedMembers.filter(
+    (m) => formatWardMemberPresence(m, currentUid, nowMs).isOnline
+  ).length;
 
   return (
     <>
       {/* Backdrop */}
-      {isOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs transition-opacity duration-300 animate-in fade-in"
-          onClick={onClose}
-        />
-      )}
-
-      {/* Slide-over Drawer Panel (Right Side, Native Mobile Feel) */}
-      <aside
-        className={`fixed top-0 right-0 bottom-0 z-50 w-80 sm:w-88 backdrop-blur-md bg-white dark:bg-[#18191a] border-l border-[#E4E6EB] dark:border-[#3a3b3c] shadow-2xl flex flex-col transition-[transform,background-color,border-color,color] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] select-none ${
-          isOpen ? 'translate-x-0' : 'translate-x-full'
+      <div
+        className={`fixed inset-0 z-50 flex items-end justify-center md:items-stretch md:justify-end bg-black/55 transition-opacity duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+          isOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
+        onClick={onClose}
       >
-        {/* VIEW 1: MAIN MENU */}
-        {menuView === 'main' && (
-          <div className="flex flex-col h-full animate-in fade-in slide-in-from-left-4 duration-250">
-            {/* Drawer Header */}
-            <div className="px-4 py-3.5 border-b border-[#e4e6eb] dark:border-[#3a3b3c] flex items-center justify-between bg-[#f0f2f5] dark:bg-[#18191a]">
-              <span className="font-extrabold text-sm text-[#050505] dark:text-white flex items-center gap-2">
-                <Menu className="w-4 h-4 text-[#1877f2]" />
-                <span>เมนูระบบ (Menu)</span>
-              </span>
-              <button
-                type="button"
-                onClick={onClose}
-                className="w-8 h-8 rounded-full bg-[#e4e6eb] hover:bg-[#d8dadf] dark:bg-[#3a3b3c] dark:hover:bg-[#4e4f50] text-[#050505] dark:text-white flex items-center justify-center cursor-pointer transition"
-                title="ปิดเมนู"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+        {/* Bottom Sheet on Mobile (< md), Slide-over Right Side Drawer on Tablet & Desktop (md:+) */}
+        <aside
+          onClick={(e) => e.stopPropagation()}
+          className={`w-full max-w-lg md:max-w-[380px] md:w-[360px] max-h-[85dvh] md:max-h-full md:h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-3xl bg-white dark:bg-[#18191a] border-t border-x md:border-t-0 md:border-y-0 md:border-l border-[#E4E6EB] dark:border-[#3a3b3c] shadow-2xl flex flex-col overflow-hidden transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] will-change-transform select-none ${
+            isOpen
+              ? 'translate-y-0 md:translate-x-0'
+              : 'translate-y-full md:translate-y-0 md:translate-x-full'
+          }`}
+        >
+          {/* Mobile Drag Indicator */}
+          <div className="md:hidden w-full pt-2.5 pb-0.5 flex justify-center shrink-0">
+            <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-[#3a3b3c]" />
+          </div>
+
+          {/* VIEW 1: MAIN MENU */}
+          {menuView === 'main' && (
+            <div className="flex flex-col h-full animate-in fade-in slide-in-from-left-4 duration-250">
+              {/* Drawer Header */}
+              <div className="px-4 py-3.5 border-b border-[#e4e6eb] dark:border-[#3a3b3c] flex items-center justify-between bg-[#f0f2f5] dark:bg-[#18191a]">
+                <span className="font-extrabold text-sm text-[#050505] dark:text-white flex items-center gap-2">
+                  <Menu className="w-4 h-4 text-[#1877f2]" />
+                  <span>เมนูระบบ (Menu)</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="w-8 h-8 rounded-full bg-[#e4e6eb] hover:bg-[#d8dadf] dark:bg-[#3a3b3c] dark:hover:bg-[#4e4f50] text-[#050505] dark:text-white flex items-center justify-center cursor-pointer transition"
+                  title="ปิดเมนู"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
             {/* Drawer Content */}
             <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
@@ -215,64 +248,39 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                 </div>
               )}
 
-              {/* 2) เพื่อนร่วมงาน (Colleagues List) */}
+              {/* 2) เพื่อนในวอร์ด (Ward Members & Online Presence) */}
               <button
                 type="button"
                 onClick={() => setMenuView('friends')}
-                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-all cursor-pointer group active:scale-[0.98]"
+                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-colors duration-150 cursor-pointer group active:scale-[0.98]"
               >
-                <div className="flex items-center gap-3.5">
-                  <div className="w-9 h-9 rounded-full bg-[#e4e6eb] dark:bg-[#3a3b3c] text-[#050505] dark:text-white flex items-center justify-center transition-colors group-hover:bg-[#d8dadf] dark:group-hover:bg-[#4e4f50]">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-9 h-9 rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                     <Users className="w-5 h-5" />
                   </div>
-                  <div>
-                    <span className="font-bold text-sm text-[#050505] dark:text-[#e4e6eb] group-hover:text-[#1877f2] transition-colors block">
-                      เพื่อนร่วมงาน
+                  <div className="min-w-0">
+                    <span className="font-bold text-sm text-[#050505] dark:text-[#e4e6eb] group-hover:text-[#1877f2] transition-colors block truncate">
+                      เพื่อนในวอร์ด
                     </span>
-                    <span className="text-[11px] text-[#65676b] dark:text-[#b0b3b8]">
-                      ดูสถานะและเพื่อนร่วมงาน
+                    <span className="text-[11px] text-[#65676b] dark:text-[#b0b3b8] block truncate">
+                      ดูผู้ใช้ออนไลน์และสมาชิกห้องวอร์ด
                     </span>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400">
-                    {onlineCount} Online
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0 tabular-nums">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    <span>ออนไลน์ {onlineCount} คน</span>
                   </span>
                   <ChevronRight className="w-4 h-4 text-[#65676b] dark:text-[#b0b3b8] group-hover:translate-x-1 transition-transform" />
                 </div>
               </button>
 
-              {/* 2.5) ศูนย์ควบคุมหลังบ้าน (Admin Center) - แสดงเมื่อ canAccessAdmin === true */}
-              {canAccessAdmin && onOpenAdminCenter && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenAdminCenter();
-                  }}
-                  className="w-full px-3 py-3 rounded-2xl bg-indigo-50/90 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 border border-indigo-200/70 dark:border-indigo-400/30 flex items-center justify-between gap-3 text-left transition-all cursor-pointer group active:scale-[0.98]"
-                >
-                  <div className="flex items-center gap-3.5">
-                    <div className="w-9 h-9 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 flex items-center justify-center">
-                      <ShieldCheck className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <span className="font-bold text-sm text-indigo-900 dark:text-indigo-200 block">
-                        ศูนย์ควบคุมหลังบ้าน (Admin Center)
-                      </span>
-                      <span className="text-[11px] text-indigo-600/80 dark:text-indigo-300/75">
-                        จัดการสิทธิ์สมาชิกวอร์ด • ถังขยะ & ประวัติ
-                      </span>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-indigo-500 group-hover:translate-x-1 transition-transform" />
-                </button>
-              )}
-
               {/* 3) ตั้งค่าระบบ (Settings Trigger) */}
               <button
                 type="button"
                 onClick={() => setMenuView('settings')}
-                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-all cursor-pointer group active:scale-[0.98]"
+                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-colors duration-150 cursor-pointer group active:scale-[0.98]"
               >
                 <div className="flex items-center gap-3.5">
                   <div className="w-9 h-9 rounded-full bg-[#e4e6eb] dark:bg-[#3a3b3c] text-[#050505] dark:text-white flex items-center justify-center transition-colors group-hover:bg-[#d8dadf] dark:group-hover:bg-[#4e4f50]">
@@ -294,7 +302,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => setMenuView('security')}
-                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-all cursor-pointer group active:scale-[0.98]"
+                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-colors duration-150 cursor-pointer group active:scale-[0.98]"
               >
                 <div className="flex items-center gap-3.5">
                   <div className="w-9 h-9 rounded-full bg-[#e4e6eb] dark:bg-[#3a3b3c] text-[#050505] dark:text-white flex items-center justify-center transition-colors group-hover:bg-[#d8dadf] dark:group-hover:bg-[#4e4f50]">
@@ -316,7 +324,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => setMenuView('firebase')}
-                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-all cursor-pointer group active:scale-[0.98]"
+                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-colors duration-150 cursor-pointer group active:scale-[0.98]"
               >
                 <div className="flex items-center gap-3.5">
                   <div className="w-9 h-9 rounded-full bg-blue-50 dark:bg-blue-500/10 text-blue-500 flex items-center justify-center">
@@ -386,7 +394,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                 <ArrowLeft className="w-4 h-4" />
               </button>
               <span className="font-extrabold text-sm text-[#050505] dark:text-white">
-                เพื่อนร่วมงาน ({allUsers.length})
+                เพื่อนในวอร์ด ({resolvedMembers.length})
               </span>
               <button
                 type="button"
@@ -397,42 +405,13 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
               </button>
             </div>
 
-            <div className="p-3 border-b border-[#e4e6eb] dark:border-[#3a3b3c] space-y-2">
-              <div className="relative">
-                <Search className="w-4 h-4 absolute left-3 top-2.5 text-[#65676b]" />
-                <input
-                  type="text"
-                  value={friendsSearch}
-                  onChange={(e) => setFriendsSearch(e.target.value)}
-                  placeholder="ค้นหาชื่อ, แผนก, ตำแหน่ง..."
-                  className="w-full pl-9 pr-3 py-2 bg-[#f0f2f5] dark:bg-[#242526] text-xs rounded-xl border border-transparent focus:border-[#1877f2] outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-2 space-y-1">
-              {filteredFriends.map((user) => (
-                <div
-                  key={user.id}
-                  className="p-2.5 rounded-xl hover:bg-[#f0f2f5] dark:hover:bg-[#242526] flex items-center justify-between gap-3 transition"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <UserAvatarBadge user={user} size="sm" />
-                    <div className="min-w-0">
-                      <p className="font-bold text-xs text-[#050505] dark:text-white truncate">
-                        {user.name}
-                      </p>
-                      <p className="text-[10px] text-[#65676b] dark:text-[#b0b3b8] truncate">
-                        {user.position || user.role}
-                      </p>
-                    </div>
-                  </div>
-                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
-                    {formatRelativeActiveTime(user.last, user.id === currentUser?.id).label}
-                  </span>
-                </div>
-              ))}
-            </div>
+            <WardMembersPanel
+              members={resolvedMembers}
+              currentUserUid={currentUid}
+              wardName={wardName}
+              wardId={wardId}
+              isDark={theme === 'dark'}
+            />
           </div>
         )}
 
@@ -729,7 +708,8 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
           </div>
         )}
 
-      </aside>
+        </aside>
+      </div>
     </>
   );
 };

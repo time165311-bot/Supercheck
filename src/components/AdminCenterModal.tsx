@@ -1,9 +1,26 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import * as XLSX from 'xlsx';
 import {
   Activity,
+  AlertCircle,
+  Check,
+  Cloud,
+  Copy,
+  Database,
   Download,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
   History,
+  Image as ImageIcon,
+  Layers,
+  ListPlus,
+  Loader2,
+  Megaphone,
+  RotateCcw,
+  Save,
   Search,
+  Shield,
   Sliders,
   Trash2,
   Upload,
@@ -11,6 +28,7 @@ import {
 } from 'lucide-react';
 import { AnimatedModal } from './AnimatedModal';
 import {
+  AuraDataSnapshot,
   CheckItemState,
   DrugItem,
   EquipmentItem,
@@ -19,19 +37,22 @@ import {
   Role,
   TrashItemRecord,
   User,
+  WardAppRules,
   WardChannel,
   WardMemberRecord,
   WardMemberRole,
   WardPermissionLocks,
+  WardSystemSnapshot,
 } from '../types';
 import {
+  checkFirestoreConnectionHealth,
   subscribeHaAuditLogs,
-  type CloudConnectivityResult,
-  type FirestoreUsageClientResult,
+  uploadOptimizedImageToFirebaseStorage,
 } from '../services/firebase';
 import { testGasConnection } from '../services/api';
-import { GAS_SCRIPT_V5 } from '../constants/initialData';
 import { PinProtectionState } from '../context/DataContext';
+import { ROOMS } from '../constants/initialData';
+import { compressImageForFirestore } from '../utils/helpers';
 
 export interface WardBackupPayload {
   version: number;
@@ -42,6 +63,30 @@ export interface WardBackupPayload {
   equipment: Record<string, EquipmentItem[]>;
   globalChecks: Record<string, Record<string, CheckItemState>>;
   emergencyWeekDates: Record<string, Record<number, string>>;
+}
+
+export type MasterDataCategoryFilter = 'all' | 'bag' | 'cart' | 'drugs' | 'room';
+
+export interface MasterDataRowEdit {
+  uidKey: string;
+  categoryType: 'bag' | 'cart' | 'drugs' | 'room';
+  groupOrRoom: string;
+  itemId: string;
+  name: string;
+  qtyText: string;
+  expText: string;
+  img?: string;
+  originalItem: DrugItem | EquipmentItem;
+}
+
+export interface MasterDataBulkImportInput {
+  categoryType: 'bag' | 'cart' | 'drugs' | 'room';
+  groupOrRoom: string;
+  items: Array<{
+    name: string;
+    qty: string;
+    exp: string;
+  }>;
 }
 
 interface AdminCenterModalProps {
@@ -69,6 +114,14 @@ interface AdminCenterModalProps {
     patch: Partial<WardPermissionLocks>,
     options?: { superAdminToken?: string | null; operatorName?: string }
   ) => Promise<{ ok: boolean; error?: string }>;
+  wardAppRules: WardAppRules;
+  onUpdateWardAppRules: (
+    patch: Partial<WardAppRules>,
+    operatorName?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  wardSnapshots: WardSystemSnapshot[];
+  onCaptureSnapshot: (label: string) => Promise<WardSystemSnapshot | void> | void;
+  onRestoreSnapshot: (snapshot: AuraDataSnapshot) => Promise<boolean>;
   superAdminToken: string | null;
   pinConfig: PinProtectionState;
   trashItems: TrashItemRecord[];
@@ -100,11 +153,21 @@ interface AdminCenterModalProps {
     role: WardMemberRole,
     member?: WardMemberRecord
   ) => Promise<boolean> | void;
+  onRemoveWardMember?: (targetUid: string) => Promise<{ ok: boolean; error?: string }>;
+  onBatchSaveMasterData?: (
+    edits: MasterDataRowEdit[]
+  ) => Promise<{ ok: boolean; count: number; message?: string }>;
+  onBulkImportMasterData?: (
+    input: MasterDataBulkImportInput
+  ) => Promise<{ ok: boolean; count: number; message?: string }>;
+  onQuickDeleteMasterItem?: (
+    row: MasterDataRowEdit
+  ) => Promise<{ ok: boolean; message?: string }>;
   onClearOperatorSession?: (operator: User) => void;
   onClearAllOperatorSessions?: () => void;
 }
 
-type AdminTab = 'permissions' | 'audit' | 'system';
+type AdminTab = 'master' | 'rules' | 'access' | 'backup';
 
 function formatThaiTimestamp(iso?: string): string {
   if (!iso) return '-';
@@ -116,8 +179,22 @@ function formatThaiTimestamp(iso?: string): string {
     year: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
-    second: '2-digit',
   });
+}
+
+function parseBulkLines(rawText: string): Array<{ name: string; qty: string; exp: string }> {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  return lines.map((line) => {
+    const sep = line.includes('\t') ? '\t' : ',';
+    const parts = line.split(sep).map((p) => p.trim());
+    const name = parts[0] || '';
+    const qty = parts[1] || '1';
+    const exp = parts[2] || '';
+    return { name, qty, exp };
+  }).filter((it) => Boolean(it.name));
 }
 
 export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
@@ -131,6 +208,11 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   hasAdminAccess,
   wardPermissionLocks,
   onUpdatePermissionLocks,
+  wardAppRules,
+  onUpdateWardAppRules,
+  wardSnapshots,
+  onCaptureSnapshot,
+  onRestoreSnapshot,
   trashItems,
   onRestoreTrashItem,
   onDeleteAuditLog,
@@ -149,42 +231,407 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   wardMembers = [],
   canAccessAdmin = false,
   onUpdateWardMemberRole,
+  onRemoveWardMember,
+  onBatchSaveMasterData,
+  onBulkImportMasterData,
+  onQuickDeleteMasterItem,
 }) => {
   const isDark = theme === 'dark';
-  const [activeTab, setActiveTab] = useState<AdminTab>('permissions');
+  const [activeTab, setActiveTab] = useState<AdminTab>('master');
 
+  // --- TAB 1: MASTER DATA STATE ---
+  const [masterCatFilter, setMasterCatFilter] = useState<MasterDataCategoryFilter>('all');
+  const [masterSearch, setMasterSearch] = useState('');
+  const [masterVisibleLimit, setMasterVisibleLimit] = useState(60);
+  const [dirtyRows, setDirtyRows] = useState<Record<string, Partial<MasterDataRowEdit>>>({});
+  const [masterSaving, setMasterSaving] = useState(false);
+  const [uploadingRowKey, setUploadingRowKey] = useState<string | null>(null);
+  const [confirmDeleteRowKey, setConfirmDeleteRowKey] = useState<string | null>(null);
+  const [masterBanner, setMasterBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Bulk Import State
+  const [showBulkImport, setShowBulkImport] = useState(false);
+  const [bulkCategory, setBulkCategory] = useState<'bag' | 'cart' | 'drugs' | 'room'>('bag');
+  const [bulkGroupOrRoom, setBulkGroupOrRoom] = useState<string>('');
+  const [bulkCustomGroup, setBulkCustomGroup] = useState<string>('');
+  const [bulkRawText, setBulkRawText] = useState<string>('');
+  const [bulkImporting, setBulkImporting] = useState(false);
+
+  // --- TAB 2: APP RULES STATE ---
+  const [draftExpiryDays, setDraftExpiryDays] = useState<15 | 30 | 60 | 90>(
+    wardAppRules.expiryAlertDays || 90
+  );
+  const [draftHospitalName, setDraftHospitalName] = useState(
+    wardAppRules.hospitalName || 'คลินิกงานบริการผู้ป่วยในวิสัญญี'
+  );
+  const [draftInspectorPos, setDraftInspectorPos] = useState(
+    wardAppRules.defaultInspectorPosition || 'พยาบาลวิสัญญี'
+  );
+  const [draftNoticeEnabled, setDraftNoticeEnabled] = useState(Boolean(wardAppRules.noticeEnabled));
+  const [draftNoticeText, setDraftNoticeText] = useState(wardAppRules.noticeText || '');
+  const [rulesSaving, setRulesSaving] = useState(false);
+  const [rulesBanner, setRulesBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // --- TAB 3: ACCESS & WARD STATE ---
+  const [showWardCode, setShowWardCode] = useState(false);
+  const [copiedWardCode, setCopiedWardCode] = useState(false);
   const [lockSavingKey, setLockSavingKey] = useState<string | null>(null);
+  const [confirmRemoveMemberUid, setConfirmRemoveMemberUid] = useState<string | null>(null);
+  const [removingMemberUid, setRemovingMemberUid] = useState<string | null>(null);
   const [permBanner, setPermBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  // --- TAB 4: BACKUP, SNAPSHOTS & SYSTEM STATE ---
   const [auditLogs, setAuditLogs] = useState<HaAuditLogEntry[]>([]);
   const [auditSearch, setAuditSearch] = useState('');
-  const [restoringId, setRestoringId] = useState<string | null>(null);
-  const [deletingLogId, setDeletingLogId] = useState<string | null>(null);
+  const [restoringTrashId, setRestoringTrashId] = useState<string | null>(null);
+  const [, setDeletingLogId] = useState<string | null>(null);
+  const [confirmRestoreSnapId, setConfirmRestoreSnapId] = useState<string | null>(null);
+  const [restoringSnapId, setRestoringSnapId] = useState<string | null>(null);
+  const [capturingSnap, setCapturingSnap] = useState(false);
 
   const [editSheetUrl, setEditSheetUrl] = useState(sheetUrl);
   const [editApiUrl, setEditApiUrl] = useState(apiUrl);
-  const [systemBanner, setSystemBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [firebaseHealth, setFirebaseHealth] = useState<{
+    checking: boolean;
+    ok?: boolean;
+    latencyMs?: number;
+    error?: string;
+  }>({ checking: false });
+  const [gasTesting, setGasTesting] = useState(false);
+  const [confirmResetBag, setConfirmResetBag] = useState(false);
   const [resettingBag, setResettingBag] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [systemBanner, setSystemBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const jsonInputRef = useRef<HTMLInputElement>(null);
+  const excelInputRef = useRef<HTMLInputElement>(null);
+
+  // Build flat Master Data list across Bag, Cart, Drugs, Room Equipment
+  const allMasterRows = useMemo<MasterDataRowEdit[]>(() => {
+    const rows: MasterDataRowEdit[] = [];
+
+    // 1. Bag
+    const bagGroups = lists?.bag?.groups || {};
+    Object.entries(bagGroups).forEach(([gName, items]) => {
+      (items || []).forEach((it, idx) => {
+        const itemId = it.id || `bag_${gName}_${idx}`;
+        rows.push({
+          uidKey: `bag|${gName}|${itemId}`,
+          categoryType: 'bag',
+          groupOrRoom: gName,
+          itemId,
+          name: it.name || '',
+          qtyText: String(it.qty ?? it.unitText ?? '1'),
+          expText: String(it.exp ?? ''),
+          img: it.img || undefined,
+          originalItem: it,
+        });
+      });
+    });
+
+    // 2. Cart
+    const cartGroups = lists?.cart?.groups || {};
+    Object.entries(cartGroups).forEach(([gName, items]) => {
+      (items || []).forEach((it, idx) => {
+        const itemId = it.id || `cart_${gName}_${idx}`;
+        rows.push({
+          uidKey: `cart|${gName}|${itemId}`,
+          categoryType: 'cart',
+          groupOrRoom: gName,
+          itemId,
+          name: it.name || '',
+          qtyText: String(it.qty ?? it.unitText ?? '1'),
+          expText: String(it.exp ?? ''),
+          img: it.img || undefined,
+          originalItem: it,
+        });
+      });
+    });
+
+    // 3. Drugs
+    (drugs || []).forEach((d, idx) => {
+      const itemId = d.id || `drug_${idx}`;
+      const cat = d.category || 'monthly';
+      rows.push({
+        uidKey: `drugs|${cat}|${itemId}`,
+        categoryType: 'drugs',
+        groupOrRoom: cat,
+        itemId,
+        name: d.name || '',
+        qtyText: String(d.remaining ?? 0),
+        expText: String(d.expDate || d.exp || ''),
+        img: d.img || undefined,
+        originalItem: d,
+      });
+    });
+
+    // 4. Room Equipment
+    Object.entries(equipment || {}).forEach(([roomId, items]) => {
+      (items || []).forEach((it, idx) => {
+        const itemId = it.id || `room_${roomId}_${idx}`;
+        rows.push({
+          uidKey: `room|${roomId}|${itemId}`,
+          categoryType: 'room',
+          groupOrRoom: roomId,
+          itemId,
+          name: it.name || '',
+          qtyText: String(it.qty ?? it.unitText ?? '1'),
+          expText: String(it.exp ?? ''),
+          img: it.img || undefined,
+          originalItem: it,
+        });
+      });
+    });
+
+    return rows;
+  }, [lists, drugs, equipment]);
+
+  const filteredMasterRows = useMemo(() => {
+    const q = masterSearch.trim().toLowerCase();
+    return allMasterRows.filter((row) => {
+      if (masterCatFilter !== 'all' && row.categoryType !== masterCatFilter) return false;
+      if (q) {
+        const roomLabel =
+          row.categoryType === 'room'
+            ? ROOMS.find((r) => r.id === row.groupOrRoom)?.n || row.groupOrRoom
+            : row.groupOrRoom;
+        return (
+          row.name.toLowerCase().includes(q) ||
+          roomLabel.toLowerCase().includes(q) ||
+          row.expText.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [allMasterRows, masterCatFilter, masterSearch]);
+
+  const groupChoicesForBulk = useMemo<Array<{ value: string; label: string }>>(() => {
+    if (bulkCategory === 'drugs') {
+      return [
+        { value: 'monthly', label: 'ยาเบิกประจำเดือน (Monthly)' },
+        { value: 'quarterly', label: 'ยาความเสี่ยงสูง / 3 เดือน (Quarterly)' },
+        { value: 'adhoc', label: 'ยาฉุกเฉิน / เบิกเป็นครั้งๆ (Ad-hoc)' },
+      ];
+    }
+    if (bulkCategory === 'room') {
+      return ROOMS.filter((r) => r.n).map((r) => ({ value: r.id, label: r.n }));
+    }
+    const groups = Object.keys(lists?.[bulkCategory]?.groups || {});
+    const list = groups.length > 0 ? groups : ['ทั่วไป'];
+    return list.map((g) => ({ value: g, label: g }));
+  }, [bulkCategory, lists]);
 
   useEffect(() => {
-    if (isOpen && wardId) {
-      const unsub = subscribeHaAuditLogs((logs: HaAuditLogEntry[]) => {
-        setAuditLogs(logs);
-      }, 100, wardId);
-      return () => unsub?.();
+    if (groupChoicesForBulk.length > 0) {
+      const stillValid = groupChoicesForBulk.some((c) => c.value === bulkGroupOrRoom);
+      if (!stillValid) {
+        setBulkGroupOrRoom(groupChoicesForBulk[0].value);
+      }
     }
-  }, [isOpen, wardId]);
+  }, [groupChoicesForBulk, bulkGroupOrRoom]);
 
+  const parsedBulkItems = useMemo(() => parseBulkLines(bulkRawText), [bulkRawText]);
+
+  // Reset pagination when filter/search changes
+  useEffect(() => {
+    setMasterVisibleLimit(60);
+  }, [masterCatFilter, masterSearch]);
+
+  // Sync Tab 2 drafts when modal opens or wardAppRules updates
   useEffect(() => {
     if (isOpen) {
+      setDraftExpiryDays(wardAppRules.expiryAlertDays || 90);
+      setDraftHospitalName(wardAppRules.hospitalName || 'คลินิกงานบริการผู้ป่วยในวิสัญญี');
+      setDraftInspectorPos(wardAppRules.defaultInspectorPosition || 'พยาบาลวิสัญญี');
+      setDraftNoticeEnabled(Boolean(wardAppRules.noticeEnabled));
+      setDraftNoticeText(wardAppRules.noticeText || '');
       setEditSheetUrl(sheetUrl);
       setEditApiUrl(apiUrl);
+      setMasterBanner(null);
+      setRulesBanner(null);
       setPermBanner(null);
       setSystemBanner(null);
+      setDirtyRows({});
+      setShowWardCode(false);
+      setCopiedWardCode(false);
+      setConfirmDeleteRowKey(null);
+      setConfirmRemoveMemberUid(null);
+      setConfirmRestoreSnapId(null);
+      setConfirmResetBag(false);
     }
-  }, [isOpen, sheetUrl, apiUrl]);
+  }, [isOpen, wardAppRules, sheetUrl, apiUrl]);
 
+  // Subscribe audit logs and run Firestore health check when modal opens
+  useEffect(() => {
+    if (isOpen && wardId) {
+      const unsub = subscribeHaAuditLogs(
+        (logs: HaAuditLogEntry[]) => {
+          setAuditLogs(logs);
+        },
+        100,
+        wardId
+      );
+      void handleRunFirebaseHealthCheck();
+      return () => unsub?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, wardId]);
+
+  const handleRunFirebaseHealthCheck = async () => {
+    setFirebaseHealth({ checking: true });
+    const res = await checkFirestoreConnectionHealth(wardId);
+    setFirebaseHealth({
+      checking: false,
+      ok: res.ok,
+      latencyMs: res.latencyMs,
+      error: res.error,
+    });
+  };
+
+  // --- MASTER DATA HANDLERS ---
+  const stageRowEdit = (row: MasterDataRowEdit, patch: Partial<MasterDataRowEdit>) => {
+    setDirtyRows((prev) => {
+      const merged = { ...(prev[row.uidKey] || {}), ...patch };
+      const isBackToOriginal =
+        (merged.name === undefined || merged.name === row.name) &&
+        (merged.qtyText === undefined || merged.qtyText === row.qtyText) &&
+        (merged.expText === undefined || merged.expText === row.expText) &&
+        (merged.img === undefined || merged.img === row.img);
+      if (isBackToOriginal) {
+        const next = { ...prev };
+        delete next[row.uidKey];
+        return next;
+      }
+      return { ...prev, [row.uidKey]: merged };
+    });
+  };
+
+  const dirtyCount = Object.keys(dirtyRows).length;
+
+  const handleSaveDirtyRows = async () => {
+    if (!onBatchSaveMasterData || dirtyCount === 0 || masterSaving) return;
+    const editsToSave: MasterDataRowEdit[] = [];
+    allMasterRows.forEach((row) => {
+      const patch = dirtyRows[row.uidKey];
+      if (!patch) return;
+      editsToSave.push({
+        ...row,
+        name: (patch.name ?? row.name).trim() || row.name,
+        qtyText: patch.qtyText ?? row.qtyText,
+        expText: patch.expText ?? row.expText,
+        img: patch.img !== undefined ? patch.img : row.img,
+      });
+    });
+    if (editsToSave.length === 0) return;
+
+    setMasterSaving(true);
+    setMasterBanner(null);
+    try {
+      const res = await onBatchSaveMasterData(editsToSave);
+      if (res.ok) {
+        setDirtyRows({});
+        setMasterBanner({
+          type: 'ok',
+          text: res.message || `บันทึกการแก้ไข ${res.count} รายการลงระบบเรียบร้อยแล้ว`,
+        });
+      } else {
+        setMasterBanner({
+          type: 'err',
+          text: res.message || 'ไม่สามารถบันทึกการแก้ไขได้',
+        });
+      }
+    } catch (err: any) {
+      setMasterBanner({ type: 'err', text: err?.message || 'เกิดข้อผิดพลาดระหว่างบันทึก' });
+    } finally {
+      setMasterSaving(false);
+    }
+  };
+
+  const handleRowImageSelect = async (row: MasterDataRowEdit, file: File) => {
+    setUploadingRowKey(row.uidKey);
+    setMasterBanner(null);
+    try {
+      const compressed = await compressImageForFirestore(file, 900, 0.75);
+      const url = await uploadOptimizedImageToFirebaseStorage(compressed, {
+        wardId,
+        folder: row.categoryType === 'drugs' ? 'drugs' : 'equipment',
+        itemId: row.itemId,
+      });
+      stageRowEdit(row, { img: url || compressed });
+    } catch (err: any) {
+      setMasterBanner({
+        type: 'err',
+        text: err?.message || 'อัปโหลดรูปภาพไม่สำเร็จ',
+      });
+    } finally {
+      setUploadingRowKey(null);
+    }
+  };
+
+  const handleBulkImportSubmit = async () => {
+    if (!onBulkImportMasterData || parsedBulkItems.length === 0 || bulkImporting) return;
+    const targetGroup =
+      (bulkCategory === 'bag' || bulkCategory === 'cart') && bulkCustomGroup.trim()
+        ? bulkCustomGroup.trim()
+        : bulkGroupOrRoom;
+    if (!targetGroup) {
+      setMasterBanner({ type: 'err', text: 'กรุณาเลือกหมวดหมู่ย่อยหรือห้องปลายทาง' });
+      return;
+    }
+
+    setBulkImporting(true);
+    setMasterBanner(null);
+    try {
+      const res = await onBulkImportMasterData({
+        categoryType: bulkCategory,
+        groupOrRoom: targetGroup,
+        items: parsedBulkItems,
+      });
+      if (res.ok) {
+        setBulkRawText('');
+        setBulkCustomGroup('');
+        setShowBulkImport(false);
+        setMasterBanner({
+          type: 'ok',
+          text: res.message || `นำเข้าข้อมูลสำเร็จ ${res.count} รายการ`,
+        });
+      } else {
+        setMasterBanner({ type: 'err', text: res.message || 'นำเข้าข้อมูลไม่สำเร็จ' });
+      }
+    } catch (err: any) {
+      setMasterBanner({ type: 'err', text: err?.message || 'เกิดข้อผิดพลาดในการนำเข้า' });
+    } finally {
+      setBulkImporting(false);
+    }
+  };
+
+  // --- TAB 2: SAVE APP RULES ---
+  const handleSaveRules = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (rulesSaving) return;
+    setRulesSaving(true);
+    setRulesBanner(null);
+    try {
+      const res = await onUpdateWardAppRules(
+        {
+          expiryAlertDays: draftExpiryDays,
+          hospitalName: draftHospitalName.trim() || 'คลินิกงานบริการผู้ป่วยในวิสัญญี',
+          defaultInspectorPosition: draftInspectorPos.trim() || 'พยาบาลวิสัญญี',
+          noticeEnabled: draftNoticeEnabled,
+          noticeText: draftNoticeText.trim(),
+        },
+        currentUser?.name || 'Admin'
+      );
+      if (res.ok) {
+        setRulesBanner({ type: 'ok', text: 'บันทึกกฎการทำงานหน้าบ้านและประกาศวอร์ดแล้ว' });
+      } else {
+        setRulesBanner({ type: 'err', text: res.error || 'ไม่สามารถบันทึกการตั้งค่าได้' });
+      }
+    } finally {
+      setRulesSaving(false);
+    }
+  };
+
+  // --- TAB 3: LOCKS & MEMBERS ---
   const handleToggleLock = async (key: keyof WardPermissionLocks, currentVal: boolean) => {
     setLockSavingKey(key);
     setPermBanner(null);
@@ -205,23 +652,213 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
     }
   };
 
-  const handleResetBagClick = async () => {
-    if (!onResetBagToStandard22 || resettingBag) return;
-    if (!window.confirm('ยืนยันรีเซ็ตกระเป๋าฉุกเฉินเป็นชุดมาตรฐาน 22 รายการตรงตามตารางจริง?')) return;
-    setResettingBag(true);
+  const handleCopyInviteCode = async () => {
+    try {
+      await navigator.clipboard.writeText(wardId);
+      setCopiedWardCode(true);
+      setTimeout(() => setCopiedWardCode(false), 2000);
+    } catch {
+      // ignore clipboard fallback
+    }
+  };
+
+  // --- TAB 4: BACKUP, EXCEL, RESET & SNAPSHOTS ---
+  const handleExportExcel = () => {
+    try {
+      const wb = XLSX.utils.book_new();
+
+      const drugRows = (drugs || []).map((d, idx) => ({
+        ลำดับ: idx + 1,
+        ID: d.id,
+        ชื่อยา: d.name,
+        หมวดหมู่: d.category,
+        คงเหลือ: Number(d.remaining ?? 0),
+        ขั้นต่ำ: Number(d.minStock ?? 0),
+        หน่วย: d.unit || 'ชิ้น',
+        EXP: d.expDate || d.exp || '',
+        หมายเหตุ: d.note || '',
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(drugRows), 'คลังยา');
+
+      (['bag', 'cart'] as const).forEach((cat) => {
+        const sheetName = cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
+        const rows: any[] = [];
+        Object.entries(lists?.[cat]?.groups || {}).forEach(([gName, items]) => {
+          (items || []).forEach((it) => {
+            rows.push({
+              ID: it.id || '',
+              กลุ่ม: gName,
+              ชื่อรายการ: it.name,
+              จำนวน: it.qty ?? it.unitText ?? '1',
+              EXP: it.exp || '',
+              หมายเหตุ: it.note || '',
+            });
+          });
+        });
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), sheetName);
+      });
+
+      const roomRows: any[] = [];
+      Object.entries(equipment || {}).forEach(([roomId, items]) => {
+        (items || []).forEach((it) => {
+          roomRows.push({
+            ID: it.id || '',
+            ห้อง: roomId,
+            ชื่อครุภัณฑ์: it.name,
+            จำนวน: it.qty ?? it.unitText ?? '1',
+            EXP: it.exp || '',
+            รหัสครุภัณฑ์: it.code || '',
+          });
+        });
+      });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(roomRows), 'ครุภัณฑ์ประจำห้อง');
+
+      XLSX.writeFile(wb, `backup-${wardId}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+      setSystemBanner({ type: 'ok', text: 'ส่งออกไฟล์ Excel (.xlsx) สำเร็จแล้ว' });
+    } catch (err: any) {
+      setSystemBanner({ type: 'err', text: 'ส่งออก Excel ไม่สำเร็จ: ' + (err?.message || '') });
+    }
+  };
+
+  const handleImportExcelFile = async (file: File) => {
     setSystemBanner(null);
     try {
-      const res = await onResetBagToStandard22();
-      if (res.ok) {
-        setSystemBanner({
-          type: 'ok',
-          text: `รีเซ็ตกระเป๋าฉุกเฉิน 22 รายการเรียบร้อยแล้ว (ลบชุดเก่า ${res.deletedCount ?? 0} รายการ)`,
-        });
-      } else {
-        setSystemBanner({ type: 'err', text: res.error || 'ไม่สามารถรีเซ็ตได้' });
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+
+      const nextDrugs: DrugItem[] = [...(drugs || [])];
+      const nextLists: Record<string, ListConfig> = JSON.parse(JSON.stringify(lists || {}));
+      const nextEquipment: Record<string, EquipmentItem[]> = JSON.parse(
+        JSON.stringify(equipment || {})
+      );
+
+      let importedCount = 0;
+
+      // Sheet: คลังยา
+      const drugSheetName = wb.SheetNames.find((n) => n.includes('ยา') || n.toLowerCase().includes('drug'));
+      if (drugSheetName) {
+        const rows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[drugSheetName]);
+        if (rows.length > 0) {
+          const parsedDrugs: DrugItem[] = rows
+            .map((r, idx) => {
+              const name = String(r['ชื่อยา'] || r['name'] || r['ชื่อรายการ'] || '').trim();
+              if (!name) return null;
+              const rawCat = String(r['หมวดหมู่'] || r['category'] || 'monthly').trim();
+              const category: DrugItem['category'] =
+                rawCat === 'quarterly' || rawCat === 'adhoc' ? rawCat : 'monthly';
+              importedCount++;
+              return {
+                id: String(r['ID'] || r['id'] || `drug_xlsx_${Date.now()}_${idx}`),
+                name,
+                category,
+                remaining: Number(r['คงเหลือ'] ?? r['remaining'] ?? r['จำนวน'] ?? 0) || 0,
+                minStock: Number(r['ขั้นต่ำ'] ?? r['minStock'] ?? 5) || 5,
+                unit: String(r['หน่วย'] || r['unit'] || 'amp'),
+                expDate: String(r['EXP'] || r['expDate'] || r['exp'] || '').trim() || undefined,
+                note: String(r['หมายเหตุ'] || r['note'] || '').trim() || undefined,
+              } as DrugItem;
+            })
+            .filter(Boolean) as DrugItem[];
+          if (parsedDrugs.length > 0) {
+            nextDrugs.splice(0, nextDrugs.length, ...parsedDrugs);
+          }
+        }
       }
-    } finally {
-      setResettingBag(false);
+
+      // Bag & Cart sheets
+      const mapListSheet = (cat: 'bag' | 'cart', matcher: (s: string) => boolean) => {
+        const sName = wb.SheetNames.find(matcher);
+        if (!sName) return;
+        const rows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[sName]);
+        if (rows.length === 0) return;
+        const groups: Record<string, EquipmentItem[]> = {};
+        rows.forEach((r, idx) => {
+          const name = String(r['ชื่อรายการ'] || r['name'] || '').trim();
+          if (!name) return;
+          const gName = String(r['กลุ่ม'] || r['group'] || 'ทั่วไป').trim() || 'ทั่วไป';
+          if (!groups[gName]) groups[gName] = [];
+          importedCount++;
+          groups[gName].push({
+            id: String(r['ID'] || r['id'] || `${cat}_xlsx_${Date.now()}_${idx}`),
+            name,
+            qty: String(r['จำนวน'] ?? r['qty'] ?? '1'),
+            exp: String(r['EXP'] || r['exp'] || '').trim() || undefined,
+            note: String(r['หมายเหตุ'] || r['note'] || '').trim() || undefined,
+            category: gName,
+            location: gName,
+            type: cat,
+          });
+        });
+        if (Object.keys(groups).length > 0) {
+          nextLists[cat] = {
+            title: nextLists[cat]?.title || (cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน'),
+            sheet: nextLists[cat]?.sheet || (cat === 'bag' ? 'กระเป๋า Emergency' : 'รถ Emergency'),
+            groups,
+          };
+        }
+      };
+
+      mapListSheet('bag', (n) => n.includes('กระเป๋า') || n.toLowerCase().includes('bag'));
+      mapListSheet('cart', (n) => n.includes('รถ') || n.toLowerCase().includes('cart'));
+
+      // Sheet: ครุภัณฑ์ประจำห้อง
+      const roomSheetName = wb.SheetNames.find((n) => n.includes('ครุภัณฑ์') || n.toLowerCase().includes('room'));
+      if (roomSheetName) {
+        const rows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[roomSheetName]);
+        if (rows.length > 0) {
+          const groupedRooms: Record<string, EquipmentItem[]> = {};
+          rows.forEach((r, idx) => {
+            const name = String(r['ชื่อครุภัณฑ์'] || r['ชื่อรายการ'] || r['name'] || '').trim();
+            if (!name) return;
+            const roomId = String(r['ห้อง'] || r['roomId'] || 'or1').trim() || 'or1';
+            if (!groupedRooms[roomId]) groupedRooms[roomId] = [];
+            importedCount++;
+            groupedRooms[roomId].push({
+              id: String(r['ID'] || r['id'] || `eq_${roomId}_xlsx_${Date.now()}_${idx}`),
+              name,
+              qty: String(r['จำนวน'] ?? r['qty'] ?? '1'),
+              exp: String(r['EXP'] || r['exp'] || '').trim() || undefined,
+              code: String(r['รหัสครุภัณฑ์'] || r['code'] || '').trim() || undefined,
+              roomId,
+              type: 'room',
+            });
+          });
+          Object.entries(groupedRooms).forEach(([rId, arr]) => {
+            nextEquipment[rId] = arr;
+          });
+        }
+      }
+
+      if (importedCount === 0) {
+        setSystemBanner({
+          type: 'err',
+          text: 'ไม่พบข้อมูลที่รองรับในไฟล์ Excel (กรุณาใช้เทมเพลตจากการส่งออก Excel ของระบบ)',
+        });
+        return;
+      }
+
+      const payload: WardBackupPayload = {
+        version: 1,
+        wardId,
+        exportedAt: new Date().toISOString(),
+        lists: nextLists,
+        drugs: nextDrugs,
+        equipment: nextEquipment,
+        globalChecks: globalChecks || {},
+        emergencyWeekDates: emergencyWeekDates || {},
+      };
+      const res = await onImportBackupJson(payload);
+      setSystemBanner({
+        type: res.ok ? 'ok' : 'err',
+        text: res.ok
+          ? `นำเข้าไฟล์ Excel สำเร็จ (${importedCount} รายการ)`
+          : res.message,
+      });
+    } catch (err: any) {
+      setSystemBanner({
+        type: 'err',
+        text: 'ไม่สามารถอ่านไฟล์ Excel ได้: ' + (err?.message || ''),
+      });
     }
   };
 
@@ -232,276 +869,1093 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       zIndexClass="z-[9999]"
-      backdropClassName="items-center justify-center p-3 sm:p-4 bg-black/40"
-      panelClassName={`w-full max-w-4xl h-[90vh] sm:h-[85vh] rounded-2xl border flex flex-col overflow-hidden shadow-2xl ${
+      backdropClassName="items-center justify-center p-2 sm:p-4 bg-black/50"
+      panelClassName={`w-full max-w-5xl h-[92vh] sm:h-[88vh] rounded-2xl border flex flex-col overflow-hidden shadow-2xl ${
         isDark ? 'bg-[#131314] border-white/10 text-[#E3E3E3]' : 'bg-white border-slate-200 text-slate-900'
       }`}
     >
-        {/* Minimal Header */}
-        <div className={`px-5 py-4 border-b flex items-center justify-between shrink-0 ${isDark ? 'border-white/10' : 'border-slate-100'}`}>
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-sm font-bold">หลังบ้าน (Admin)</h2>
-            <span className={`text-[11px] font-mono px-2 py-0.5 rounded ${isDark ? 'bg-white/10 text-slate-300' : 'bg-slate-100 text-slate-600'}`}>
-              {wardId} ({activeChannel.name})
-            </span>
+      {/* Ultra-Minimalist Header */}
+      <div
+        className={`px-4 sm:px-5 py-3.5 border-b flex items-center justify-between gap-2 shrink-0 ${
+          isDark ? 'border-white/10' : 'border-slate-100'
+        }`}
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-blue-600/15 text-blue-500 flex items-center justify-center shrink-0">
+            <Shield size={15} />
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 transition cursor-pointer"
+          <h2 className="text-sm font-bold truncate">ศูนย์บัญชาการหลังบ้าน (Admin Center)</h2>
+          <span
+            className={`hidden sm:inline-block text-[11px] px-2 py-0.5 rounded font-medium truncate max-w-[180px] ${
+              isDark ? 'bg-white/10 text-slate-300' : 'bg-slate-100 text-slate-600'
+            }`}
           >
-            <X size={16} />
-          </button>
+            {activeChannel.name}
+          </span>
         </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 transition cursor-pointer shrink-0"
+          aria-label="ปิดหน้าต่าง Admin Center"
+        >
+          <X size={16} />
+        </button>
+      </div>
 
-        {/* 3 Ultra-Minimalist Tabs */}
-        <div className={`flex items-center border-b px-5 shrink-0 ${isDark ? 'border-white/10' : 'border-slate-100'}`}>
-          {[
-            { key: 'permissions', label: 'สิทธิ์ & ผู้ใช้', icon: Sliders },
-            { key: 'audit', label: `ถังขยะ & ประวัติ (${unRestoredTrash.length})`, icon: History },
-            { key: 'system', label: 'ระบบ & สำรองข้อมูล', icon: Activity },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.key;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => setActiveTab(tab.key as AdminTab)}
-                className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold border-b-2 transition cursor-pointer ${
-                  isActive
-                    ? 'border-blue-600 text-blue-600 dark:text-blue-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-slate-300'
+      {/* 4 Ultra-Minimalist Flat Navigation Tabs */}
+      <div
+        className={`flex items-center overflow-x-auto no-scrollbar border-b px-3 sm:px-5 shrink-0 ${
+          isDark ? 'border-white/10' : 'border-slate-100'
+        }`}
+      >
+        {[
+          { key: 'master', label: 'จัดการข้อมูลกลาง', icon: Database },
+          { key: 'rules', label: 'กฎการทำงานหน้าบ้าน', icon: Sliders },
+          { key: 'access', label: 'สิทธิ์ & ห้องวอร์ด', icon: Shield },
+          {
+            key: 'backup',
+            label: `ย้อนเวลา & สำรองข้อมูล${unRestoredTrash.length > 0 ? ` (${unRestoredTrash.length})` : ''}`,
+            icon: History,
+          },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setActiveTab(tab.key as AdminTab)}
+              className={`flex items-center gap-1.5 py-3 px-3 sm:px-4 text-xs font-semibold border-b-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                isActive
+                  ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                  : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-slate-300'
+              }`}
+            >
+              <Icon size={14} />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Modal Body */}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+        {/* ================= TAB 1: MASTER DATA ================= */}
+        {activeTab === 'master' && (
+          <div className="space-y-4">
+            {masterBanner && (
+              <div
+                className={`px-3.5 py-2 rounded-xl text-xs flex items-center gap-2 ${
+                  masterBanner.type === 'ok'
+                    ? isDark
+                      ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20'
+                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : isDark
+                    ? 'bg-rose-500/10 text-rose-300 border border-rose-500/20'
+                    : 'bg-rose-50 text-rose-700 border border-rose-200'
                 }`}
               >
-                <Icon size={14} />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
+                <AlertCircle size={14} className="shrink-0" />
+                <span>{masterBanner.text}</span>
+              </div>
+            )}
 
-        {/* Modal Body */}
-        <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
-          {/* TAB 1: สิทธิ์ & ผู้ใช้ */}
-          {activeTab === 'permissions' && (
-            <div className="space-y-6">
-              {permBanner && (
-                <div
-                  className={`px-3.5 py-2 rounded-xl text-xs ${
-                    permBanner.type === 'ok'
-                      ? isDark
-                        ? 'bg-emerald-500/10 text-emerald-300'
-                        : 'bg-emerald-50 text-emerald-700'
-                      : isDark
-                      ? 'bg-rose-500/10 text-rose-300'
-                      : 'bg-rose-50 text-rose-700'
-                  }`}
-                >
-                  {permBanner.text}
-                </div>
-              )}
-
-              {/* Ward Locks */}
-              <div className={`border rounded-xl p-4 divide-y ${isDark ? 'border-white/10 divide-white/10' : 'border-slate-200 divide-slate-100'}`}>
-                <div className="pb-3">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                    ควบคุมสิทธิ์การทำงานของเจ้าหน้าที่ในวอร์ด
-                  </h3>
-                </div>
-
+            {/* Filter Bar + Search + Bulk Import Toggle */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                 {[
-                  {
-                    key: 'lockStaffDeleteItems' as const,
-                    title: 'ล็อกการลบรายการอุปกรณ์และยาของเจ้าหน้าที่',
-                    desc: 'ซ่อนปุ่มลบรายการและบล็อกคำสั่งลบบน Aura Assistant',
-                    value: wardPermissionLocks.lockStaffDeleteItems,
-                  },
-                  {
-                    key: 'lockStaffEditStructure' as const,
-                    title: 'ล็อกการเพิ่มรายการใหม่และแก้ไขโครงสร้าง',
-                    desc: 'ไม่อนุญาตให้เพิ่ม/ลบรายการโครงสร้างหลัก แต่ยังติ๊กตรวจเช็กและอัปเดต EXP ได้',
-                    value: wardPermissionLocks.lockStaffEditStructure,
-                  },
-                  {
-                    key: 'lockGoogleSheetsExport' as const,
-                    title: 'ล็อกการตั้งค่าและส่งออก Google Sheets',
-                    desc: 'จำกัดสิทธิ์เฉพาะผู้ดูแลระบบในการตั้งค่า Google Sheets',
-                    value: wardPermissionLocks.lockGoogleSheetsExport,
-                  },
-                ].map((row) => (
-                  <div key={row.key} className="py-3.5 first:pt-3 last:pb-0 flex items-center justify-between gap-4">
-                    <div>
-                      <p className="text-xs font-semibold">{row.title}</p>
-                      <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{row.desc}</p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={lockSavingKey === row.key}
-                      onClick={() => void handleToggleLock(row.key, row.value)}
-                      className={`w-11 h-6 rounded-full transition relative cursor-pointer p-0.5 shrink-0 ${
-                        row.value ? 'bg-blue-600' : isDark ? 'bg-white/20' : 'bg-slate-300'
-                      }`}
-                    >
-                      <div
-                        className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                          row.value ? 'translate-x-5' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
-                  </div>
+                  { key: 'all', label: `ทั้งหมด (${allMasterRows.length})` },
+                  { key: 'bag', label: 'กระเป๋าฉุกเฉิน' },
+                  { key: 'cart', label: 'รถฉุกเฉิน' },
+                  { key: 'drugs', label: 'คลังยา' },
+                  { key: 'room', label: 'ครุภัณฑ์' },
+                ].map((cat) => (
+                  <button
+                    key={cat.key}
+                    type="button"
+                    onClick={() => setMasterCatFilter(cat.key as MasterDataCategoryFilter)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 border ${
+                      masterCatFilter === cat.key
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : isDark
+                        ? 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
                 ))}
               </div>
 
-              {/* User Management list (synced via wards/{wardId}/members/{uid}) */}
-              <div className={`border rounded-xl p-4 space-y-3 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  รายชื่อผู้ปฏิบัติงานในห้องวอร์ด ({wardMembers.length > 0 ? wardMembers.length : allUsers.length})
-                </h3>
-                <div className="space-y-2">
-                  {(() => {
-                    const effectiveMembers: WardMemberRecord[] =
-                      wardMembers.length > 0
-                        ? wardMembers
-                        : allUsers.map((u) => ({
-                            uid: u.uid || u.id,
-                            wardId,
-                            role: (u.role === 'admin' ? 'admin' : 'staff') as WardMemberRole,
-                            displayName: u.displayName || u.name,
-                            email: u.email || null,
-                            avatarUrl: u.avatarUrl ?? u.avatar ?? null,
-                          }));
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1 sm:w-56">
+                  <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={masterSearch}
+                    onChange={(e) => setMasterSearch(e.target.value)}
+                    placeholder="ค้นหาชื่อรายการ, ห้อง..."
+                    className={`w-full pl-8 pr-3 py-1.5 rounded-lg border text-xs outline-none ${
+                      isDark
+                        ? 'bg-black/30 border-white/15 text-white focus:border-blue-500'
+                        : 'bg-slate-50 border-slate-200 text-slate-900 focus:border-blue-500'
+                    }`}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowBulkImport((prev) => !prev)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition ${
+                    showBulkImport
+                      ? 'bg-blue-600/15 border-blue-500/40 text-blue-500'
+                      : isDark
+                      ? 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <ListPlus size={14} />
+                  <span>เพิ่มทีละหลายรายการ</span>
+                </button>
+              </div>
+            </div>
 
-                    return effectiveMembers.map((member) => {
-                      const displayName = member.displayName || member.email || member.uid;
-                      const isSelf = member.uid === (currentUser.uid || currentUser.id);
-                      const isOwnerMember =
-                        (member.email || '').toLowerCase().trim() === 'time165311@gmail.com';
+            {/* Collapsible Bulk Import Panel */}
+            {showBulkImport && (
+              <div
+                className={`border rounded-xl p-4 space-y-3 ${
+                  isDark ? 'border-white/10 bg-white/[0.03]' : 'border-slate-200 bg-slate-50/70'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold">นำเข้าหลายรายการรวดเดียว (Bulk Import)</span>
+                  <span className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    รูปแบบ: ชื่อรายการ, จำนวน, วันหมดอายุ (1 บรรทัดต่อ 1 รายการ)
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1 text-slate-400">
+                      หมวดหมู่ปลายทาง
+                    </label>
+                    <select
+                      value={bulkCategory}
+                      onChange={(e) => setBulkCategory(e.target.value as any)}
+                      className={`w-full px-3 py-1.5 rounded-lg border text-xs outline-none ${
+                        isDark
+                          ? 'bg-black/40 border-white/15 text-white'
+                          : 'bg-white border-slate-300 text-slate-900'
+                      }`}
+                    >
+                      <option value="bag">กระเป๋าฉุกเฉิน</option>
+                      <option value="cart">รถฉุกเฉิน</option>
+                      <option value="drugs">คลังยาและสารน้ำ</option>
+                      <option value="room">ครุภัณฑ์ประจำห้อง</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1 text-slate-400">
+                      กลุ่ม / ห้องผ่าตัด
+                    </label>
+                    <select
+                      value={bulkGroupOrRoom}
+                      onChange={(e) => setBulkGroupOrRoom(e.target.value)}
+                      className={`w-full px-3 py-1.5 rounded-lg border text-xs outline-none ${
+                        isDark
+                          ? 'bg-black/40 border-white/15 text-white'
+                          : 'bg-white border-slate-300 text-slate-900'
+                      }`}
+                    >
+                      {groupChoicesForBulk.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {(bulkCategory === 'bag' || bulkCategory === 'cart') && (
+                  <input
+                    type="text"
+                    value={bulkCustomGroup}
+                    onChange={(e) => setBulkCustomGroup(e.target.value)}
+                    placeholder="หรือพิมพ์ชื่อกลุ่มใหม่ (ไม่บังคับ เช่น ชั้น 1 ยาฉุกเฉิน)"
+                    className={`w-full px-3 py-1.5 rounded-lg border text-xs outline-none ${
+                      isDark
+                        ? 'bg-black/40 border-white/15 text-white'
+                        : 'bg-white border-slate-300 text-slate-900'
+                    }`}
+                  />
+                )}
+
+                <textarea
+                  rows={5}
+                  value={bulkRawText}
+                  onChange={(e) => setBulkRawText(e.target.value)}
+                  placeholder={
+                    'ตัวอย่าง (วางจาก Excel หรือพิมพ์ทีละบรรทัด):\nAdrenaline 1 mg/ml, 10, 2027-08-31\nAtropine 0.6 mg/ml, 5, 2027-05-15\nAmbu bag Adult, 1'
+                  }
+                  className={`w-full px-3 py-2 rounded-lg border text-xs font-mono outline-none ${
+                    isDark
+                      ? 'bg-black/40 border-white/15 text-white focus:border-blue-500'
+                      : 'bg-white border-slate-300 text-slate-900 focus:border-blue-500'
+                  }`}
+                />
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`text-[11px] tabular-nums ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    ตรวจพบ {parsedBulkItems.length} รายการพร้อมนำเข้า (ระบบจะบันทึก Snapshot ให้ก่อนอัตโนมัติ)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowBulkImport(false)}
+                      className="px-3 py-1.5 rounded-lg text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      ปิด
+                    </button>
+                    <button
+                      type="button"
+                      disabled={parsedBulkItems.length === 0 || bulkImporting || !onBulkImportMasterData}
+                      onClick={() => void handleBulkImportSubmit()}
+                      className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {bulkImporting ? <Loader2 size={13} className="animate-spin" /> : <ListPlus size={13} />}
+                      <span>{bulkImporting ? 'กำลังนำเข้า...' : `นำเข้า ${parsedBulkItems.length} รายการ`}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Dirty Rows Sticky Save Bar */}
+            {dirtyCount > 0 && (
+              <div
+                className={`sticky top-0 z-10 px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 ${
+                  isDark
+                    ? 'bg-[#1a2234] border-blue-500/40 text-blue-100'
+                    : 'bg-blue-50 border-blue-200 text-blue-900'
+                }`}
+              >
+                <span className="text-xs font-semibold">
+                  มีการแก้ไขที่ยังไม่บันทึก {dirtyCount} รายการ
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDirtyRows({})}
+                    className="px-2.5 py-1 rounded-lg text-xs font-medium hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="button"
+                    disabled={masterSaving || !onBatchSaveMasterData}
+                    onClick={() => void handleSaveDirtyRows()}
+                    className="flex items-center gap-1.5 px-3.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {masterSaving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+                    <span>{masterSaving ? 'กำลังบันทึก...' : `บันทึกทั้งหมด (${dirtyCount})`}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Unified Master Table */}
+            <div className={`border rounded-xl overflow-hidden ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr
+                      className={`border-b text-[11px] font-semibold uppercase tracking-wide ${
+                        isDark ? 'bg-white/5 border-white/10 text-slate-400' : 'bg-slate-50 border-slate-200 text-slate-500'
+                      }`}
+                    >
+                      <th className="py-2.5 px-3 w-12 text-center">รูป</th>
+                      <th className="py-2.5 px-3 min-w-[180px]">ชื่อรายการ</th>
+                      <th className="py-2.5 px-3 min-w-[120px]">หมวด / ตำแหน่ง</th>
+                      <th className="py-2.5 px-3 w-28">จำนวน</th>
+                      <th className="py-2.5 px-3 w-36">วันหมดอายุ (EXP)</th>
+                      <th className="py-2.5 px-3 w-16 text-right">ลบ</th>
+                    </tr>
+                  </thead>
+                  <tbody className={`divide-y ${isDark ? 'divide-white/5' : 'divide-slate-100'}`}>
+                    {filteredMasterRows.slice(0, masterVisibleLimit).map((row) => {
+                      const patch = dirtyRows[row.uidKey] || {};
+                      const curName = patch.name ?? row.name;
+                      const curQty = patch.qtyText ?? row.qtyText;
+                      const curExp = patch.expText ?? row.expText;
+                      const curImg = patch.img !== undefined ? patch.img : row.img;
+                      const isDirty = Boolean(dirtyRows[row.uidKey]);
+                      const isUploading = uploadingRowKey === row.uidKey;
+                      const catBadge =
+                        row.categoryType === 'bag'
+                          ? 'กระเป๋า'
+                          : row.categoryType === 'cart'
+                          ? 'รถฉุกเฉิน'
+                          : row.categoryType === 'drugs'
+                          ? 'คลังยา'
+                          : 'ครุภัณฑ์';
+                      const groupLabel =
+                        row.categoryType === 'room'
+                          ? ROOMS.find((r) => r.id === row.groupOrRoom)?.n || row.groupOrRoom
+                          : row.groupOrRoom;
+
                       return (
-                        <div
-                          key={member.uid}
-                          className={`flex items-center justify-between p-3 rounded-xl border ${
-                            isDark ? 'border-white/10 bg-white/5' : 'border-slate-200 bg-slate-50'
+                        <tr
+                          key={row.uidKey}
+                          className={`transition-colors ${
+                            isDirty
+                              ? isDark
+                                ? 'bg-blue-500/10'
+                                : 'bg-blue-50/70'
+                              : isDark
+                              ? 'hover:bg-white/[0.03]'
+                              : 'hover:bg-slate-50/80'
                           }`}
                         >
-                          <div className="flex items-center gap-3 min-w-0">
-                            {member.avatarUrl ? (
-                              <img
-                                src={member.avatarUrl}
-                                alt={displayName}
-                                className="w-8 h-8 rounded-full object-cover shrink-0"
-                                referrerPolicy="no-referrer"
-                              />
-                            ) : (
-                              <div className="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-bold shrink-0">
-                                {displayName.slice(0, 1).toUpperCase()}
-                              </div>
-                            )}
-                            <div className="min-w-0">
-                              <p className="text-xs font-semibold truncate">
-                                {displayName}
-                                {isSelf ? ' (คุณ)' : ''}
-                              </p>
-                              <p className={`text-[10px] truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                                {member.email || (member.role === 'admin' ? 'ผู้ดูแลระบบ (Admin)' : 'เจ้าหน้าที่ (Staff)')}
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            <select
-                              value={member.role || 'staff'}
-                              disabled={isOwnerMember}
-                              onChange={async (e) => {
-                                const newRole = (e.target.value === 'admin' ? 'admin' : 'staff') as WardMemberRole;
-                                setPermBanner(null);
-                                if (onUpdateWardMemberRole) {
-                                  const ok = await onUpdateWardMemberRole(member.uid, newRole, member);
-                                  if (ok === false) {
-                                    setPermBanner({
-                                      type: 'err',
-                                      text: 'ไม่สามารถอัปเดตสิทธิ์สมาชิกบน Firestore ได้',
-                                    });
-                                  } else {
-                                    setPermBanner({
-                                      type: 'ok',
-                                      text: `ปรับสิทธิ์ ${displayName} เป็น ${newRole === 'admin' ? 'Admin' : 'Staff'} แล้ว`,
-                                    });
-                                  }
-                                } else {
-                                  onUpdateRole?.(
-                                    member.uid,
-                                    newRole === 'admin' ? 'admin' : 'user'
-                                  );
-                                }
-                              }}
-                              className={`px-2.5 py-1 rounded-lg text-xs font-medium border outline-none cursor-pointer disabled:opacity-60 ${
-                                isDark ? 'bg-black/30 border-white/20 text-white' : 'bg-white border-slate-300 text-slate-800'
+                          {/* Image upload cell */}
+                          <td className="py-1.5 px-2 text-center">
+                            <label
+                              className={`relative inline-flex items-center justify-center w-8 h-8 rounded-lg border overflow-hidden cursor-pointer ${
+                                isDark
+                                  ? 'border-white/15 bg-black/30 hover:border-blue-400'
+                                  : 'border-slate-200 bg-slate-50 hover:border-blue-500'
                               }`}
+                              title="เปลี่ยนรูปภาพ"
                             >
-                              <option value="staff">Staff</option>
-                              <option value="admin">Admin</option>
-                            </select>
+                              {isUploading ? (
+                                <Loader2 size={13} className="animate-spin text-blue-500" />
+                              ) : curImg ? (
+                                <img
+                                  src={curImg}
+                                  alt={curName}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <ImageIcon size={13} className="text-slate-400" />
+                              )}
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  if (f) void handleRowImageSelect(row, f);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                          </td>
 
-                            {wardMembers.length === 0 && allUsers.length > 1 && !isSelf && (
+                          {/* Name inline input */}
+                          <td className="py-1.5 px-2">
+                            <input
+                              type="text"
+                              value={curName}
+                              onChange={(e) => stageRowEdit(row, { name: e.target.value })}
+                              className={`w-full px-2 py-1 rounded border text-xs outline-none ${
+                                isDark
+                                  ? 'bg-transparent border-transparent focus:border-blue-500 focus:bg-black/40 text-white'
+                                  : 'bg-transparent border-transparent focus:border-blue-500 focus:bg-white text-slate-900'
+                              }`}
+                            />
+                          </td>
+
+                          {/* Category & Group badge */}
+                          <td className="py-1.5 px-2">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                                  isDark ? 'bg-white/10 text-slate-300' : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {catBadge}
+                              </span>
+                              <span className={`truncate max-w-[110px] text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                {groupLabel}
+                              </span>
+                            </div>
+                          </td>
+
+                          {/* Qty inline input */}
+                          <td className="py-1.5 px-2">
+                            <input
+                              type="text"
+                              value={curQty}
+                              onChange={(e) => stageRowEdit(row, { qtyText: e.target.value })}
+                              className={`w-full px-2 py-1 rounded border text-xs tabular-nums outline-none ${
+                                isDark
+                                  ? 'bg-black/20 border-white/10 focus:border-blue-500 text-white'
+                                  : 'bg-white border-slate-200 focus:border-blue-500 text-slate-900'
+                              }`}
+                            />
+                          </td>
+
+                          {/* EXP inline input */}
+                          <td className="py-1.5 px-2">
+                            <input
+                              type="text"
+                              value={curExp}
+                              placeholder="YYYY-MM-DD"
+                              onChange={(e) => stageRowEdit(row, { expText: e.target.value })}
+                              className={`w-full px-2 py-1 rounded border text-xs tabular-nums outline-none ${
+                                isDark
+                                  ? 'bg-black/20 border-white/10 focus:border-blue-500 text-white'
+                                  : 'bg-white border-slate-200 focus:border-blue-500 text-slate-900'
+                              }`}
+                            />
+                          </td>
+
+                          {/* Quick Delete */}
+                          <td className="py-1.5 px-2 text-right">
+                            {confirmDeleteRowKey === row.uidKey ? (
+                              <div className="flex items-center justify-end gap-1">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    if (!onQuickDeleteMasterItem) return;
+                                    const res = await onQuickDeleteMasterItem(row);
+                                    setConfirmDeleteRowKey(null);
+                                    setMasterBanner({
+                                      type: res.ok ? 'ok' : 'err',
+                                      text: res.message || (res.ok ? 'ลบรายการแล้ว' : 'ลบไม่สำเร็จ'),
+                                    });
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-semibold cursor-pointer"
+                                >
+                                  ลบ
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteRowKey(null)}
+                                  className="px-1.5 py-0.5 rounded text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                                >
+                                  ไม่
+                                </button>
+                              </div>
+                            ) : (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  const next = allUsers.filter((x) => x.id !== member.uid);
-                                  onUsersChange?.(next);
-                                }}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 transition cursor-pointer"
-                                title="นำออกจากห้อง"
+                                disabled={!onQuickDeleteMasterItem}
+                                onClick={() => setConfirmDeleteRowKey(row.uidKey)}
+                                className="p-1 rounded text-slate-400 hover:text-rose-500 transition cursor-pointer"
+                                title="ย้ายรายการไปถังขยะ"
                               >
-                                <Trash2 size={14} />
+                                <Trash2 size={13} />
                               </button>
                             )}
-                          </div>
-                        </div>
+                          </td>
+                        </tr>
                       );
-                    });
-                  })()}
+                    })}
+                    {filteredMasterRows.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-xs text-slate-400">
+                          ไม่พบรายการที่ตรงกับคำค้นหา
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {filteredMasterRows.length > masterVisibleLimit && (
+                <div
+                  className={`p-2.5 border-t flex items-center justify-between text-xs ${
+                    isDark ? 'border-white/10 bg-white/[0.02]' : 'border-slate-100 bg-slate-50'
+                  }`}
+                >
+                  <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>
+                    แสดง {masterVisibleLimit} จากทั้งหมด {filteredMasterRows.length} รายการ
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMasterVisibleLimit((n) => n + 100)}
+                    className="px-3 py-1 rounded-lg bg-blue-600/15 text-blue-500 font-semibold hover:bg-blue-600/25 cursor-pointer"
+                  >
+                    โหลดเพิ่ม (+100)
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ================= TAB 2: APP RULES & UI ================= */}
+        {activeTab === 'rules' && (
+          <form onSubmit={handleSaveRules} className="space-y-5">
+            {rulesBanner && (
+              <div
+                className={`px-3.5 py-2 rounded-xl text-xs flex items-center gap-2 ${
+                  rulesBanner.type === 'ok'
+                    ? isDark
+                      ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20'
+                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : isDark
+                    ? 'bg-rose-500/10 text-rose-300 border border-rose-500/20'
+                    : 'bg-rose-50 text-rose-700 border border-rose-200'
+                }`}
+              >
+                <Check size={14} className="shrink-0" />
+                <span>{rulesBanner.text}</span>
+              </div>
+            )}
+
+            {/* Expiry Alert Threshold */}
+            <div className={`border rounded-xl p-4 space-y-3 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  เกณฑ์แจ้งเตือนวันหมดอายุล่วงหน้า (Expiry Alert Threshold)
+                </h3>
+                <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  กำหนดจำนวนวันที่จะแสดงป้ายเตือนสีส้ม/เหลืองบนหน้าแดชบอร์ด คลังยา และกระดิ่งแจ้งเตือน
+                </p>
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {([15, 30, 60, 90] as const).map((days) => (
+                  <button
+                    key={days}
+                    type="button"
+                    onClick={() => setDraftExpiryDays(days)}
+                    className={`py-2 px-3 rounded-xl border text-xs font-semibold tabular-nums transition cursor-pointer ${
+                      draftExpiryDays === days
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : isDark
+                        ? 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {days} วัน
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* PDF Report Header & Default Position */}
+            <div className={`border rounded-xl p-4 space-y-3 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                หัวกระดาษรายงาน PDF และตำแหน่งผู้ตรวจเริ่มต้น
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1">
+                    ชื่อหน่วยงาน / โรงพยาบาล (แสดงในรายงาน PDF)
+                  </label>
+                  <input
+                    type="text"
+                    value={draftHospitalName}
+                    onChange={(e) => setDraftHospitalName(e.target.value)}
+                    placeholder="คลินิกงานบริการผู้ป่วยในวิสัญญี"
+                    className={`w-full px-3 py-2 rounded-xl border text-xs outline-none ${
+                      isDark
+                        ? 'bg-black/30 border-white/15 text-white focus:border-blue-500'
+                        : 'bg-slate-50 border-slate-300 text-slate-900 focus:border-blue-500'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1">
+                    ตำแหน่งผู้ตรวจสอบเริ่มต้น
+                  </label>
+                  <input
+                    type="text"
+                    value={draftInspectorPos}
+                    onChange={(e) => setDraftInspectorPos(e.target.value)}
+                    placeholder="พยาบาลวิสัญญี"
+                    className={`w-full px-3 py-2 rounded-xl border text-xs outline-none ${
+                      isDark
+                        ? 'bg-black/30 border-white/15 text-white focus:border-blue-500'
+                        : 'bg-slate-50 border-slate-300 text-slate-900 focus:border-blue-500'
+                    }`}
+                  />
                 </div>
               </div>
             </div>
-          )}
 
-          {/* TAB 2: ถังขยะ & ประวัติ */}
-          {activeTab === 'audit' && (
-            <div className="space-y-6">
-              {/* Trash Items Section */}
+            {/* Ward Notice Banner */}
+            <div className={`border rounded-xl p-4 space-y-3 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex items-center gap-2.5">
+                  <Megaphone size={16} className="text-amber-500 shrink-0" />
+                  <div>
+                    <p className="text-xs font-bold">ป้ายประกาศแจ้งเตือนหน้าวอร์ด (Ward Notice Banner)</p>
+                    <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      แสดงแถบข้อความประกาศด้านบนหน้าแรกให้เจ้าหน้าที่ทุกคนในห้องวอร์ดเห็นทันที
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDraftNoticeEnabled((v) => !v)}
+                  className={`w-11 h-6 rounded-full transition relative cursor-pointer p-0.5 shrink-0 ${
+                    draftNoticeEnabled ? 'bg-blue-600' : isDark ? 'bg-white/20' : 'bg-slate-300'
+                  }`}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                      draftNoticeEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <textarea
+                rows={2}
+                value={draftNoticeText}
+                onChange={(e) => setDraftNoticeText(e.target.value)}
+                placeholder="พิมพ์ข้อความประกาศ เช่น วันศุกร์นี้ 14:00 น. มีตรวจสต็อกยาประจำเดือนกับเภสัชกร..."
+                className={`w-full px-3 py-2 rounded-xl border text-xs outline-none ${
+                  isDark
+                    ? 'bg-black/30 border-white/15 text-white focus:border-blue-500'
+                    : 'bg-slate-50 border-slate-300 text-slate-900 focus:border-blue-500'
+                }`}
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={rulesSaving}
+                className="flex items-center gap-2 px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition"
+              >
+                {rulesSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                <span>{rulesSaving ? 'กำลังบันทึก...' : 'บันทึกกฎการทำงานหน้าบ้าน'}</span>
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* ================= TAB 3: ACCESS & WARD ================= */}
+        {activeTab === 'access' && (
+          <div className="space-y-5">
+            {permBanner && (
+              <div
+                className={`px-3.5 py-2 rounded-xl text-xs ${
+                  permBanner.type === 'ok'
+                    ? isDark
+                      ? 'bg-emerald-500/10 text-emerald-300'
+                      : 'bg-emerald-50 text-emerald-700'
+                    : isDark
+                    ? 'bg-rose-500/10 text-rose-300'
+                    : 'bg-rose-50 text-rose-700'
+                }`}
+              >
+                {permBanner.text}
+              </div>
+            )}
+
+            {/* Current Ward Info & Private Ward Code Reveal / Copy */}
+            <div
+              className={`border rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                isDark ? 'border-white/10 bg-white/[0.03]' : 'border-slate-200 bg-slate-50/70'
+              }`}
+            >
+              <div className="space-y-1 min-w-0">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  ห้องวอร์ดปัจจุบัน & รหัสเชิญเจ้าหน้าที่
+                </p>
+                <p className="text-sm font-bold truncate">{activeChannel.name}</p>
+                <div className="flex items-center gap-2">
+                  <span className={`text-xs font-mono ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                    รหัสห้อง: {showWardCode ? wardId : '••••••••••'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowWardCode((v) => !v)}
+                    className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 text-slate-400 hover:text-blue-500 cursor-pointer"
+                    title={showWardCode ? 'ซ่อนรหัสห้อง' : 'แสดงรหัสห้อง'}
+                  >
+                    {showWardCode ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void handleCopyInviteCode()}
+                className={`flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition ${
+                  copiedWardCode
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : isDark
+                    ? 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {copiedWardCode ? <Check size={14} /> : <Copy size={14} />}
+                <span>{copiedWardCode ? 'คัดลอกรหัสเชิญแล้ว' : 'คัดลอกรหัสเชิญเจ้าหน้าที่'}</span>
+              </button>
+            </div>
+
+            {/* 3 Permission Lock Switches */}
+            <div
+              className={`border rounded-xl p-4 divide-y ${
+                isDark ? 'border-white/10 divide-white/10' : 'border-slate-200 divide-slate-100'
+              }`}
+            >
+              <div className="pb-3">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  ควบคุมสิทธิ์การทำงานของเจ้าหน้าที่ในวอร์ด
+                </h3>
+              </div>
+
+              {[
+                {
+                  key: 'lockStaffDeleteItems' as const,
+                  title: 'ล็อกการลบรายการอุปกรณ์และยาของเจ้าหน้าที่',
+                  desc: 'ซ่อนปุ่มลบรายการและบล็อกคำสั่งลบบน Aura Assistant',
+                  value: wardPermissionLocks.lockStaffDeleteItems,
+                },
+                {
+                  key: 'lockStaffEditStructure' as const,
+                  title: 'ล็อกการเพิ่มรายการใหม่และแก้ไขโครงสร้าง',
+                  desc: 'ไม่อนุญาตให้เพิ่ม/ลบรายการโครงสร้างหลัก แต่ยังติ๊กตรวจเช็กและอัปเดต EXP ได้',
+                  value: wardPermissionLocks.lockStaffEditStructure,
+                },
+                {
+                  key: 'lockGoogleSheetsExport' as const,
+                  title: 'ล็อกการตั้งค่าและส่งออก Google Sheets',
+                  desc: 'จำกัดสิทธิ์เฉพาะผู้ดูแลระบบในการตั้งค่า Google Sheets',
+                  value: wardPermissionLocks.lockGoogleSheetsExport,
+                },
+              ].map((row) => (
+                <div
+                  key={row.key}
+                  className="py-3.5 first:pt-3 last:pb-0 flex items-center justify-between gap-4"
+                >
+                  <div>
+                    <p className="text-xs font-semibold">{row.title}</p>
+                    <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      {row.desc}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={lockSavingKey === row.key}
+                    onClick={() => void handleToggleLock(row.key, row.value)}
+                    className={`w-11 h-6 rounded-full transition relative cursor-pointer p-0.5 shrink-0 ${
+                      row.value ? 'bg-blue-600' : isDark ? 'bg-white/20' : 'bg-slate-300'
+                    }`}
+                  >
+                    <div
+                      className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                        row.value ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            {/* Ward Members List with Admin/Staff Role + Remove Member */}
+            <div className={`border rounded-xl p-4 space-y-3 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                รายชื่อผู้ปฏิบัติงานในห้องวอร์ด ({wardMembers.length > 0 ? wardMembers.length : allUsers.length})
+              </h3>
+              <div className="space-y-2">
+                {(() => {
+                  const effectiveMembers: WardMemberRecord[] =
+                    wardMembers.length > 0
+                      ? wardMembers
+                      : allUsers.map((u) => ({
+                          uid: u.uid || u.id,
+                          wardId,
+                          role: (u.role === 'admin' ? 'admin' : 'staff') as WardMemberRole,
+                          displayName: u.displayName || u.name,
+                          email: u.email || null,
+                          avatarUrl: u.avatarUrl ?? u.avatar ?? null,
+                        }));
+
+                  return effectiveMembers.map((member) => {
+                    const displayName = member.displayName || member.email || member.uid;
+                    const isSelf = member.uid === (currentUser.uid || currentUser.id);
+                    const isOwnerMember =
+                      (member.email || '').toLowerCase().trim() === 'time165311@gmail.com';
+                    const canRemoveThisMember = !isSelf && !isOwnerMember;
+
+                    return (
+                      <div
+                        key={member.uid}
+                        className={`flex items-center justify-between gap-2 p-3 rounded-xl border ${
+                          isDark ? 'border-white/10 bg-white/5' : 'border-slate-200 bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          {member.avatarUrl ? (
+                            <img
+                              src={member.avatarUrl}
+                              alt={displayName}
+                              className="w-8 h-8 rounded-full object-cover shrink-0"
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <div className="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-bold shrink-0">
+                              {displayName.slice(0, 1).toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold truncate">
+                              {displayName}
+                              {isSelf ? ' (คุณ)' : ''}
+                              {isOwnerMember ? ' · Owner' : ''}
+                            </p>
+                            <p className={`text-[10px] truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                              {member.email ||
+                                (member.role === 'admin' ? 'ผู้ดูแลระบบ (Admin)' : 'เจ้าหน้าที่ (Staff)')}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <select
+                            value={member.role || 'staff'}
+                            disabled={isOwnerMember}
+                            onChange={async (e) => {
+                              const newRole = (e.target.value === 'admin' ? 'admin' : 'staff') as WardMemberRole;
+                              setPermBanner(null);
+                              if (onUpdateWardMemberRole) {
+                                const ok = await onUpdateWardMemberRole(member.uid, newRole, member);
+                                if (ok === false) {
+                                  setPermBanner({
+                                    type: 'err',
+                                    text: 'ไม่สามารถอัปเดตสิทธิ์สมาชิกบน Firestore ได้',
+                                  });
+                                } else {
+                                  setPermBanner({
+                                    type: 'ok',
+                                    text: `ปรับสิทธิ์ ${displayName} เป็น ${newRole === 'admin' ? 'Admin' : 'Staff'} แล้ว`,
+                                  });
+                                }
+                              } else {
+                                onUpdateRole?.(member.uid, newRole === 'admin' ? 'admin' : 'user');
+                              }
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-medium border outline-none cursor-pointer disabled:opacity-60 ${
+                              isDark
+                                ? 'bg-black/30 border-white/20 text-white'
+                                : 'bg-white border-slate-300 text-slate-800'
+                            }`}
+                          >
+                            <option value="staff">Staff</option>
+                            <option value="admin">Admin</option>
+                          </select>
+
+                          {canRemoveThisMember && (
+                            confirmRemoveMemberUid === member.uid ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={removingMemberUid === member.uid}
+                                  onClick={async () => {
+                                    setRemovingMemberUid(member.uid);
+                                    if (wardMembers.length > 0 && onRemoveWardMember) {
+                                      const res = await onRemoveWardMember(member.uid);
+                                      setPermBanner({
+                                        type: res.ok ? 'ok' : 'err',
+                                        text: res.ok
+                                          ? `นำ ${displayName} ออกจากห้องวอร์ดแล้ว`
+                                          : res.error || 'ไม่สามารถลบสมาชิกได้',
+                                      });
+                                    } else {
+                                      onUsersChange?.(allUsers.filter((x) => x.id !== member.uid));
+                                    }
+                                    setRemovingMemberUid(null);
+                                    setConfirmRemoveMemberUid(null);
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-semibold cursor-pointer"
+                                >
+                                  {removingMemberUid === member.uid ? 'กำลังลบ...' : 'นำออก'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRemoveMemberUid(null)}
+                                  className="px-2 py-1 rounded-lg text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                                >
+                                  ยกเลิก
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemoveMemberUid(member.uid)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 transition cursor-pointer"
+                                title="นำออกจากห้องวอร์ด"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= TAB 4: RESTORE & BACKUP ================= */}
+        {activeTab === 'backup' && (
+          <div className="space-y-5">
+            {systemBanner && (
+              <div
+                className={`px-3.5 py-2 rounded-xl text-xs ${
+                  systemBanner.type === 'ok'
+                    ? isDark
+                      ? 'bg-emerald-500/10 text-emerald-300'
+                      : 'bg-emerald-50 text-emerald-700'
+                    : isDark
+                    ? 'bg-rose-500/10 text-rose-300'
+                    : 'bg-rose-50 text-rose-700'
+                }`}
+              >
+                {systemBanner.text}
+              </div>
+            )}
+
+            {/* 1. System Snapshots (5 Latest Checkpoints) */}
+            <div className={`border rounded-xl p-4 space-y-3 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <Layers size={13} className="text-blue-500" />
+                    <span>จุดย้อนเวลาทั้งระบบ (System Snapshots · ล่าสุด 5 จุด)</span>
+                  </h3>
+                  <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    บันทึกอัตโนมัติก่อนแก้ไขข้อมูลชุดใหญ่ รีเซ็ตกระเป๋า หรือนำเข้าข้อมูล
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={capturingSnap}
+                  onClick={async () => {
+                    setCapturingSnap(true);
+                    try {
+                      await onCaptureSnapshot(`จุดบันทึกโดย ${currentUser?.name || 'Admin'}`);
+                      setSystemBanner({ type: 'ok', text: 'สร้างจุดย้อนเวลา (Snapshot) สำเร็จแล้ว' });
+                    } finally {
+                      setCapturingSnap(false);
+                    }
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {capturingSnap ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+                  <span>สร้างจุดย้อนเวลาตอนนี้</span>
+                </button>
+              </div>
+
+              {wardSnapshots.length === 0 ? (
+                <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  ยังไม่มีจุดย้อนเวลา กด "สร้างจุดย้อนเวลาตอนนี้" เพื่อสำรองสถานะปัจจุบันของวอร์ด
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {wardSnapshots.map((snapMeta) => (
+                    <div
+                      key={snapMeta.id}
+                      className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                        isDark ? 'border-white/10 bg-white/5' : 'border-slate-200 bg-slate-50'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold truncate">{snapMeta.label}</p>
+                        <p className={`text-[10px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          {formatThaiTimestamp(snapMeta.createdAt)} · โดย {snapMeta.createdBy || 'ระบบ'}
+                          {typeof snapMeta.drugCount === 'number' &&
+                            ` · ยา ${snapMeta.drugCount} · อุปกรณ์ ${snapMeta.equipmentCount ?? 0}`}
+                        </p>
+                      </div>
+
+                      {confirmRestoreSnapId === snapMeta.id ? (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={restoringSnapId === snapMeta.id}
+                            onClick={async () => {
+                              setRestoringSnapId(snapMeta.id);
+                              const ok = await onRestoreSnapshot(snapMeta.snapshot);
+                              setRestoringSnapId(null);
+                              setConfirmRestoreSnapId(null);
+                              setSystemBanner({
+                                type: ok ? 'ok' : 'err',
+                                text: ok
+                                  ? `ย้อนเวลากลับไปยัง "${snapMeta.label}" เรียบร้อยแล้ว`
+                                  : 'ไม่สามารถย้อนเวลากลับไปยังจุดนี้ได้',
+                              });
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            {restoringSnapId === snapMeta.id ? 'กำลังย้อนเวลา...' : 'ยืนยันย้อนเวลา'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRestoreSnapId(null)}
+                            className="px-2.5 py-1.5 rounded-lg text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                          >
+                            ยกเลิก
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRestoreSnapId(snapMeta.id)}
+                          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition ${
+                            isDark
+                              ? 'border-white/15 hover:bg-white/10 text-blue-300'
+                              : 'border-slate-300 bg-white hover:bg-slate-100 text-blue-600'
+                          }`}
+                        >
+                          <RotateCcw size={13} />
+                          <span>ย้อนเวลากลับไปจุดนี้</span>
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 2. Trash & Audit Log */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Trash Items */}
               <div className={`border rounded-xl p-4 space-y-3 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  รายการรอกู้คืนจากถังขยะ ({unRestoredTrash.length})
+                  ถังขยะรอกู้คืนรายชิ้น ({unRestoredTrash.length})
                 </h3>
                 {unRestoredTrash.length === 0 ? (
-                  <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>ไม่มีรายการในถังขยะ</p>
+                  <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    ไม่มีรายการในถังขยะ
+                  </p>
                 ) : (
-                  <div className="space-y-2">
+                  <div className="space-y-2 max-h-64 overflow-y-auto">
                     {unRestoredTrash.map((t) => (
                       <div
                         key={t.id}
-                        className={`flex items-center justify-between p-3 rounded-xl border ${
+                        className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border ${
                           isDark ? 'border-white/10 bg-white/5' : 'border-slate-200 bg-slate-50'
                         }`}
                       >
                         <div className="min-w-0">
                           <p className="text-xs font-semibold truncate">{t.itemName || t.id}</p>
                           <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                            ลบโดย {t.deletedBy || 'ไม่ระบุ'} เมื่อ {formatThaiTimestamp(t.deletedAt)}
+                            ลบโดย {t.deletedBy || 'ไม่ระบุ'} · {formatThaiTimestamp(t.deletedAt)}
                           </p>
                         </div>
                         <button
                           type="button"
-                          disabled={restoringId === t.id}
+                          disabled={restoringTrashId === t.id}
                           onClick={async () => {
-                            setRestoringId(t.id);
+                            setRestoringTrashId(t.id);
                             await onRestoreTrashItem(t);
-                            setRestoringId(null);
+                            setRestoringTrashId(null);
                           }}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer transition shrink-0"
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer shrink-0"
                         >
-                          {restoringId === t.id ? 'กำลังกู้คืน...' : 'กู้คืน'}
+                          {restoringTrashId === t.id ? 'กำลังกู้คืน...' : 'กู้คืน'}
                         </button>
                       </div>
                     ))}
@@ -509,27 +1963,28 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                 )}
               </div>
 
-              {/* Audit Logs Section */}
+              {/* Audit Logs */}
               <div className={`border rounded-xl p-4 space-y-3 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
                     ประวัติความเคลื่อนไหว ({auditLogs.length})
                   </h3>
-                  <div className="relative w-48">
-                    <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <div className="relative w-40">
+                    <Search className="w-3 h-3 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
                     <input
                       type="text"
                       value={auditSearch}
                       onChange={(e) => setAuditSearch(e.target.value)}
-                      placeholder="ค้นหาประวัติ..."
-                      className={`w-full pl-8 pr-3 py-1.5 rounded-lg border text-xs outline-none ${
-                        isDark ? 'bg-black/30 border-white/15 text-white' : 'bg-slate-50 border-slate-200 text-slate-900'
+                      placeholder="ค้นหา..."
+                      className={`w-full pl-7 pr-2.5 py-1 rounded-lg border text-[11px] outline-none ${
+                        isDark
+                          ? 'bg-black/30 border-white/15 text-white'
+                          : 'bg-slate-50 border-slate-200 text-slate-900'
                       }`}
                     />
                   </div>
                 </div>
-
-                <div className="space-y-2 max-h-80 overflow-y-auto">
+                <div className="space-y-2 max-h-64 overflow-y-auto">
                   {auditLogs
                     .filter((l) =>
                       auditSearch
@@ -540,23 +1995,22 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                     .map((log) => (
                       <div
                         key={log.id}
-                        className={`p-3 rounded-xl border flex items-center justify-between gap-3 text-xs ${
+                        className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
                           isDark ? 'border-white/10 bg-white/5' : 'border-slate-200 bg-slate-50'
                         }`}
                       >
                         <div className="min-w-0">
-                          <p className="font-semibold truncate">
-                            {typeof log.details === 'string'
-                              ? log.details
-                              : log.details
-                              ? JSON.stringify(log.details)
-                              : log.action}
+                          <p className="font-semibold truncate text-[11px]">
+                            {log.itemName ||
+                              (typeof log.details === 'string'
+                                ? log.details
+                                : log.action)}
                           </p>
                           <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                            {log.operatorName || 'ระบบ'} · {formatThaiTimestamp(log.timestamp)}
+                            {log.operatorName || log.userName || 'ระบบ'} · {formatThaiTimestamp(log.timestamp)}
                           </p>
                         </div>
-                        {(hasAdminAccess || canAccessAdmin) && (
+                        {(hasAdminAccess || canAccessAdmin) && log.id && (
                           <button
                             type="button"
                             onClick={async () => {
@@ -564,10 +2018,10 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                               await onDeleteAuditLog(log.id || '');
                               setDeletingLogId(null);
                             }}
-                            className="p-1 rounded text-slate-400 hover:text-rose-600 cursor-pointer"
+                            className="p-1 rounded text-slate-400 hover:text-rose-500 cursor-pointer shrink-0"
                             title="ลบประวัติ"
                           >
-                            <Trash2 size={13} />
+                            <Trash2 size={12} />
                           </button>
                         )}
                       </div>
@@ -575,58 +2029,50 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                 </div>
               </div>
             </div>
-          )}
 
-          {/* TAB 3: ระบบ & สำรองข้อมูล */}
-          {activeTab === 'system' && (
-            <div className="space-y-6">
-              {systemBanner && (
-                <div
-                  className={`px-3.5 py-2 rounded-xl text-xs ${
-                    systemBanner.type === 'ok'
-                      ? isDark
-                        ? 'bg-emerald-500/10 text-emerald-300'
-                        : 'bg-emerald-50 text-emerald-700'
-                      : isDark
-                      ? 'bg-rose-500/10 text-rose-300'
-                      : 'bg-rose-50 text-rose-700'
-                  }`}
-                >
-                  {systemBanner.text}
-                </div>
-              )}
-
-              {/* Emergency Bag Reset */}
-              <div className={`border rounded-xl p-4 flex items-center justify-between gap-4 ${isDark ? 'border-white/10 bg-white/5' : 'border-slate-200 bg-slate-50'}`}>
-                <div>
-                  <p className="text-xs font-bold">รีเซ็ตกระเป๋าฉุกเฉินมาตรฐาน 22 รายการ</p>
-                  <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    ล้างชุดเก่าที่ซ้ำซ้อนและเขียนทับด้วยชุดมาตรฐาน 22 รายการตรงตามตารางตรวจเช็กจริง
-                  </p>
+            {/* 3. Cloud Status & Google Sheets */}
+            <div className={`border rounded-xl p-4 space-y-4 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200/60 dark:border-white/10">
+                <div className="flex items-center gap-2.5">
+                  <Cloud size={16} className="text-blue-500 shrink-0" />
+                  <div>
+                    <p className="text-xs font-bold">สถานะการเชื่อมต่อ Cloud Firestore</p>
+                    <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      {firebaseHealth.checking
+                        ? 'กำลังตรวจสอบการเชื่อมต่อ...'
+                        : firebaseHealth.ok
+                        ? `เชื่อมต่อปกติ (ความหน่วง ${firebaseHealth.latencyMs} ms)`
+                        : firebaseHealth.error || 'ยังไม่ตรวจสอบ'}
+                    </p>
+                  </div>
                 </div>
                 <button
                   type="button"
-                  disabled={resettingBag || !onResetBagToStandard22}
-                  onClick={() => void handleResetBagClick()}
-                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap cursor-pointer transition shrink-0"
+                  disabled={firebaseHealth.checking}
+                  onClick={() => void handleRunFirebaseHealthCheck()}
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                    firebaseHealth.ok
+                      ? isDark
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      : isDark
+                      ? 'border-white/15 hover:bg-white/10'
+                      : 'border-slate-200 hover:bg-slate-50'
+                  }`}
                 >
-                  {resettingBag ? 'กำลังเขียน...' : 'รีเซ็ต 22 รายการ'}
+                  {firebaseHealth.checking ? 'กำลังทดสอบ...' : 'ทดสอบ Firebase'}
                 </button>
               </div>
 
-              {/* Google Sheets & API Settings */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   onSaveSheetsConfig(editApiUrl.trim(), editSheetUrl.trim());
                   setSystemBanner({ type: 'ok', text: 'บันทึกการตั้งค่า Google Sheets เรียบร้อยแล้ว' });
                 }}
-                className={`border rounded-xl p-4 space-y-3 ${isDark ? 'border-white/10' : 'border-slate-200'}`}
+                className="space-y-3"
               >
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  ตั้งค่า Google Sheets & Apps Script
-                </h3>
-                <div className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold mb-1">Google Sheets URL</label>
                     <input
@@ -634,8 +2080,10 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       value={editSheetUrl}
                       onChange={(e) => setEditSheetUrl(e.target.value)}
                       placeholder="https://docs.google.com/spreadsheets/d/..."
-                      className={`w-full px-3 py-2 rounded-xl border text-xs outline-none ${
-                        isDark ? 'bg-black/30 border-white/20 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'
+                      className={`w-full px-3 py-1.5 rounded-xl border text-xs outline-none ${
+                        isDark
+                          ? 'bg-black/30 border-white/15 text-white'
+                          : 'bg-slate-50 border-slate-300 text-slate-900'
                       }`}
                     />
                   </div>
@@ -646,26 +2094,104 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       value={editApiUrl}
                       onChange={(e) => setEditApiUrl(e.target.value)}
                       placeholder="https://script.google.com/macros/s/.../exec"
-                      className={`w-full px-3 py-2 rounded-xl border text-xs outline-none ${
-                        isDark ? 'bg-black/30 border-white/20 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'
+                      className={`w-full px-3 py-1.5 rounded-xl border text-xs outline-none ${
+                        isDark
+                          ? 'bg-black/30 border-white/15 text-white'
+                          : 'bg-slate-50 border-slate-300 text-slate-900'
                       }`}
                     />
                   </div>
                 </div>
-                <div className="flex items-center justify-end gap-2 pt-1">
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={gasTesting || !editApiUrl.trim()}
+                    onClick={async () => {
+                      setGasTesting(true);
+                      const res = await testGasConnection(editApiUrl.trim());
+                      setGasTesting(false);
+                      setSystemBanner({ type: res.ok ? 'ok' : 'err', text: res.message });
+                    }}
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                      isDark ? 'border-white/15 hover:bg-white/10' : 'border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {gasTesting ? 'กำลังทดสอบ...' : 'ทดสอบ Google Sheets'}
+                  </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+                    className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
                   >
-                    บันทึกการตั้งค่า
+                    บันทึก URL
                   </button>
                 </div>
               </form>
+            </div>
 
-              {/* Backup / Restore */}
-              <div className={`border rounded-xl p-4 space-y-3 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+            {/* 4. Reset Bag 22 + JSON & Excel Export/Import */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Reset Emergency Bag 22 items */}
+              <div
+                className={`border rounded-xl p-4 flex items-center justify-between gap-3 ${
+                  isDark ? 'border-white/10 bg-white/5' : 'border-slate-200 bg-slate-50'
+                }`}
+              >
+                <div>
+                  <p className="text-xs font-bold">รีเซ็ตกระเป๋าฉุกเฉินมาตรฐาน 22 รายการ</p>
+                  <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    บันทึก Snapshot ให้อัตโนมัติก่อนรีเซ็ตชุดมาตรฐาน 22 รายการ
+                  </p>
+                </div>
+                {confirmResetBag ? (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={resettingBag || !onResetBagToStandard22}
+                      onClick={async () => {
+                        if (!onResetBagToStandard22) return;
+                        setResettingBag(true);
+                        setSystemBanner(null);
+                        try {
+                          const res = await onResetBagToStandard22();
+                          setSystemBanner({
+                            type: res.ok ? 'ok' : 'err',
+                            text: res.ok
+                              ? `รีเซ็ตกระเป๋าฉุกเฉิน 22 รายการเรียบร้อยแล้ว (ลบชุดเก่า ${res.deletedCount ?? 0} รายการ)`
+                              : res.error || 'ไม่สามารถรีเซ็ตได้',
+                          });
+                        } finally {
+                          setResettingBag(false);
+                          setConfirmResetBag(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {resettingBag ? 'กำลังเขียน...' : 'ยืนยันรีเซ็ต'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetBag(false)}
+                      className="px-2 py-1.5 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                    >
+                      ยกเลิก
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!onResetBagToStandard22}
+                    onClick={() => setConfirmResetBag(true)}
+                    className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
+                  >
+                    รีเซ็ต 22 รายการ
+                  </button>
+                )}
+              </div>
+
+              {/* JSON & Excel Export / Import */}
+              <div className={`border rounded-xl p-4 space-y-2.5 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  สำรองและกู้คืนข้อมูล (JSON / Excel)
+                  ส่งออก / นำเข้าไฟล์สำรอง (JSON & Excel .xlsx)
                 </h3>
                 <div className="flex items-center gap-2 flex-wrap">
                   <button
@@ -681,7 +2207,9 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                         globalChecks: globalChecks || {},
                         emergencyWeekDates: emergencyWeekDates || {},
                       };
-                      const blob = new Blob([JSON.stringify(backupPayload, null, 2)], { type: 'application/json' });
+                      const blob = new Blob([JSON.stringify(backupPayload, null, 2)], {
+                        type: 'application/json',
+                      });
                       const url = URL.createObjectURL(blob);
                       const a = document.createElement('a');
                       a.href = url;
@@ -689,22 +2217,22 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       a.click();
                       URL.revokeObjectURL(url);
                     }}
-                    className="px-4 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-white/10 transition"
+                    className="px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-white/10 transition"
                   >
-                    <Download size={14} />
-                    <span>สำรองข้อมูล JSON</span>
+                    <Download size={13} />
+                    <span>ส่งออก JSON</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="px-4 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-white/10 transition"
+                    onClick={() => jsonInputRef.current?.click()}
+                    className="px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-white/10 transition"
                   >
-                    <Upload size={14} />
-                    <span>นำเข้าข้อมูล JSON</span>
+                    <Upload size={13} />
+                    <span>นำเข้า JSON</span>
                   </button>
                   <input
-                    ref={fileInputRef}
+                    ref={jsonInputRef}
                     type="file"
                     accept=".json"
                     className="hidden"
@@ -717,16 +2245,49 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                         const res = await onImportBackupJson(data);
                         setSystemBanner({ type: res.ok ? 'ok' : 'err', text: res.message });
                       } catch (err: any) {
-                        setSystemBanner({ type: 'err', text: 'ไฟล์ JSON ไม่ถูกต้อง: ' + err?.message });
+                        setSystemBanner({
+                          type: 'err',
+                          text: 'ไฟล์ JSON ไม่ถูกต้อง: ' + (err?.message || ''),
+                        });
                       }
+                      e.target.value = '';
+                    }}
+                  />
+
+                  <button
+                    type="button"
+                    onClick={handleExportExcel}
+                    className="px-3 py-1.5 rounded-xl border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-emerald-500/10 transition"
+                  >
+                    <FileSpreadsheet size={13} />
+                    <span>ส่งออก Excel</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => excelInputRef.current?.click()}
+                    className="px-3 py-1.5 rounded-xl border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-emerald-500/10 transition"
+                  >
+                    <Upload size={13} />
+                    <span>นำเข้า Excel</span>
+                  </button>
+                  <input
+                    ref={excelInputRef}
+                    type="file"
+                    accept=".xlsx,.xls"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (file) await handleImportExcelFile(file);
                       e.target.value = '';
                     }}
                   />
                 </div>
               </div>
             </div>
-          )}
-        </div>
+          </div>
+        )}
+      </div>
     </AnimatedModal>
   );
 };

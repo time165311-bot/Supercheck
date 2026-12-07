@@ -316,18 +316,54 @@
     },
     "WardMember": {
       "title": "Ward Member",
-      "description": "Per-ward member permissions and role assignment stored at wards/{wardId}/members/{uid}",
+      "description": "Per-ward member permissions, role assignment, and real-time online presence stored at wards/{wardId}/members/{uid}",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "wardId": { "type": "string", "maxLength": 140 },
         "role": { "type": "string", "enum": ["admin", "staff"] },
         "displayName": { "type": "string", "maxLength": 150 },
+        "position": { "type": "string", "maxLength": 150 },
         "email": { "type": "string", "maxLength": 200 },
         "avatarUrl": { "type": "string", "maxLength": 500000 },
+        "isOnline": { "type": "boolean" },
+        "lastSeen": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "wardId", "role"]
+    },
+    "WardAppRules": {
+      "title": "Ward App Rules",
+      "description": "Admin-managed frontend behavior rules, expiry alert threshold, PDF agency header, and ward notice banner stored at wards/{wardId}/admin_config/app_rules",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "wardId": { "type": "string", "maxLength": 140 },
+        "expiryAlertDays": { "type": "number" },
+        "hospitalName": { "type": "string", "maxLength": 200 },
+        "defaultInspectorPosition": { "type": "string", "maxLength": 150 },
+        "noticeEnabled": { "type": "boolean" },
+        "noticeText": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["id", "wardId", "expiryAlertDays", "hospitalName", "defaultInspectorPosition", "noticeEnabled", "noticeText"]
+    },
+    "WardSystemSnapshot": {
+      "title": "Ward System Snapshot",
+      "description": "Automatic or manual point-in-time ward state snapshot stored at wards/{wardId}/snapshots/{snapshotId}",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "wardId": { "type": "string", "maxLength": 140 },
+        "label": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 150 },
+        "drugCount": { "type": "number" },
+        "equipmentCount": { "type": "number" },
+        "snapshot": { "type": "object" }
+      },
+      "required": ["id", "wardId", "label", "createdAt", "snapshot"]
     }
   },
   "firestore": {
@@ -382,6 +418,10 @@
     "/wards/{wardId}/ai_memory/{memoryId}": {
       "schema": "WardAiMemory",
       "description": "Shared Ward custom AI glossary, nicknames, and persistent rules"
+    },
+    "/wards/{wardId}/snapshots/{snapshotId}": {
+      "schema": "WardSystemSnapshot",
+      "description": "Shared Ward system snapshots (latest 5 recovery checkpoints)"
     },
     "/equipment/{itemId}": {
       "schema": "EquipmentItem",

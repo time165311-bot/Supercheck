@@ -8,6 +8,7 @@ import {
   signOutFirebase,
   saveUserToFirebase,
   fetchUserProfileFromFirebase,
+  markWardMemberOffline,
   type FirestoreUserProfileResult,
 } from '../services/firebase';
 import { clearCachedApiSessionToken } from '../services/api';
@@ -768,6 +769,14 @@ export function useAuth(
   const signOut = useCallback(async () => {
     setAuthLoading(true);
     setAuthError(null);
+    const activeWardId = resolveWardId(getActiveWardIdFromStorage());
+    const currentUid = auth.currentUser?.uid || firebaseUser?.uid || lastUidRef.current;
+    if (activeWardId && currentUid && auth.currentUser?.emailVerified) {
+      await Promise.race([
+        markWardMemberOffline(activeWardId, currentUid),
+        new Promise((resolve) => setTimeout(resolve, 700)),
+      ]).catch(() => {});
+    }
     lastUidRef.current = null;
     firestoreProfileRef.current = null;
     setFirestoreProfile(null);
@@ -792,7 +801,7 @@ export function useAuth(
     } finally {
       setAuthLoading(false);
     }
-  }, [lockSuperAdmin]);
+  }, [firebaseUser?.uid, lockSuperAdmin]);
 
   return {
     firebaseUser,

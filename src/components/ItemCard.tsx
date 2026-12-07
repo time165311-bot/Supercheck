@@ -1,6 +1,18 @@
 import React from 'react';
-import { Minus, Pencil, Plus, Trash2 } from 'lucide-react';
+import {
+  Check,
+  FileText,
+  Minus,
+  MoreVertical,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { DrugItem } from '../types';
+import { sanitizeItemName } from '../utils/itemUtils';
+import { normalizeExpDateToIso } from '../utils/dateUtils';
+import { MinimalExpiryDatePicker, formatDisplayDmy } from './MinimalExpiryDatePicker';
 
 export interface DrugItemCardProps {
   item: DrugItem;
@@ -9,10 +21,20 @@ export interface DrugItemCardProps {
   isExpiringSoon: boolean;
   isLowStock: boolean;
   isCurrentYear: boolean;
+  isSelected?: boolean;
+  weekStatus?: 'normal' | 'defective' | '';
+  isEditingExp?: boolean;
+  isMenuOpen?: boolean;
+  onToggleExpEditor?: (drugId: string | null) => void;
+  onUpdateExp?: (drugId: string, expIso: string) => void;
+  onToggleMenu?: (drugId: string | null) => void;
   onSelectDetail: (item: DrugItem) => void;
+  onOpenMobileDetail?: (item: DrugItem) => void;
+  onSelectCardOnly?: (item: DrugItem) => void;
   onDeltaQty: (id: string, delta: number) => void;
   onEdit: (item: DrugItem) => void;
   onDelete: (item: DrugItem) => void;
+  onZoomImage?: (imgUrl: string) => void;
   canDelete?: boolean;
 }
 
@@ -23,17 +45,36 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
   isExpiringSoon,
   isLowStock,
   isCurrentYear,
+  isSelected = false,
+  weekStatus = '',
+  isEditingExp = false,
+  isMenuOpen = false,
+  onToggleExpEditor,
+  onUpdateExp,
+  onToggleMenu,
   onSelectDetail,
+  onOpenMobileDetail,
+  onSelectCardOnly,
   onDeltaQty,
   onEdit,
   onDelete,
+  onZoomImage,
   canDelete = true,
 }) => {
-  const borderTone = isExpired
-    ? 'border-rose-300 dark:border-rose-500/40'
+  const isOk = weekStatus === 'normal';
+  const isBad = weekStatus === 'defective';
+
+  const surfaceTone = isOk
+    ? 'bg-emerald-50/75 border-emerald-300/80 dark:bg-emerald-950/30 dark:border-emerald-800/60'
+    : isBad || isExpired
+    ? 'bg-white dark:bg-zinc-900 border-rose-300 dark:border-rose-500/40 hover:border-blue-400'
     : isExpiringSoon || isLowStock
-    ? 'border-amber-200 dark:border-amber-500/35'
-    : 'border-slate-200 dark:border-white/10 hover:border-slate-300 dark:hover:border-white/25';
+    ? 'bg-white dark:bg-zinc-900 border-amber-200 dark:border-amber-500/35 hover:border-blue-400'
+    : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 hover:border-blue-400 dark:hover:border-[#A8C7FA]/60';
+
+  const selectedRing = isSelected
+    ? 'ring-2 ring-blue-500/70 dark:ring-[#A8C7FA]/70 z-10'
+    : '';
 
   const statusLabel = isExpired
     ? 'หมดอายุ'
@@ -49,95 +90,251 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
     ? 'text-amber-600 dark:text-[#FDD663] font-bold'
     : 'text-emerald-700 dark:text-[#81C995] font-semibold';
 
+  const displayName = sanitizeItemName(item.name);
+  const rawExp = String(item.expDate || item.exp || '').trim();
+  const normalizedExpIso = normalizeExpDateToIso(rawExp);
+  const hasValidExp = Boolean(rawExp && rawExp !== '-' && !/^no\s*exp$/i.test(rawExp));
+
+  const selectWithoutModal = () => {
+    if (onSelectCardOnly) onSelectCardOnly(item);
+    else onSelectDetail(item);
+  };
+
   return (
     <div
-      className={`px-3 py-2 rounded-xl border bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] transition-colors duration-150 card-perf flex items-center justify-between gap-2 ${borderTone}`}
+      onClick={() => onSelectDetail(item)}
+      className={`w-full px-3 py-2.5 rounded-xl border transition-colors duration-150 space-y-2 text-slate-900 dark:text-zinc-100 relative cursor-pointer select-none card-perf ${surfaceTone} ${selectedRing}`}
     >
-      {/* Left: Compact Info (Tap to view full Lot/TMT/HIS detail) */}
-      <button
-        type="button"
-        onClick={() => onSelectDetail(item)}
-        className="flex-1 min-w-0 text-left cursor-pointer active:opacity-80 touch-manipulation space-y-0.5"
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          <h3 className="text-sm font-bold text-slate-900 dark:text-[#E3E3E3] truncate leading-snug">
-            {index + 1}. {item.name}
-          </h3>
-          {(item.tmtCode || item.hospitalDrugCode) && (
-            <span className="hidden sm:inline text-[11px] text-slate-400 dark:text-[#8E918F] font-mono shrink-0">
-              {item.tmtCode || item.hospitalDrugCode}
-            </span>
+      {/* Top: Thumbnail / Index + Sanitized Title & EXP + Overflow Menu */}
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+          {item.img ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onZoomImage?.(item.img!);
+              }}
+              className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 dark:border-white/10 shrink-0 cursor-pointer hover:opacity-85"
+              title="ดูรูปภาพ"
+            >
+              <img
+                src={item.img}
+                alt={displayName}
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </button>
+          ) : (
+            <div className="w-9 h-9 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] flex items-center justify-center text-slate-400 dark:text-[#8E918F] shrink-0 text-xs font-bold tabular-nums">
+              {index + 1}
+            </div>
           )}
+
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-[#E3E3E3] leading-snug line-clamp-2">
+              {item.img ? `${index + 1}. ` : ''}{displayName}
+            </h3>
+
+            <div className="flex items-center gap-1.5 flex-wrap text-[11px] leading-tight tabular-nums">
+              {isEditingExp && onUpdateExp && onToggleExpEditor ? (
+                <div
+                  data-exp-editor-key={item.id}
+                  className="flex items-center gap-1.5 shrink-0 flex-nowrap py-0.5 max-w-full"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <MinimalExpiryDatePicker
+                    resetKey={item.id}
+                    value={normalizedExpIso}
+                    onChange={(val) => onUpdateExp(item.id, val)}
+                    onClear={() => {
+                      onUpdateExp(item.id, '');
+                      onToggleExpEditor(null);
+                    }}
+                    compact={true}
+                    showQuickPresets={false}
+                    placeholder="เลือกวันหมดอายุ"
+                    className="flex-1 min-w-0"
+                  />
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleExpEditor(null);
+                    }}
+                    className="h-8 px-2.5 rounded-lg bg-slate-900 dark:bg-[#A8C7FA] text-white dark:text-[#131314] font-bold hover:opacity-90 cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 relative z-10"
+                    title="เสร็จสิ้น"
+                  >
+                    <Check size={12} strokeWidth={2.5} />
+                    <span>เสร็จสิ้น</span>
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {onToggleExpEditor ? (
+                    <button
+                      type="button"
+                      data-exp-editor-key={item.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectWithoutModal();
+                        onToggleExpEditor(item.id);
+                      }}
+                      className={`text-left cursor-pointer hover:underline tabular-nums transition-colors ${
+                        hasValidExp
+                          ? isExpired || isCurrentYear
+                            ? 'text-rose-600 dark:text-[#F28B82] font-semibold'
+                            : 'text-slate-600 dark:text-[#C4C7C5] font-semibold'
+                          : 'text-slate-400 dark:text-[#8E918F] hover:text-blue-600 dark:hover:text-[#A8C7FA]'
+                      }`}
+                      title="แตะเพื่อแก้ไขวันหมดอายุ (EXP)"
+                    >
+                      {hasValidExp
+                        ? `EXP ${normalizedExpIso ? formatDisplayDmy(normalizedExpIso) : rawExp}`
+                        : '+ EXP'}
+                    </button>
+                  ) : (
+                    hasValidExp && (
+                      <span className={isExpired || isCurrentYear ? 'text-rose-600 dark:text-[#F28B82] font-semibold' : 'text-slate-500 dark:text-[#8E918F]'}>
+                        EXP {normalizedExpIso ? formatDisplayDmy(normalizedExpIso) : rawExp}
+                      </span>
+                    )
+                  )}
+                  <span className="text-slate-300 dark:text-white/15" aria-hidden="true">·</span>
+                  <span className="text-slate-500 dark:text-[#8E918F]">Min {item.minStock}</span>
+                  <span className="text-slate-300 dark:text-white/15" aria-hidden="true">·</span>
+                  <span className={statusTextTone}>{statusLabel}</span>
+                </>
+              )}
+            </div>
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-[#8E918F] flex-wrap tabular-nums leading-tight">
-          <span>
-            <b className="text-slate-800 dark:text-[#E3E3E3]">{item.remaining}</b> {item.unit || ''}
+        <div className="flex items-center gap-1 shrink-0" data-item-menu-root="true" onClick={(e) => e.stopPropagation()}>
+          <span
+            className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 pointer-events-none ${
+              isOk
+                ? 'bg-emerald-100/90 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400'
+                : 'border border-slate-200/80 dark:border-zinc-700/70 text-transparent'
+            }`}
+            aria-label={isOk ? 'ตรวจผ่านแล้ว' : undefined}
+            aria-hidden={!isOk}
+          >
+            <Check size={12} strokeWidth={2.75} />
           </span>
-          <span aria-hidden="true">·</span>
-          <span>Min {item.minStock}</span>
-          {item.expDate && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className={isExpired || isCurrentYear ? 'text-rose-600 dark:text-[#F28B82] font-semibold' : ''}>
-                EXP {item.expDate}
-              </span>
-            </>
-          )}
-          <span aria-hidden="true">·</span>
-          <span className={statusTextTone}>{statusLabel}</span>
-        </div>
-      </button>
+          <div className="relative lg:hidden">
+            <button
+              type="button"
+              onClick={() => onToggleMenu?.(isMenuOpen ? null : item.id)}
+              aria-label={`ตัวเลือก: ${displayName}`}
+              className="w-7 h-7 rounded-lg hover:bg-slate-100 dark:hover:bg-[#282A2C] text-slate-400 hover:text-slate-700 dark:hover:text-[#E3E3E3] flex items-center justify-center transition cursor-pointer"
+              title="แก้ไข / ลบ"
+            >
+              <MoreVertical size={14} />
+            </button>
 
-      {/* Right: Compact Stepper + Edit / Delete Icons */}
-      <div className="flex items-center gap-1 shrink-0">
-        <div className="flex items-center bg-slate-100 dark:bg-[#282A2C] rounded-lg p-0.5 border border-slate-200 dark:border-white/10 shrink-0">
+            {isMenuOpen && (
+              <div className="absolute right-0 top-8 z-30 w-44 rounded-xl bg-white dark:bg-[#282A2C] border border-slate-200 dark:border-white/15 shadow-lg py-1 text-xs font-bold text-slate-800 dark:text-[#E3E3E3] animate-in fade-in duration-100">
+                {onOpenMobileDetail && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleMenu?.(null);
+                      onOpenMobileDetail(item);
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                  >
+                    <X size={13} />
+                    <span>รายละเอียด / ชำรุด</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleMenu?.(null);
+                    onEdit(item);
+                  }}
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                >
+                  <Pencil size={13} />
+                  <span>แก้ไขรายละเอียด</span>
+                </button>
+
+                {onToggleExpEditor && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleMenu?.(null);
+                      selectWithoutModal();
+                      onToggleExpEditor(item.id);
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                  >
+                    <FileText size={13} />
+                    <span>แก้ไขวันหมดอายุ</span>
+                  </button>
+                )}
+
+                {canDelete && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleMenu?.(null);
+                      onDelete(item);
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-500/15 text-rose-600 dark:text-[#F28B82] border-t border-slate-100 dark:border-white/10 mt-0.5 pt-1.5 cursor-pointer"
+                  >
+                    <Trash2 size={13} />
+                    <span>ลบรายการ</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom: Compact Stock Stepper */}
+      <div
+        className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-slate-100 dark:border-white/10 relative z-10"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="inline-flex items-center gap-0.5 bg-slate-100 dark:bg-[#282A2C] rounded-lg p-0.5 border border-slate-200/80 dark:border-white/10 shrink-0">
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
+              selectWithoutModal();
               onDeltaQty(item.id, -1);
             }}
-            className="w-7 h-7 rounded-md bg-white dark:bg-[#1E1F20] text-slate-700 dark:text-[#E3E3E3] hover:bg-slate-200 dark:hover:bg-[#333537] flex items-center justify-center transition-transform active:scale-95 cursor-pointer touch-manipulation"
+            className="min-w-[30px] min-h-[34px] rounded bg-white dark:bg-[#1E1F20] text-slate-700 dark:text-[#E3E3E3] hover:bg-slate-200 dark:hover:bg-[#333537] flex items-center justify-center transition-colors duration-100 cursor-pointer relative z-10 select-none touch-manipulation"
             title="ลดจำนวน 1"
           >
-            <Minus className="w-3 h-3" />
+            <Minus className="w-3.5 h-3.5 pointer-events-none" />
           </button>
-          <span className="w-8 text-center font-extrabold text-xs text-slate-900 dark:text-[#E3E3E3] tabular-nums">
+          <span className="min-w-[34px] px-1 text-center font-extrabold text-xs text-slate-900 dark:text-[#E3E3E3] tabular-nums">
             {item.remaining}
           </span>
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
+              selectWithoutModal();
               onDeltaQty(item.id, 1);
             }}
-            className="w-7 h-7 rounded-md bg-white dark:bg-[#1E1F20] text-slate-700 dark:text-[#E3E3E3] hover:bg-slate-200 dark:hover:bg-[#333537] flex items-center justify-center transition-transform active:scale-95 cursor-pointer touch-manipulation"
+            className="min-w-[30px] min-h-[34px] rounded bg-white dark:bg-[#1E1F20] text-slate-700 dark:text-[#E3E3E3] hover:bg-slate-200 dark:hover:bg-[#333537] flex items-center justify-center transition-colors duration-100 cursor-pointer relative z-10 select-none touch-manipulation"
             title="เพิ่มจำนวน 1"
           >
-            <Plus className="w-3 h-3" />
+            <Plus className="w-3.5 h-3.5 pointer-events-none" />
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onEdit(item)}
-          className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-[#E3E3E3] hover:bg-slate-100 dark:hover:bg-[#282A2C] flex items-center justify-center transition-colors cursor-pointer touch-manipulation"
-          title="แก้ไขข้อมูลยา"
-        >
-          <Pencil className="w-3.5 h-3.5" />
-        </button>
-
-        {canDelete && (
-          <button
-            type="button"
-            onClick={() => onDelete(item)}
-            className="w-8 h-8 rounded-lg text-rose-500 dark:text-[#F28B82] hover:bg-rose-50 dark:hover:bg-rose-500/15 flex items-center justify-center transition-colors cursor-pointer touch-manipulation"
-            title="ลบรายการยา"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        )}
+        <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 truncate tabular-nums">
+          {item.unit || ''}
+        </span>
       </div>
     </div>
   );
@@ -170,10 +367,6 @@ export const ItemCard: React.FC<GenericItemCardProps> = React.memo(({
   onClick,
   rightSlot,
 }) => {
-  const cardClasses =
-    'bg-white dark:bg-[#1E1F20] border-slate-200 dark:border-white/10 text-slate-900 dark:text-[#E3E3E3] hover:border-slate-300 dark:hover:border-white/25';
-  void cardClasses;
-
   const badgeClasses =
     statusVariant === 'danger'
       ? 'bg-rose-500/12 text-rose-700 border border-rose-500/25 dark:bg-rose-500/15 dark:text-[#F28B82] dark:border-rose-500/30'

@@ -18,6 +18,8 @@ import {
   FileText,
   FileSpreadsheet,
   Menu,
+  Megaphone,
+  Shield,
 } from 'lucide-react';
 import { CheckItemState, DrugItem, EquipmentItem, ExpiryAlertItem, ListConfig, User } from '../types';
 import {
@@ -80,6 +82,8 @@ interface ModernDashboardProps {
   };
   canExportSheets?: boolean;
   unreadBadgeCount?: number;
+  canAccessAdmin?: boolean;
+  onOpenAdminCenter?: () => void;
 }
 
 const CATEGORY_ORDER: Array<'medicine' | 'equipment' | 'bag' | 'cart'> = [
@@ -115,8 +119,10 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
   overallStats,
   canExportSheets = true,
   unreadBadgeCount,
+  canAccessAdmin = false,
+  onOpenAdminCenter,
 }) => {
-  const { activeChannel } = useDataContext();
+  const { activeChannel, wardAppRules } = useDataContext();
   const isDarkMode = theme ? theme === 'dark' : true;
   const swiperRef = React.useRef<any>(null);
   const [dashSearchTerm, setDashSearchTerm] = useState('');
@@ -616,7 +622,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
   const totalAlertCount = defectiveItems.length + expiryWarningCount;
 
   return (
-    <div className="w-full max-w-full overflow-x-hidden relative select-none">
+    <div className="w-full max-w-full overflow-x-clip relative select-none">
       <style>{`
         .swiper-pagination-bullet-active {
           background: #3B82F6 !important;
@@ -692,89 +698,103 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
       `}</style>
 
       {/* Main Container (Uniform grid gap without double padding or horizontal bleed) */}
-      <div className="space-y-5 relative z-10 w-full max-w-7xl mx-auto overflow-x-hidden lg:grid lg:grid-cols-2 lg:gap-6 lg:space-y-0">
+      <div className="space-y-5 relative z-10 w-full max-w-7xl mx-auto overflow-x-clip lg:grid lg:grid-cols-2 lg:gap-6 lg:space-y-0">
+
+        {/* Minimalist Ward Notice Banner (synced from Admin Center App Rules) */}
+        {wardAppRules?.noticeEnabled && wardAppRules.noticeText?.trim() && (
+          <div
+            className={`lg:col-span-2 flex items-center gap-3 px-4 py-2.5 rounded-2xl border text-xs sm:text-sm transition-colors ${
+              isDarkMode
+                ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            <Megaphone size={16} className={isDarkMode ? 'text-amber-300 shrink-0' : 'text-amber-600 shrink-0'} />
+            <div className="min-w-0 flex-1 leading-snug">
+              <span className="font-bold mr-2">ประกาศวอร์ด:</span>
+              <span className="font-medium break-words">{wardAppRules.noticeText}</span>
+            </div>
+          </div>
+        )}
         
-        {/* 1. Unified Header Card & Live Ward Weather */}
-        <div
-          className={`w-full min-w-0 p-4 sm:p-6 rounded-[2rem] border shadow-xs space-y-4 lg:col-span-2 relative overflow-hidden transition-colors ${
+        {/* 0. Sticky Top Navigation Header (sticky top-0 z-40) */}
+        <header
+          className={`sticky top-0 z-40 lg:col-span-2 w-full min-w-0 px-4 sm:px-5 py-2.5 rounded-2xl border shadow-xs transition-colors duration-150 ${
             isDarkMode
               ? 'bg-[#1E1F20] border-white/10 text-[#E3E3E3]'
               : 'bg-white border-slate-200 text-slate-900'
           }`}
         >
-          {/* Top Bar: Mobile [Title + Bell + Profile] | Desktop [Title + Scan + PDF + Sheets + Profile + Bell + Menu] */}
-          <div className={`flex items-center justify-between gap-2 pb-3.5 border-b relative z-10 ${
-            isDarkMode ? 'border-white/10' : 'border-slate-100'
-          }`}>
-            <div className="flex items-center gap-1.5 sm:gap-2 font-valorant text-2xl sm:text-3xl font-bold tracking-wider whitespace-nowrap shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 font-valorant text-xl sm:text-2xl xl:text-3xl font-bold tracking-wider whitespace-nowrap shrink-0">
               <span className={isDarkMode ? 'text-[#A8C7FA]' : 'text-blue-600'}>ANESTHESIA</span>
               <span className={isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-900'}>CARE</span>
             </div>
 
             <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0">
-              {/* Desktop Quick Action: Barcode Scan */}
+              {/* Desktop Quick Action: Barcode Scan (xl+ only, Flat Minimal) */}
               {onOpenBarcodeScan && (
                 <button
                   type="button"
                   onClick={onOpenBarcodeScan}
-                  className={`hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs lg:text-sm font-bold transition-colors active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`hidden xl:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
                     isDarkMode
-                      ? 'bg-[#282A2C] hover:bg-[#333537] border-white/10 text-[#E3E3E3]'
+                      ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
                       : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
                   }`}
                   title="สแกนบาร์โค้ดด่วน"
                 >
-                  <ScanLine size={15} className={isDarkMode ? 'text-[#A8C7FA] shrink-0' : 'text-blue-600 shrink-0'} />
-                  <span>สแกน</span>
+                  <ScanLine size={14} className={isDarkMode ? 'text-zinc-300 shrink-0 pointer-events-none' : 'text-slate-600 shrink-0 pointer-events-none'} />
+                  <span className="pointer-events-none">สแกน</span>
                 </button>
               )}
 
-              {/* Desktop Quick Action: PDF Report Preview */}
+              {/* Desktop Quick Action: PDF Report Preview (xl+ only, Flat Minimal) */}
               {onOpenReport && (
                 <button
                   type="button"
                   onClick={onOpenReport}
-                  className={`hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs lg:text-sm font-bold transition-colors active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`hidden xl:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
                     isDarkMode
-                      ? 'bg-[#A8C7FA]/15 hover:bg-[#A8C7FA]/25 border-[#A8C7FA]/30 text-[#A8C7FA]'
-                      : 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-700'
+                      ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
+                      : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
                   }`}
                   title="พรีวิวรายงานและพิมพ์เอกสาร (PDF)"
                 >
-                  <FileText size={15} className="shrink-0" />
-                  <span>รายงาน PDF</span>
+                  <FileText size={14} className={isDarkMode ? 'text-zinc-300 shrink-0 pointer-events-none' : 'text-slate-600 shrink-0 pointer-events-none'} />
+                  <span className="pointer-events-none">รายงาน PDF</span>
                 </button>
               )}
 
-              {/* Desktop Quick Action: Open Google Sheets */}
+              {/* Desktop Quick Action: Open Google Sheets (xl+ only, Flat Minimal) */}
               {canExportSheets && (sheetUrl?.trim() ? (
                 <a
                   href={sheetUrl.trim()}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className={`hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs lg:text-sm font-bold transition-colors active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`hidden xl:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
                     isDarkMode
-                      ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/30 text-[#81C995]'
-                      : 'bg-emerald-500/12 hover:bg-emerald-500/20 border-emerald-500/25 text-emerald-700'
+                      ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
+                      : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
                   }`}
                   title="เปิด Google Sheets"
                 >
-                  <FileSpreadsheet size={15} className="shrink-0" />
-                  <span>Google Sheets</span>
+                  <FileSpreadsheet size={14} className={isDarkMode ? 'text-zinc-300 shrink-0 pointer-events-none' : 'text-slate-600 shrink-0 pointer-events-none'} />
+                  <span className="pointer-events-none">Google Sheets</span>
                 </a>
               ) : onOpenSheets ? (
                 <button
                   type="button"
                   onClick={onOpenSheets}
-                  className={`hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs lg:text-sm font-bold transition-colors active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`hidden xl:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
                     isDarkMode
-                      ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/30 text-[#81C995]'
-                      : 'bg-emerald-500/12 hover:bg-emerald-500/20 border-emerald-500/25 text-emerald-700'
+                      ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
+                      : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
                   }`}
                   title="ตั้งค่าและเปิด Google Sheets"
                 >
-                  <FileSpreadsheet size={15} className="shrink-0" />
-                  <span>Google Sheets</span>
+                  <FileSpreadsheet size={14} className={isDarkMode ? 'text-zinc-300 shrink-0 pointer-events-none' : 'text-slate-600 shrink-0 pointer-events-none'} />
+                  <span className="pointer-events-none">Google Sheets</span>
                 </button>
               ) : null)}
 
@@ -783,53 +803,71 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                 <button
                   type="button"
                   onClick={onOpenNotifications}
-                  className={`relative w-9 h-9 rounded-full border transition-colors active:scale-95 cursor-pointer shrink-0 flex items-center justify-center ${
+                  className={`relative w-9 h-9 rounded-full border transition-colors cursor-pointer shrink-0 flex items-center justify-center ${
                     isDarkMode
                       ? 'bg-[#282A2C] hover:bg-[#333537] border-white/10 text-[#E3E3E3]'
                       : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
                   }`}
                   title="การแจ้งเตือน"
                 >
-                  <Bell size={17} />
+                  <Bell size={17} className="pointer-events-none" />
                   {bellBadgeCount > 0 && (
-                    <span className="absolute -top-1 -right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-rose-500 text-[10px] font-bold text-white shadow-xs">
+                    <span className="absolute -top-1 -right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-rose-500 text-[10px] font-bold text-white shadow-xs pointer-events-none">
                       {bellBadgeCount > 99 ? '99+' : bellBadgeCount}
                     </span>
                   )}
                 </button>
               )}
 
-              {/* User Profile */}
+              {/* Direct 1-Click Admin Control Center Button next to Profile */}
+              {canAccessAdmin && onOpenAdminCenter && (
+                <button
+                  type="button"
+                  onClick={onOpenAdminCenter}
+                  className={`h-9 px-2.5 sm:px-3 rounded-full border font-bold text-xs transition-colors cursor-pointer shrink-0 flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                    isDarkMode
+                      ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-100'
+                      : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-900 text-white'
+                  }`}
+                  title="เปิดศูนย์ควบคุมหลังบ้าน (Admin Center)"
+                  aria-label="ศูนย์ควบคุมหลังบ้าน (Admin)"
+                >
+                  <Shield size={14} className={isDarkMode ? 'text-zinc-200 shrink-0 pointer-events-none' : 'text-white shrink-0 pointer-events-none'} />
+                  <span className="hidden sm:inline pointer-events-none">หลังบ้าน</span>
+                </button>
+              )}
+
+              {/* User Profile (Circular avatar on mobile/tablet, expanded pill on xl+) */}
               {currentUser && onOpenProfile && (
                 <button
                   type="button"
                   onClick={onOpenProfile}
-                  className={`flex items-center gap-2 pl-1.5 pr-2 sm:pr-3 py-1 rounded-full border transition-colors active:opacity-80 cursor-pointer shrink-0 ${
+                  className={`w-9 h-9 xl:w-auto xl:h-9 p-0.5 xl:pl-1.5 xl:pr-3 rounded-full border transition-colors cursor-pointer shrink-0 flex items-center justify-center xl:gap-2 ${
                     isDarkMode
                       ? 'bg-[#282A2C] hover:bg-[#333537] border-white/10 text-[#E3E3E3]'
                       : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
                   }`}
                   title="คลิกเพื่อแก้ไขโปรไฟล์และชื่อผู้ตรวจ"
                 >
-                  <div className="w-6 h-6 rounded-full bg-blue-600 text-white font-black flex items-center justify-center text-[11px] overflow-hidden shrink-0">
+                  <div className="w-7 h-7 xl:w-6 xl:h-6 rounded-full bg-blue-600 text-white font-black flex items-center justify-center text-[11px] overflow-hidden shrink-0 pointer-events-none">
                     {currentUser.avatar ? (
                       <img src={currentUser.avatar} alt={effectiveDisplayName} className="w-full h-full object-cover" />
                     ) : (
                       effectiveDisplayName ? effectiveDisplayName.charAt(0) : 'U'
                     )}
                   </div>
-                  <span className="hidden sm:inline text-xs lg:text-sm font-bold truncate max-w-[120px] whitespace-nowrap">
+                  <span className="hidden xl:inline text-sm font-bold truncate max-w-[120px] whitespace-nowrap pointer-events-none">
                     {effectiveDisplayName}
                   </span>
                 </button>
               )}
 
-              {/* Desktop Menu Drawer Trigger */}
+              {/* Menu Drawer Trigger */}
               {(onOpenMenu || onOpenDrawer) && (
                 <button
                   type="button"
                   onClick={onOpenMenu || onOpenDrawer}
-                  className={`hidden md:flex w-9 h-9 rounded-full border items-center justify-center transition-colors active:scale-95 cursor-pointer shrink-0 ${
+                  className={`flex w-9 h-9 rounded-full border items-center justify-center transition-colors cursor-pointer shrink-0 ${
                     isDarkMode
                       ? 'bg-[#282A2C] hover:bg-[#333537] border-white/10 text-[#E3E3E3]'
                       : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
@@ -837,12 +875,21 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                   title="เปิดเมนูระบบและตั้งค่า"
                   aria-label="เปิดเมนูระบบ"
                 >
-                  <Menu size={18} />
+                  <Menu size={18} className="pointer-events-none" />
                 </button>
               )}
             </div>
           </div>
+        </header>
 
+        {/* 1. Unified Ward Selector & Live Ward Weather Card */}
+        <div
+          className={`w-full min-w-0 p-3.5 sm:p-5 rounded-3xl border shadow-xs lg:col-span-2 relative overflow-hidden transition-colors ${
+            isDarkMode
+              ? 'bg-[#1E1F20] border-white/10 text-[#E3E3E3]'
+              : 'bg-white border-slate-200 text-slate-900'
+          }`}
+        >
           {/* Ward / Channel Selector & Live Weather */}
           <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-2.5 sm:gap-4">
             <div className={`flex items-center justify-between gap-3 w-full md:w-auto px-3.5 lg:px-4 py-2 rounded-2xl border min-w-0 ${
@@ -969,7 +1016,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
           )}
         </div>
 
-        {/* 3. Main Category Cards: Unified 3D Coverflow Card Carousel */}
+        {/* 3. Main Category Cards: Restored Interactive Card Mode across Desktop & Mobile */}
         <div className="space-y-4 lg:col-span-2 relative w-full min-w-0 max-w-full overflow-hidden">
           <div className="flex justify-between items-end px-1 sm:px-2">
             <div className="min-w-0">
@@ -985,25 +1032,8 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
             </span>
           </div>
 
-          {/* Unified Horizontal Swiper 3D Coverflow Carousel (All Screens) */}
-          <div className="relative w-full max-w-full overflow-hidden group">
-            {/* Edge Navigation Arrows */}
-            <button
-              type="button"
-              onClick={() => swiperRef.current?.slidePrev()}
-              className="absolute left-2 sm:left-4 top-1/2 -translate-y-1/2 z-40 w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-slate-900/80 hover:bg-blue-600 text-white flex items-center justify-center active:scale-95 transition-all border border-white/20 shadow-xl cursor-pointer"
-              aria-label="หมวดหมู่ก่อนหน้า"
-            >
-              <ChevronLeft size={24} />
-            </button>
-            <button
-              type="button"
-              onClick={() => swiperRef.current?.slideNext()}
-              className="absolute right-2 sm:right-4 top-1/2 -translate-y-1/2 z-40 w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-slate-900/80 hover:bg-blue-600 text-white flex items-center justify-center active:scale-95 transition-all border border-white/20 shadow-xl cursor-pointer"
-              aria-label="หมวดหมู่ถัดไป"
-            >
-              <ChevronRight size={24} />
-            </button>
+          {/* Interactive Focus Card Carousel (Desktop & Mobile) */}
+          <div className="relative w-full max-w-full overflow-hidden group" style={{ touchAction: 'pan-y' }}>
 
             <Swiper
               onSwiper={(swiper) => {
@@ -1132,7 +1162,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                           </h3>
                           <button
                             type="button"
-                            className="w-full bg-[#3B82F6] hover:bg-blue-500 active:scale-98 text-white font-bold text-sm sm:text-base py-3 sm:py-3.5 px-6 rounded-2xl shadow-md transition-all flex items-center justify-center gap-2 pointer-events-auto cursor-pointer"
+                            className="w-full bg-[#3B82F6] hover:bg-blue-500 active:scale-98 text-white font-bold text-sm sm:text-base py-3 sm:py-3.5 px-6 rounded-2xl shadow-md transition-colors duration-150 flex items-center justify-center gap-2 pointer-events-auto cursor-pointer"
                           >
                             <span>เข้าตรวจเช็ก &rarr;</span>
                           </button>
@@ -1163,7 +1193,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-row items-center justify-start gap-4 sm:gap-8 pt-1 overflow-x-hidden">
+          <div className="flex flex-row items-center justify-start gap-4 sm:gap-8 pt-1 overflow-x-clip">
             <div className="relative w-28 h-28 sm:w-36 sm:h-36 shrink-0 flex items-center justify-center">
               <svg className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
                 <circle

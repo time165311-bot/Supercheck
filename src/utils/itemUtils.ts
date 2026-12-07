@@ -489,7 +489,7 @@ export function normalizeExpDate(expStr?: string): { expDate: string; hasNoExp: 
  */
 export function sanitizeItemName(name: string): string {
   if (!name) return '';
-  let cleaned = name
+  const cleaned = name
     .replace(/สัปดาห์\s*\d+\s*(?:ต่อ\s*\d+)?/gi, '')
     .replace(/สัปดาห์ที่\s*\d+/gi, '')
     .replace(/จำนวนมาตรฐาน\s*\d*\s*(?:ชุด|อัน|ชิ้น|ขวด|เส้น|amp)?/gi, '')
@@ -497,6 +497,7 @@ export function sanitizeItemName(name: string): string {
     .replace(/par\s*level/gi, '')
     .replace(/ยอดยกมา/gi, '')
     .replace(/รวมสัปดาห์[^\n]*/gi, '')
+    .replace(/^\[?\s*(?:BAG|CART|DRUG|AMB|EQ|OCR|NEW)[-_]?\d+[A-Za-z]?\s*\]?\s*[:\-–.]?\s*/i, '')
     .replace(/^(?:[1-9]\d*(?:\.\d+)*\.(?!\d|%)(?:\s+|(?=[A-Za-zก-๙]))|[1-9]\d*\s*[\)\:]\s*|[1-9]\d*\s+\-\s+)/, '')
     .trim();
   return cleaned || name.trim();

@@ -80,6 +80,10 @@ service cloud.firestore {
       return !(key in data) || data[key] == null || (data[key] is bool);
     }
 
+    function isOptionalTimestamp(data, key) {
+      return !(key in data) || data[key] == null || (data[key] is timestamp) || (data[key] is string && data[key].size() <= 100);
+    }
+
     function isOptionalList(data, key, maxLen) {
       return !(key in data) || data[key] == null || (data[key] is list && data[key].size() <= maxLen);
     }
@@ -393,6 +397,41 @@ service cloud.firestore {
         isOptionalString(data, 'updatedBy', 150);
     }
 
+    function isValidWardAppRulesConfig(data) {
+      return data.keys().hasAll([
+          'id', 'wardId', 'expiryAlertDays', 'hospitalName', 'defaultInspectorPosition', 'noticeEnabled', 'noticeText'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'wardId', 'expiryAlertDays', 'hospitalName', 'defaultInspectorPosition',
+          'noticeEnabled', 'noticeText', 'updatedAt', 'updatedBy'
+        ]) &&
+        isValidId(data.id) &&
+        isValidWardId(data.wardId) &&
+        data.expiryAlertDays is number &&
+        data.expiryAlertDays >= 1 && data.expiryAlertDays <= 365 &&
+        data.hospitalName is string && data.hospitalName.size() <= 200 &&
+        data.defaultInspectorPosition is string && data.defaultInspectorPosition.size() <= 150 &&
+        data.noticeEnabled is bool &&
+        data.noticeText is string && data.noticeText.size() <= 500 &&
+        isOptionalString(data, 'updatedAt', 100) &&
+        isOptionalString(data, 'updatedBy', 150);
+    }
+
+    function isValidWardSnapshot(data) {
+      return data.keys().hasAll(['id', 'wardId', 'label', 'createdAt', 'snapshot']) &&
+        data.keys().hasOnly([
+          'id', 'wardId', 'label', 'createdAt', 'createdBy', 'drugCount', 'equipmentCount', 'snapshot'
+        ]) &&
+        isValidId(data.id) &&
+        isValidWardId(data.wardId) &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 300 &&
+        data.createdAt is string && data.createdAt.size() <= 100 &&
+        isOptionalString(data, 'createdBy', 150) &&
+        isOptionalNumber(data, 'drugCount') &&
+        isOptionalNumber(data, 'equipmentCount') &&
+        data.snapshot is map;
+    }
+
     function isValidTrashItem(data) {
       return data.keys().hasAll([
           'id', 'wardId', 'targetType', 'itemName', 'payload', 'deletedBy', 'deletedAt'
@@ -437,13 +476,16 @@ service cloud.firestore {
     function isValidWardMember(data) {
       return data.keys().hasAll(['uid', 'wardId', 'role']) &&
         data.keys().hasOnly([
-          'uid', 'wardId', 'role', 'displayName', 'email', 'avatarUrl', 'updatedAt'
+          'uid', 'wardId', 'role', 'displayName', 'position', 'email', 'avatarUrl', 'isOnline', 'lastSeen', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         isValidWardId(data.wardId) &&
         data.role is string && data.role in ['admin', 'staff'] &&
         isOptionalString(data, 'displayName', 150) &&
+        isOptionalString(data, 'position', 150) &&
         isOptionalString(data, 'email', 200) &&
+        isOptionalBool(data, 'isOnline') &&
+        isOptionalTimestamp(data, 'lastSeen') &&
         isOptionalString(data, 'updatedAt', 100) &&
         isValidImageSize(data);
     }
@@ -541,7 +583,9 @@ service cloud.firestore {
             (
               request.auth.uid == memberId &&
               incoming().role == existing().role &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'avatarUrl', 'updatedAt'])
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'position', 'email', 'avatarUrl', 'isOnline', 'lastSeen', 'updatedAt'
+              ])
             )
           );
         allow delete: if isWardAdmin(wardId) && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(memberId);
@@ -563,12 +607,15 @@ service cloud.firestore {
         allow get: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(configId) && wardExists(wardId);
         allow list: if isValidWardId(wardId) && canAccessWardScope(wardId) && existing().wardId == wardId;
         allow create: if isWardAdmin(wardId) && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(configId) &&
-          isValidWardAdminConfig(incoming()) && incoming().id == configId && incoming().wardId == wardId && wardExists(wardId);
+          incoming().id == configId && incoming().wardId == wardId && wardExists(wardId) && (
+            (configId == 'locks' && isValidWardAdminConfig(incoming())) ||
+            (configId == 'app_rules' && isValidWardAppRulesConfig(incoming()))
+          );
         allow update: if isWardAdmin(wardId) && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(configId) &&
-          isValidWardAdminConfig(incoming()) &&
-          incoming().id == configId &&
-          incoming().wardId == wardId &&
-          wardExists(wardId);
+          incoming().id == configId && incoming().wardId == wardId && wardExists(wardId) && (
+            (configId == 'locks' && isValidWardAdminConfig(incoming())) ||
+            (configId == 'app_rules' && isValidWardAppRulesConfig(incoming()))
+          );
         allow delete: if isWardAdmin(wardId) && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(configId) && wardExists(wardId);
       }
 
@@ -596,6 +643,16 @@ service cloud.firestore {
           incoming().wardId == wardId &&
           wardExists(wardId);
         allow delete: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(memoryId) && wardExists(wardId);
+      }
+
+      match /snapshots/{snapshotId} {
+        allow get: if isWardAdmin(wardId) && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(snapshotId) && wardExists(wardId);
+        allow list: if isWardAdmin(wardId) && isValidWardId(wardId) && canAccessWardScope(wardId) && existing().wardId == wardId;
+        allow create: if isWardAdmin(wardId) && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(snapshotId) &&
+          isValidWardSnapshot(incoming()) && incoming().id == snapshotId && incoming().wardId == wardId && wardExists(wardId);
+        allow update: if isWardAdmin(wardId) && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(snapshotId) &&
+          isValidWardSnapshot(incoming()) && incoming().id == snapshotId && incoming().wardId == wardId && wardExists(wardId);
+        allow delete: if isWardAdmin(wardId) && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(snapshotId) && wardExists(wardId);
       }
     }
 

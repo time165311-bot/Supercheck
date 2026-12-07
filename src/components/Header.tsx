@@ -276,10 +276,10 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={onOpenBarcodeScan}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 text-xs font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap"
                   title="สแกนบาร์โค้ดด่วน"
                 >
-                  <Barcode className="w-3.5 h-3.5 text-blue-600 dark:text-[#A8C7FA]" />
+                  <Barcode className="w-3.5 h-3.5 text-slate-600 dark:text-zinc-300" />
                   <span>สแกน</span>
                 </button>
               )}
@@ -292,10 +292,10 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 type="button"
                 onClick={onOpenReport}
-                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-[#A8C7FA]/15 dark:hover:bg-[#A8C7FA]/25 text-blue-700 dark:text-[#A8C7FA] border border-blue-200/80 dark:border-[#A8C7FA]/30 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 text-xs font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0"
                 title="พรีวิวรายงาน (PDF)"
               >
-                <FileText className="w-4 h-4 shrink-0" />
+                <FileText className="w-3.5 h-3.5 text-slate-600 dark:text-zinc-300 shrink-0" />
                 <span>รายงาน PDF</span>
               </button>
             )}
@@ -305,20 +305,20 @@ export const Header: React.FC<HeaderProps> = ({
                 href={sheetUrl.trim()}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-[#81C995] border border-emerald-500/25 dark:border-emerald-500/30 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 text-xs font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0"
                 title="เปิด Google Sheets"
               >
-                <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                <FileSpreadsheet className="w-3.5 h-3.5 text-slate-600 dark:text-zinc-300 shrink-0" />
                 <span>Google Sheets</span>
               </a>
             ) : onOpenSheets ? (
               <button
                 type="button"
                 onClick={onOpenSheets}
-                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-[#81C995] border border-emerald-500/25 dark:border-emerald-500/30 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700 text-xs font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0"
                 title="เปิด Google Sheets"
               >
-                <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                <FileSpreadsheet className="w-3.5 h-3.5 text-slate-600 dark:text-zinc-300 shrink-0" />
                 <span>Google Sheets</span>
               </button>
             ) : null)}
@@ -375,14 +375,14 @@ export const Header: React.FC<HeaderProps> = ({
       {/* RIGHT SLIDE-OVER DRAWER BACKDROP */}
       {isMenuOpen && (
         <div
-          className="fixed inset-0 z-40 bg-black/50 backdrop-blur-xs transition-opacity duration-300 animate-in fade-in"
+          className="fixed inset-0 z-40 bg-black/50 transition-opacity duration-250 animate-in fade-in"
           onClick={() => setIsMenuOpen(false)}
         />
       )}
 
-      {/* RIGHT SLIDE-OVER DRAWER PANEL (iOS/Android Native Style) */}
+      {/* RIGHT SLIDE-OVER DRAWER PANEL */}
       <aside
-        className={`fixed top-0 right-0 bottom-0 z-50 w-80 sm:w-88 backdrop-blur-md bg-white/85 dark:bg-slate-900/85 border-l border-white/20 dark:border-slate-800/60 shadow-2xl flex flex-col transition-transform duration-300 ease-out select-none ${
+        className={`fixed top-0 right-0 bottom-0 z-50 w-80 sm:w-88 bg-white dark:bg-[#18191a] border-l border-slate-200 dark:border-zinc-800 shadow-2xl flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] will-change-transform select-none ${
           isMenuOpen ? 'translate-x-0' : 'translate-x-full'
         }`}
       >
@@ -438,7 +438,7 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 type="button"
                 onClick={() => setMenuView('friends')}
-                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-all cursor-pointer group active:scale-[0.98]"
+                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-colors duration-150 cursor-pointer group active:scale-[0.98]"
               >
                 <div className="flex items-center gap-3.5">
                   <div className="w-9 h-9 rounded-full bg-[#e4e6eb] dark:bg-[#3a3b3c] text-[#050505] dark:text-white flex items-center justify-center transition-colors group-hover:bg-[#d8dadf] dark:group-hover:bg-[#4e4f50]">
@@ -499,7 +499,7 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 type="button"
                 onClick={() => setMenuView('settings')}
-                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-all cursor-pointer group active:scale-[0.98]"
+                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-colors duration-150 cursor-pointer group active:scale-[0.98]"
               >
                 <div className="flex items-center gap-3.5">
                   <div className="w-9 h-9 rounded-full bg-[#e4e6eb] dark:bg-[#3a3b3c] text-[#050505] dark:text-white flex items-center justify-center transition-colors group-hover:bg-[#d8dadf] dark:group-hover:bg-[#4e4f50]">
@@ -521,7 +521,7 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 type="button"
                 onClick={() => setMenuView('firebase')}
-                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-all cursor-pointer group active:scale-[0.98]"
+                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-colors duration-150 cursor-pointer group active:scale-[0.98]"
               >
                 <div className="flex items-center gap-3.5">
                   <div className="w-9 h-9 rounded-full bg-blue-50 dark:bg-blue-500/10 text-blue-500 flex items-center justify-center">
@@ -549,7 +549,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={() => setMenuView('security')}
-                  className="w-full px-3 py-2.5 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-all cursor-pointer group active:scale-[0.98]"
+                  className="w-full px-3 py-2.5 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-colors duration-150 cursor-pointer group active:scale-[0.98]"
                 >
                   <div className="flex items-center gap-3.5">
                     <div className="w-9 h-9 rounded-full bg-[#e4e6eb] dark:bg-[#3a3b3c] text-[#050505] dark:text-white flex items-center justify-center transition-colors group-hover:bg-[#d8dadf] dark:group-hover:bg-[#4e4f50]">
@@ -570,7 +570,7 @@ export const Header: React.FC<HeaderProps> = ({
                       onLogout();
                       setIsMenuOpen(false);
                     }}
-                    className="w-full px-3 py-2.5 rounded-2xl hover:bg-rose-50 dark:hover:bg-rose-950/20 text-[#050505] dark:text-[#e4e6eb] flex items-center justify-between gap-3 text-left transition-all cursor-pointer group active:scale-[0.98]"
+                    className="w-full px-3 py-2.5 rounded-2xl hover:bg-rose-50 dark:hover:bg-rose-950/20 text-[#050505] dark:text-[#e4e6eb] flex items-center justify-between gap-3 text-left transition-colors duration-150 cursor-pointer group active:scale-[0.98]"
                   >
                     <div className="flex items-center gap-3.5">
                       <div className="w-9 h-9 rounded-full bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 flex items-center justify-center group-hover:bg-rose-100 dark:group-hover:bg-rose-900/50">
@@ -684,7 +684,7 @@ export const Header: React.FC<HeaderProps> = ({
                   return (
                     <div
                       key={u.id || u.username}
-                      className="p-3 rounded-2xl bg-[#f0f2f5]/70 hover:bg-[#f0f2f5] dark:bg-[#18191a]/80 dark:hover:bg-[#18191a] border border-[#e4e6eb] dark:border-[#3a3b3c] flex items-center justify-between gap-3 transition-all cursor-pointer"
+                      className="p-3 rounded-2xl bg-[#f0f2f5]/70 hover:bg-[#f0f2f5] dark:bg-[#18191a]/80 dark:hover:bg-[#18191a] border border-[#e4e6eb] dark:border-[#3a3b3c] flex items-center justify-between gap-3 transition-colors duration-150 cursor-pointer"
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <div className="relative shrink-0">
@@ -814,7 +814,7 @@ export const Header: React.FC<HeaderProps> = ({
                       }, 800);
                     }
                   }}
-                  className="w-full py-3 rounded-2xl bg-accent hover:bg-accent-hover text-white font-bold text-sm transition-all shadow-xs flex items-center justify-center gap-2 active:scale-95 disabled:opacity-50"
+                  className="w-full py-3 rounded-2xl bg-accent hover:bg-accent-hover text-white font-bold text-sm transition-colors duration-150 shadow-xs flex items-center justify-center gap-2 active:scale-95 disabled:opacity-50"
                 >
                   {isSettingsSaving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
                   <span>{isSettingsSaving ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่า'}</span>
@@ -839,7 +839,7 @@ export const Header: React.FC<HeaderProps> = ({
                       key={c.id}
                       type="button"
                       onClick={() => onSetAccentColor?.(c.id)}
-                      className={`h-11 rounded-2xl flex items-center justify-center transition-all active:scale-90 border-2 relative ${
+                      className={`h-11 rounded-2xl flex items-center justify-center transition-colors duration-150 active:scale-90 border-2 relative ${
                         accentColor === c.id 
                           ? 'border-white dark:border-[#242526] ring-2 ring-accent ring-offset-2 dark:ring-offset-[#242526] shadow-lg' 
                           : 'border-transparent hover:scale-105'

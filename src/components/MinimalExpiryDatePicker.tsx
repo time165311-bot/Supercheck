@@ -77,6 +77,9 @@ export interface MinimalExpiryDatePickerProps {
   showQuickPresets?: boolean;
   className?: string;
   disabled?: boolean;
+  resetKey?: string | number;
+  inverted?: boolean;
+  hideInlineClear?: boolean;
 }
 
 export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = ({
@@ -88,8 +91,15 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
   showQuickPresets = true,
   className = '',
   disabled = false,
+  resetKey,
+  inverted = false,
+  hideInlineClear = false,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+
+  useEffect(() => {
+    setIsOpen(false);
+  }, [resetKey]);
   const pickerId = useId();
   useHistoryLayer({
     id: `datepicker:${pickerId}`,
@@ -271,7 +281,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
   return (
     <div className={`space-y-2 ${className}`}>
       {/* Trigger Row */}
-      <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-center gap-1.5 min-w-0 flex-nowrap">
         <button
           ref={triggerRef}
           type="button"
@@ -284,40 +294,66 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
           } border ${
             isOpen
               ? 'border-blue-500 ring-2 ring-blue-500/20'
+              : inverted
+              ? 'border-zinc-700 hover:border-blue-400 dark:border-zinc-300 dark:hover:border-blue-500'
               : 'border-slate-300 dark:border-white/10 hover:border-blue-400 dark:hover:border-white/25'
-          } bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] font-bold`}
+          } ${
+            inverted
+              ? 'bg-zinc-800 text-white dark:bg-zinc-50 dark:text-zinc-900 inspector-light-surface'
+              : 'bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3]'
+          } font-bold`}
           title="คลิกเพื่อเลือกวันหมดอายุ"
         >
-          <div className="flex items-center gap-2 min-w-0 flex-1">
+          <div className="flex items-center gap-2 min-w-0 flex-1 pointer-events-none">
             <Calendar
               size={compact ? 13 : 15}
-              className="text-blue-500 dark:text-[#A8C7FA] shrink-0"
+              className={
+                inverted
+                  ? 'text-blue-400 dark:text-blue-600 shrink-0 pointer-events-none'
+                  : 'text-blue-500 dark:text-[#A8C7FA] shrink-0 pointer-events-none'
+              }
             />
             {displayDmy ? (
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="tabular-nums tracking-tight whitespace-nowrap text-slate-900 dark:text-white">
+                <span
+                  className={`tabular-nums tracking-tight whitespace-nowrap ${
+                    inverted ? 'text-white dark:text-zinc-900' : 'text-slate-900 dark:text-white'
+                  }`}
+                >
                   {displayDmy}
                 </span>
                 <span
                   className={`shrink-0 rounded-md font-bold whitespace-nowrap ${
                     compact ? 'px-1.5 py-0.5 text-[9.5px]' : 'px-2 py-0.5 text-[10.5px]'
-                  } bg-blue-500/12 text-blue-700 dark:bg-[#A8C7FA]/15 dark:text-[#A8C7FA] border border-blue-500/20`}
+                  } ${
+                    inverted
+                      ? 'bg-blue-500/25 text-blue-200 border border-blue-400/40 dark:bg-blue-100 dark:text-blue-700 dark:border-blue-300'
+                      : 'bg-blue-500/12 text-blue-700 dark:bg-[#A8C7FA]/15 dark:text-[#A8C7FA] border border-blue-500/20'
+                  }`}
                 >
                   {displayThai}
                 </span>
               </div>
             ) : (
-              <span className="text-slate-400 dark:text-[#8E918F] font-medium truncate">
+              <span
+                className={`font-medium truncate ${
+                  inverted ? 'text-zinc-400 dark:text-zinc-500' : 'text-slate-400 dark:text-[#8E918F]'
+                }`}
+              >
                 {placeholder}
               </span>
             )}
           </div>
-          <span className="text-[10px] text-slate-400 dark:text-[#8E918F] shrink-0">
+          <span
+            className={`text-[10px] shrink-0 pointer-events-none ${
+              inverted ? 'text-zinc-400 dark:text-zinc-500' : 'text-slate-400 dark:text-[#8E918F]'
+            }`}
+          >
             {isOpen ? '▲' : '▼'}
           </span>
         </button>
 
-        {onClear && activeNormalizedIso && !disabled && (
+        {onClear && activeNormalizedIso && !disabled && !hideInlineClear && (
           <button
             type="button"
             onClick={() => {
@@ -326,10 +362,14 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
             }}
             className={`${
               compact ? 'w-8 h-8 rounded-lg' : 'w-10.5 h-10.5 rounded-xl'
-            } shrink-0 flex items-center justify-center border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#282A2C] text-slate-500 dark:text-[#8E918F] hover:bg-rose-500/15 hover:text-rose-500 hover:border-rose-500/30 transition cursor-pointer`}
+            } shrink-0 flex items-center justify-center border transition cursor-pointer ${
+              inverted
+                ? 'border-zinc-700 bg-zinc-800 text-zinc-300 hover:bg-rose-500/20 hover:text-rose-300 dark:border-zinc-300 dark:bg-zinc-200 dark:text-zinc-700 dark:hover:bg-rose-100 dark:hover:text-rose-600'
+                : 'border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#282A2C] text-slate-500 dark:text-[#8E918F] hover:bg-rose-500/15 hover:text-rose-500 hover:border-rose-500/30'
+            }`}
             title="ล้างวันที่หมดอายุ"
           >
-            <X size={compact ? 13 : 15} />
+            <X size={compact ? 13 : 15} className="pointer-events-none" />
           </button>
         )}
       </div>
@@ -365,7 +405,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
       {isOpen &&
         typeof document !== 'undefined' &&
         createPortal(
-          <div className="fixed inset-0 z-[9999] pointer-events-auto">
+          <div data-exp-picker-portal="true" className="fixed inset-0 z-[9999] pointer-events-auto">
             {/* Subtle invisible/dimmed backdrop for click-outside on mobile & desktop */}
             <div
               className="fixed inset-0 bg-black/35 sm:bg-black/20 backdrop-blur-[1px]"

@@ -4,7 +4,12 @@ import { BottomBar } from './components/BottomBar';
 import { OfficialReportModal, OfficialReportItemRow } from './components/OfficialReportModal';
 import { ImageModal } from './components/ImageModal';
 import { HaAuditReportModal } from './components/HaAuditReportModal';
-import { AdminCenterModal, WardBackupPayload } from './components/AdminCenterModal';
+import {
+  AdminCenterModal,
+  WardBackupPayload,
+  MasterDataRowEdit,
+  MasterDataBulkImportInput,
+} from './components/AdminCenterModal';
 import { logAuditEvent, archiveDeletedItemToTrash } from './services/auditLogger';
 import { BarcodeScannerModal } from './components/BarcodeScannerModal';
 import { NotificationModal } from './components/NotificationModal';
@@ -22,6 +27,7 @@ import { GoogleSheetsSettings } from './components/GoogleSheetsSettings';
 import { AuraAssistant } from './components/AuraAssistant';
 import { ChannelSelectorModal } from './components/ChannelSelectorModal';
 import { PinUnlockModal } from './components/PinUnlockModal';
+import { WardMembersPanel } from './components/WardMembersPanel';
 import { useDataContext } from './context/DataContext';
 import { getRealTargetCheckValue, parseExpDateObj } from './utils/itemUtils';
 import { calculateOverallInventoryStats, isValidInventoryItem } from './utils/inventoryStats';
@@ -48,6 +54,7 @@ import { useAuth } from './hooks/useAuth';
 import { useAuraActions, normalizeCheckResultStatus } from './hooks/useAuraActions';
 import { useScanner } from './hooks/useScanner';
 import { useNavigationHistoryRoot, useHistoryLayer } from './hooks/useNavigationHistory';
+import { formatWardMemberPresence } from './utils/timeFormat';
 export { compressImageToBase64 } from './utils/imageCompressor';
 
 import {
@@ -109,9 +116,10 @@ import {
   Cloud,
   ArrowLeft,
   Bell,
-  User as UserIcon,
   LogOut,
   Settings,
+  Search,
+  Users,
 } from 'lucide-react';
 
 import {
@@ -149,6 +157,11 @@ export default function App() {
     pinConfig,
     wardPermissionLocks,
     updatePermissionLocks,
+    wardAppRules,
+    updateWardAppRules,
+    wardSnapshots,
+    recordWardSnapshot,
+    removeWardMember,
     trashItems,
     wardMembers,
     canAccessAdmin,
@@ -500,8 +513,8 @@ export default function App() {
   // Guest Mode Notice Banner
   const [isGuestBannerVisible, setIsGuestBannerVisible] = useState<boolean>(true);
   
-  // Firebase Connectivity Test
-  const [drawerView, setDrawerView] = useState<'main' | 'cloud'>('main');
+  // Firebase Connectivity Test & Drawer Navigation View
+  const [drawerView, setDrawerView] = useState<'main' | 'cloud' | 'friends'>('main');
   const [isTestingFirebase, setIsTestingFirebase] = useState(false);
   const [firebaseTestResult, setFirebaseTestResult] = useState<CloudConnectivityResult | null>(null);
 
@@ -690,13 +703,32 @@ export default function App() {
     }
   }, [isDrawerOpen, drawerView, fetchStorageUsage]);
 
+  const [drawerNowMs, setDrawerNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    if (!isDrawerOpen) return;
+    setDrawerNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setDrawerNowMs(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [isDrawerOpen]);
+
+  const activePresenceUid = firebaseUser?.uid || auth.currentUser?.uid || currentUser?.uid || null;
+  const wardOnlineCount = useMemo(() => {
+    if (!wardMembers || wardMembers.length === 0) {
+      return activePresenceUid ? 1 : 0;
+    }
+    return wardMembers.filter(
+      (m) => formatWardMemberPresence(m, activePresenceUid, drawerNowMs).isOnline
+    ).length;
+  }, [wardMembers, activePresenceUid, drawerNowMs]);
+
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isSheetsAccordionOpen, setIsSheetsAccordionOpen] = useState(false);
   const [isRoomDrawerOpen, setIsRoomDrawerOpen] = useState(false);
 
   // Scroll & Mobile History Management Refs
-  const mainScrollRef = useRef<HTMLElement>(null);
   const lastScrollTopRef = useRef<number>(0);
   const scrollAnchorTopRef = useRef<number>(0);
   const scrollDirectionRef = useRef<'up' | 'down' | null>(null);
@@ -823,6 +855,7 @@ export default function App() {
     setSelectedRoomId(null);
     if (newView !== currentView) {
       setCurrentView(newView);
+      setSubViewSearchQuery('');
       lastScrollTopRef.current = 0;
       scrollAnchorTopRef.current = 0;
       scrollDirectionRef.current = null;
@@ -832,7 +865,7 @@ export default function App() {
         sessionStorage.setItem(`anesthesia_scroll_${newView}`, '0');
       } catch {}
       requestAnimationFrame(() => {
-        mainScrollRef.current?.scrollTo({ top: 0 });
+        window.scrollTo({ top: 0 });
       });
     }
   };
@@ -849,6 +882,7 @@ export default function App() {
   const handleUiBackToHome = () => {
     clearLingeringSubModals();
     setSelectedRoomId(null);
+    setSubViewSearchQuery('');
     setCurrentView('home');
     lastScrollTopRef.current = 0;
     scrollAnchorTopRef.current = 0;
@@ -856,13 +890,22 @@ export default function App() {
     setIsBottomBarVisible(true);
     setIsTopHeaderVisible(true);
     requestAnimationFrame(() => {
-      mainScrollRef.current?.scrollTo({ top: 0 });
+      window.scrollTo({ top: 0 });
     });
   };
 
   // Bottom Navigation Bar, Sticky Top Header, and Modal state management
   const [isBottomBarVisible, setIsBottomBarVisible] = useState<boolean>(true);
   const [isTopHeaderVisible, setIsTopHeaderVisible] = useState<boolean>(true);
+  const [subViewSearchQuery, setSubViewSearchQuery] = useState<string>('');
+  const [subViewFilterHost, setSubViewFilterHost] = useState<HTMLDivElement | null>(null);
+  const [subViewActionsHost, setSubViewActionsHost] = useState<HTMLDivElement | null>(null);
+  const handleSubViewFilterHostRef = useCallback((el: HTMLDivElement | null) => {
+    setSubViewFilterHost(el);
+  }, []);
+  const handleSubViewActionsHostRef = useCallback((el: HTMLDivElement | null) => {
+    setSubViewActionsHost(el);
+  }, []);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(false);
   const [isExternalModalOpen, setIsExternalModalOpen] = useState<boolean>(false);
   const contentRef = React.useRef<HTMLDivElement>(null);
@@ -872,8 +915,8 @@ export default function App() {
     const timer = setTimeout(() => {
       try {
         const savedScroll = Number(sessionStorage.getItem(`anesthesia_scroll_${currentView}`) || '0');
-        if (savedScroll > 0 && mainScrollRef.current) {
-          mainScrollRef.current.scrollTo({ top: savedScroll });
+        if (savedScroll > 0) {
+          window.scrollTo({ top: savedScroll });
           lastScrollTopRef.current = savedScroll;
           scrollAnchorTopRef.current = savedScroll;
         }
@@ -883,20 +926,17 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleMainScroll = (e: React.UIEvent<HTMLElement>) => {
-    const el = e.currentTarget;
-
-    if (scrollRafRef.current === null) {
+  // Native window scroll listener for smooth hide-on-scroll header & bottom bar
+  useEffect(() => {
+    const handleWindowScroll = () => {
+      if (scrollRafRef.current !== null) return;
       scrollRafRef.current = window.requestAnimationFrame(() => {
         scrollRafRef.current = null;
-        if (!el) return;
-
-        const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
-        const currentTop = Math.max(0, Math.min(el.scrollTop, maxScroll));
+        const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        const currentTop = Math.max(0, Math.min(window.scrollY || window.pageYOffset || 0, maxScroll));
         const stepDelta = currentTop - lastScrollTopRef.current;
         lastScrollTopRef.current = currentTop;
 
-        // Ignore elastic overscroll bounce at very bottom
         const isAtBottomBounce = maxScroll > 40 && currentTop >= maxScroll - 4;
 
         if (currentTop <= 16) {
@@ -930,15 +970,18 @@ export default function App() {
         }
         scrollStopTimerRef.current = setTimeout(() => {
           try {
-            sessionStorage.setItem(`anesthesia_scroll_${currentView}`, String(Math.round(el.scrollTop)));
+            sessionStorage.setItem(
+              `anesthesia_scroll_${currentView}`,
+              String(Math.round(window.scrollY || window.pageYOffset || 0))
+            );
           } catch {}
         }, 450);
       });
-    }
-  };
+    };
 
-  useEffect(() => {
+    window.addEventListener('scroll', handleWindowScroll, { passive: true });
     return () => {
+      window.removeEventListener('scroll', handleWindowScroll);
       if (scrollRafRef.current !== null) {
         cancelAnimationFrame(scrollRafRef.current);
       }
@@ -946,7 +989,7 @@ export default function App() {
         clearTimeout(scrollStopTimerRef.current);
       }
     };
-  }, []);
+  }, [currentView]);
 
   // Listen for modal state changes from child components
   useEffect(() => {
@@ -1162,7 +1205,7 @@ export default function App() {
             currentUser,
           });
         }
-      }, 60);
+      }, 1200);
     },
     [activeChannelId, currentUser]
   );
@@ -1352,14 +1395,52 @@ export default function App() {
     const isResetToUnchecked = (result as string) === '' || (isMassAction && customValue === '');
     const normalizedResult = isResetToUnchecked ? '' : normalizeCheckResultStatus(result);
 
+    const hasIssueInVal = (v: unknown): boolean => {
+      const s = String(v ?? '').trim();
+      if (!s) return false;
+      return s === '0' || s === '✗' || s.split(',').some((p) => p.trim() === '0' || p.trim() === '✗');
+    };
+    const matchesStatusVal = (
+      raw: string | undefined,
+      status: 'ปกติ' | 'ผิดปกติ',
+      expectedTarget?: string
+    ): boolean => {
+      const trimmed = String(raw ?? '').trim();
+      if (!trimmed) return false;
+      if (status === 'ปกติ') {
+        return (expectedTarget !== undefined && trimmed === expectedTarget) || trimmed === '1' || trimmed === '✓';
+      }
+      return (expectedTarget !== undefined && trimmed === expectedTarget) || trimmed === '0' || trimmed === '✗';
+    };
+
     // Compute old vs next status cleanly outside React state updater so audit logging runs once
     const prevCategory = globalChecks[categoryOrRoomId] || {};
     const prevExisting = prevCategory[itemKey] || { result: '', weekVals: {} };
     let auditNextResult: 'ปกติ' | 'ผิดปกติ' | '' = '';
-    if (isResetToUnchecked) {
-      auditNextResult = '';
+    if (isResetToUnchecked || (customValue !== undefined && String(customValue).trim() === '')) {
+      if (week !== undefined) {
+        const remainingPreview = Object.entries(prevExisting.weekVals || {})
+          .filter(([wkKey, val]) => Number(wkKey) !== week && val !== undefined && String(val).trim() !== '')
+          .map(([, val]) => val);
+        auditNextResult =
+          remainingPreview.length === 0 ? '' : remainingPreview.some(hasIssueInVal) ? 'ผิดปกติ' : 'ปกติ';
+      } else {
+        auditNextResult = '';
+      }
     } else if (isMassAction) {
       auditNextResult = normalizedResult as 'ปกติ' | 'ผิดปกติ';
+    } else if (week !== undefined && customValue === undefined) {
+      const prevWeekVal = prevExisting.weekVals?.[week];
+      const alreadyMatching = matchesStatusVal(prevWeekVal, normalizedResult as 'ปกติ' | 'ผิดปกติ');
+      if (alreadyMatching) {
+        const remainingPreview = Object.entries(prevExisting.weekVals || {})
+          .filter(([wkKey, val]) => Number(wkKey) !== week && val !== undefined && String(val).trim() !== '')
+          .map(([, val]) => val);
+        auditNextResult =
+          remainingPreview.length === 0 ? '' : remainingPreview.some(hasIssueInVal) ? 'ผิดปกติ' : 'ปกติ';
+      } else {
+        auditNextResult = normalizedResult as 'ปกติ' | 'ผิดปกติ';
+      }
     } else {
       auditNextResult = (prevExisting?.result === normalizedResult ? '' : normalizedResult) as 'ปกติ' | 'ผิดปกติ' | '';
     }
@@ -1376,7 +1457,7 @@ export default function App() {
     setGlobalChecks((prev) => {
       const currentCategory = prev[categoryOrRoomId] || {};
       const existing = currentCategory[itemKey] || { result: '', weekVals: {} };
-      
+
       let nextResult: 'ปกติ' | 'ผิดปกติ' | '';
       if (isResetToUnchecked) {
         nextResult = '';
@@ -1386,7 +1467,7 @@ export default function App() {
         nextResult = (existing?.result === normalizedResult ? '' : normalizedResult) as 'ปกติ' | 'ผิดปกติ' | '';
       }
 
-      let nextWeekVals = { ...(existing.weekVals || {}) };
+      const nextWeekVals = { ...(existing.weekVals || {}) };
       if (week !== undefined) {
         if (isResetToUnchecked) {
           delete nextWeekVals[week];
@@ -1396,37 +1477,48 @@ export default function App() {
           if (remainingVals.length === 0) {
             nextResult = '';
           } else {
-            nextResult = remainingVals.some((v) => v === '0' || v === '✗') ? 'ผิดปกติ' : 'ปกติ';
+            nextResult = remainingVals.some(hasIssueInVal) ? 'ผิดปกติ' : 'ปกติ';
           }
         } else if (customValue !== undefined) {
           if (String(customValue).trim() === '') {
             delete nextWeekVals[week];
+            const remainingVals = Object.values(nextWeekVals).filter(
+              (v) => v !== undefined && String(v).trim() !== ''
+            );
+            nextResult =
+              remainingVals.length === 0 ? '' : remainingVals.some(hasIssueInVal) ? 'ผิดปกติ' : 'ปกติ';
           } else {
             nextWeekVals[week] = customValue;
+            const remainingVals = Object.values(nextWeekVals).filter(
+              (v) => v !== undefined && String(v).trim() !== ''
+            );
+            nextResult =
+              remainingVals.length === 0 ? '' : remainingVals.some(hasIssueInVal) ? 'ผิดปกติ' : 'ปกติ';
           }
         } else {
           // If no custom value provided, attempt to find the item to get its real target quantity
           let targetVal = normalizedResult === 'ปกติ' ? '1' : '0';
-          
+
           if (normalizedResult === 'ปกติ') {
             const config = lists[categoryOrRoomId as 'bag' | 'cart'];
             if (config && config.groups) {
               let foundItem: EquipmentItem | undefined;
               Object.entries(config.groups).forEach(([groupName, groupItems]) => {
                 if (foundItem) return;
-                const match = groupItems.find((it, idx) => 
-                  it.id === itemKey || 
-                  `${categoryOrRoomId}_${groupName}_${idx}` === itemKey ||
-                  (it.category && `${categoryOrRoomId}_${it.category}_${idx}` === itemKey)
+                const match = groupItems.find(
+                  (it, idx) =>
+                    it.id === itemKey ||
+                    `${categoryOrRoomId}_${groupName}_${idx}` === itemKey ||
+                    (it.category && `${categoryOrRoomId}_${it.category}_${idx}` === itemKey)
                 );
                 if (match) foundItem = match;
               });
-              
+
               if (foundItem) {
                 targetVal = getRealTargetCheckValue(foundItem);
               }
             } else if (equipment[categoryOrRoomId]) {
-              const match = equipment[categoryOrRoomId].find(it => it.id === itemKey);
+              const match = equipment[categoryOrRoomId].find((it) => it.id === itemKey);
               if (match) targetVal = getRealTargetCheckValue(match);
             }
           }
@@ -1434,19 +1526,21 @@ export default function App() {
           if (isMassAction) {
             nextWeekVals[week] = targetVal;
           } else {
-            // Toggle logic for single clicks
-            if (existing.weekVals?.[week] === targetVal) {
+            // True toggle logic for single clicks (handles legacy '✓'/'1' and '✗'/'0' equivalence)
+            if (matchesStatusVal(existing.weekVals?.[week], normalizedResult as 'ปกติ' | 'ผิดปกติ', targetVal)) {
               delete nextWeekVals[week];
               const remainingVals = Object.values(nextWeekVals).filter(
                 (v) => v !== undefined && String(v).trim() !== ''
               );
-              nextResult = remainingVals.length === 0
-                ? ''
-                : remainingVals.some((v) => v === '0' || v === '✗')
-                ? 'ผิดปกติ'
-                : 'ปกติ';
+              nextResult =
+                remainingVals.length === 0 ? '' : remainingVals.some(hasIssueInVal) ? 'ผิดปกติ' : 'ปกติ';
             } else {
               nextWeekVals[week] = targetVal;
+              const remainingVals = Object.values(nextWeekVals).filter(
+                (v) => v !== undefined && String(v).trim() !== ''
+              );
+              nextResult =
+                remainingVals.length === 0 ? '' : remainingVals.some(hasIssueInVal) ? 'ผิดปกติ' : 'ปกติ';
             }
           }
         }
@@ -1457,7 +1551,7 @@ export default function App() {
         result: nextResult,
         weekVals: nextWeekVals,
       };
-      if (isResetToUnchecked && nextResult === '') {
+      if (nextResult === '') {
         updatedItemState.val = '';
         updatedItemState.note = '';
       }
@@ -1515,6 +1609,35 @@ export default function App() {
         setStored(getChannelChecksKey(activeChannelId), updatedGlobal);
         return updatedGlobal;
       });
+    });
+  };
+  // Atomic Instant Pass All Checks for a specific week in 0.05 seconds (Batch Update)
+  const handlePassAllEmergencyWeek = (
+    type: 'bag' | 'cart' | 'ambulance' | 'drug' | string,
+    week: number,
+    itemTargets: Array<{ itemKey: string; passVal: string }>
+  ) => {
+    setGlobalChecks((prev) => {
+      const currentCategory = prev[type] || {};
+      const updatedCategory: Record<string, CheckItemState> = { ...currentCategory };
+
+      itemTargets.forEach(({ itemKey, passVal }) => {
+        const existing = updatedCategory[itemKey] || { result: '', weekVals: {} };
+        const nextWeekVals = { ...(existing.weekVals || {}), [week]: passVal || '1' };
+        updatedCategory[itemKey] = {
+          ...existing,
+          result: 'ปกติ',
+          weekVals: nextWeekVals,
+        };
+      });
+
+      const updatedGlobal = {
+        ...prev,
+        [type]: updatedCategory,
+      };
+
+      setStored(getChannelChecksKey(activeChannelId), updatedGlobal);
+      return updatedGlobal;
     });
   };
 
@@ -2480,12 +2603,30 @@ export default function App() {
     [activeChannelId, currentUser, updateChannelData]
   );
 
-  // 📥 Import Validated JSON Backup from Admin Control Center
+  // 📥 Import Validated JSON / Excel Backup from Admin Control Center
   const handleImportBackupJson = useCallback(
     async (payload: WardBackupPayload): Promise<{ ok: boolean; message: string }> => {
       const channelId = resolveWardId(activeChannelId);
       const isMaster = isDefaultWard(channelId);
       const chKeys = getChannelStorageKeys(channelId);
+
+      // Capture recovery snapshot before overwriting ward data
+      try {
+        const preSnap = {
+          id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          label: 'ก่อนนำเข้าไฟล์สำรองข้อมูล',
+          createdAt: new Date().toISOString(),
+          channelId,
+          drugs: JSON.parse(JSON.stringify(drugs)),
+          equipment: JSON.parse(JSON.stringify(equipment)),
+          lists: JSON.parse(JSON.stringify(lists)),
+          globalChecks: JSON.parse(JSON.stringify(globalChecks)),
+          emergencyWeekDates: JSON.parse(JSON.stringify(emergencyWeekDates)),
+        };
+        await recordWardSnapshot(preSnap, currentUser?.displayName || currentUser?.name || 'Admin');
+      } catch {
+        // non-blocking
+      }
 
       try {
         const nextDrugs = Array.isArray(payload.drugs) ? payload.drugs : [];
@@ -2601,6 +2742,26 @@ export default function App() {
     const isMaster = isDefaultWard(channelId);
     const standardBagList = buildStandard22BagListConfig();
 
+    // Capture recovery snapshot before resetting bag
+    try {
+      await recordWardSnapshot(
+        {
+          id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          label: 'ก่อนรีเซ็ตกระเป๋าฉุกเฉิน 22 รายการ',
+          createdAt: new Date().toISOString(),
+          channelId,
+          drugs: JSON.parse(JSON.stringify(drugs)),
+          equipment: JSON.parse(JSON.stringify(equipment)),
+          lists: JSON.parse(JSON.stringify(lists)),
+          globalChecks: JSON.parse(JSON.stringify(globalChecks)),
+          emergencyWeekDates: JSON.parse(JSON.stringify(emergencyWeekDates)),
+        },
+        currentUser?.displayName || currentUser?.name || 'Admin'
+      );
+    } catch {
+      // non-blocking
+    }
+
     const res = await resetWardEmergencyBagWithWriteBatch(channelId, standardBagList);
     if (!res.ok) {
       return {
@@ -2654,12 +2815,25 @@ export default function App() {
       deletedCount: res.deletedCount,
       writtenCount: res.writtenCount,
     };
-  }, [activeChannelId, canEditStructure, currentUser, reRenderData, triggerGameToast, updateChannelData]);
+  }, [
+    activeChannelId,
+    canEditStructure,
+    currentUser,
+    drugs,
+    emergencyWeekDates,
+    equipment,
+    globalChecks,
+    lists,
+    reRenderData,
+    recordWardSnapshot,
+    triggerGameToast,
+    updateChannelData,
+  ]);
 
   // Calculate Expiry Alerts (Strict Asia/Bangkok UTC+7 + Buddhist Era normalization + Sub-item subExps)
   const expiryAlerts = useMemo<ExpiryAlertItem[]>(() => {
-    return getAllExpiryAlerts(lists, 90);
-  }, [lists]);
+    return getAllExpiryAlerts(lists, wardAppRules.expiryAlertDays || 90);
+  }, [lists, wardAppRules.expiryAlertDays]);
 
   const [alertSyncTick, setAlertSyncTick] = useState(0);
   useEffect(() => {
@@ -3186,6 +3360,11 @@ export default function App() {
     handleRestockRequest,
     handleAttachEquipmentPhotos,
     handleBulkImportEquipment,
+    handleAuraDeduplicate,
+    handleAuraRemoveExpired,
+    handleAuraRestockDirectItems,
+    handleAuraManageChecks,
+    handleAuraAssignPhotoToItems,
   } = useAuraActions({
     activeChannelId,
     activeChannel,
@@ -3212,6 +3391,309 @@ export default function App() {
     canEditStructure,
     canExportSheets,
   });
+
+  // Unified Snapshot Capture & Admin Master Data Handlers
+  const handleCaptureSystemSnapshot = useCallback(
+    async (label: string) => {
+      const snap = createAuraSnapshot(label);
+      return await recordWardSnapshot(
+        snap,
+        currentUser?.displayName || currentUser?.name || 'Admin'
+      );
+    },
+    [createAuraSnapshot, recordWardSnapshot, currentUser]
+  );
+
+  const handleBatchSaveMasterData = useCallback(
+    async (
+      edits: MasterDataRowEdit[]
+    ): Promise<{ ok: boolean; count: number; message?: string }> => {
+      if (edits.length === 0) return { ok: true, count: 0 };
+      const channelId = resolveWardId(activeChannelId);
+      const isMaster = isDefaultWard(channelId);
+      const chKeys = getChannelStorageKeys(channelId);
+
+      try {
+        await handleCaptureSystemSnapshot(`ก่อนแก้ไขข้อมูลกลาง (${edits.length} รายการ)`);
+
+        const drugEdits = edits.filter((e) => e.categoryType === 'drugs');
+        const roomEdits = edits.filter((e) => e.categoryType === 'room');
+        const listEdits = edits.filter((e) => e.categoryType === 'bag' || e.categoryType === 'cart');
+
+        // 1. Apply drug edits
+        if (drugEdits.length > 0) {
+          const editById = new Map(drugEdits.map((e) => [e.itemId, e]));
+          const nextDrugs = drugs.map((d) => {
+            const ed = editById.get(d.id);
+            if (!ed) return d;
+            const parsedNum = Number(String(ed.qtyText).replace(/[^\d.-]/g, ''));
+            return {
+              ...d,
+              name: ed.name.trim() || d.name,
+              remaining: Number.isFinite(parsedNum) ? Math.max(0, parsedNum) : d.remaining,
+              expDate: ed.expText.trim() || '',
+              exp: ed.expText.trim() || undefined,
+              ...(ed.img !== undefined ? { img: ed.img } : {}),
+            };
+          });
+          setDrugs(nextDrugs);
+          setStored(chKeys.DRUGS, nextDrugs);
+          if (isMaster) setStored(STORAGE_KEYS.DRUGS, nextDrugs);
+          await saveChannelBatchDrugsToFirebase(channelId, nextDrugs).catch(() => {});
+        }
+
+        // 2. Apply room equipment edits
+        if (roomEdits.length > 0) {
+          const updatedRoomItemsToPush: EquipmentItem[] = [];
+          const nextEq: Record<string, EquipmentItem[]> = { ...equipment };
+          roomEdits.forEach((ed) => {
+            const arr = Array.isArray(nextEq[ed.groupOrRoom]) ? [...nextEq[ed.groupOrRoom]] : [];
+            const idx = arr.findIndex(
+              (it, i) => it.id === ed.itemId || `${ed.groupOrRoom}_${i}` === ed.itemId
+            );
+            if (idx >= 0) {
+              const updated: EquipmentItem = {
+                ...arr[idx],
+                id: arr[idx].id || ed.itemId,
+                type: 'room',
+                roomId: ed.groupOrRoom,
+                name: ed.name.trim() || arr[idx].name,
+                qty: ed.qtyText.trim() || '1',
+                exp: ed.expText.trim() || undefined,
+                ...(ed.img !== undefined ? { img: ed.img } : {}),
+              };
+              arr[idx] = updated;
+              nextEq[ed.groupOrRoom] = arr;
+              updatedRoomItemsToPush.push(updated);
+            }
+          });
+          setEquipment(nextEq);
+          setStored(chKeys.EQ, nextEq);
+          if (isMaster) setStored(STORAGE_KEYS.EQ, nextEq);
+          if (updatedRoomItemsToPush.length > 0) {
+            await saveChannelBatchEquipmentToFirebase(channelId, updatedRoomItemsToPush).catch(
+              () => {}
+            );
+          }
+        }
+
+        // 3. Apply bag / cart edits
+        if (listEdits.length > 0) {
+          const updatedListItemsToPush: EquipmentItem[] = [];
+          const nextLists: Record<string, ListConfig> = JSON.parse(JSON.stringify(lists || {}));
+          listEdits.forEach((ed) => {
+            const cat = ed.categoryType;
+            const listCfg = nextLists[cat];
+            if (!listCfg?.groups) return;
+            const arr = listCfg.groups[ed.groupOrRoom];
+            if (!Array.isArray(arr)) return;
+            const idx = arr.findIndex(
+              (it, i) => it.id === ed.itemId || `${cat}_${ed.groupOrRoom}_${i}` === ed.itemId
+            );
+            if (idx >= 0) {
+              const updated: EquipmentItem = {
+                ...arr[idx],
+                id: arr[idx].id || ed.itemId,
+                type: cat,
+                category: ed.groupOrRoom,
+                location: ed.groupOrRoom,
+                name: ed.name.trim() || arr[idx].name,
+                qty: ed.qtyText.trim() || '1',
+                exp: ed.expText.trim() || undefined,
+                ...(ed.img !== undefined ? { img: ed.img } : {}),
+              };
+              arr[idx] = updated;
+              updatedListItemsToPush.push(updated);
+            }
+          });
+
+          updateChannelData({ lists: nextLists });
+          if (updatedListItemsToPush.length > 0) {
+            await saveChannelBatchEquipmentToFirebase(channelId, updatedListItemsToPush).catch(
+              () => {}
+            );
+          }
+        }
+
+        void logAuditEvent({
+          action: 'UPDATE',
+          targetCollection: 'master_data',
+          targetId: channelId,
+          itemName: `แก้ไขข้อมูลกลาง ${edits.length} รายการ`,
+          category: 'Admin Center · Master Data',
+          oldValue: '-',
+          newValue: edits
+            .slice(0, 5)
+            .map((e) => e.name)
+            .join(', '),
+          details: { channelId, count: edits.length },
+          currentUser,
+        });
+
+        triggerGameToast(`บันทึกการแก้ไข ${edits.length} รายการเรียบร้อยแล้ว`);
+        return { ok: true, count: edits.length };
+      } catch (err: any) {
+        return { ok: false, count: 0, message: err?.message || 'เกิดข้อผิดพลาดระหว่างบันทึก' };
+      }
+    },
+    [
+      activeChannelId,
+      currentUser,
+      drugs,
+      equipment,
+      handleCaptureSystemSnapshot,
+      lists,
+      triggerGameToast,
+      updateChannelData,
+    ]
+  );
+
+  const handleBulkImportMasterData = useCallback(
+    async (
+      input: MasterDataBulkImportInput
+    ): Promise<{ ok: boolean; count: number; message?: string }> => {
+      if (!input.items || input.items.length === 0) {
+        return { ok: false, count: 0, message: 'ไม่มีรายการที่จะนำเข้า' };
+      }
+      const channelId = resolveWardId(activeChannelId);
+      const isMaster = isDefaultWard(channelId);
+      const chKeys = getChannelStorageKeys(channelId);
+      const nowStamp = Date.now();
+
+      try {
+        await handleCaptureSystemSnapshot(
+          `ก่อนนำเข้าแบบกลุ่ม ${input.items.length} รายการ (${input.categoryType})`
+        );
+
+        if (input.categoryType === 'drugs') {
+          const cat: DrugItem['category'] =
+            input.groupOrRoom === 'quarterly' || input.groupOrRoom === 'adhoc'
+              ? input.groupOrRoom
+              : 'monthly';
+          const todayIso = new Date().toISOString().split('T')[0];
+          const newDrugs: DrugItem[] = input.items.map((it, idx) => {
+            const qtyNum = Number(String(it.qty).replace(/[^\d.-]/g, ''));
+            const safeQty = Number.isFinite(qtyNum) ? Math.max(0, qtyNum) : 1;
+            return {
+              id: `drug_bulk_${nowStamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+              name: it.name,
+              category: cat,
+              remaining: safeQty,
+              receivedDate: todayIso,
+              receivedQty: safeQty,
+              minStock: 5,
+              batchRequest: '',
+              unit: 'amp',
+              expDate: it.exp || '',
+              ...(it.exp ? { exp: it.exp } : {}),
+              note: '',
+            };
+          });
+          const nextDrugs = [...drugs, ...newDrugs];
+          setDrugs(nextDrugs);
+          setStored(chKeys.DRUGS, nextDrugs);
+          if (isMaster) setStored(STORAGE_KEYS.DRUGS, nextDrugs);
+          await persistClearedFlags({ drugsCleared: false }, channelId).catch(() => {});
+          await saveChannelBatchDrugsToFirebase(channelId, newDrugs).catch(() => {});
+        } else if (input.categoryType === 'room') {
+          const roomId = input.groupOrRoom || 'or1';
+          const newEqItems: EquipmentItem[] = input.items.map((it, idx) => ({
+            id: `eq_${roomId}_bulk_${nowStamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+            name: it.name,
+            qty: it.qty || '1',
+            ...(it.exp ? { exp: it.exp } : {}),
+            type: 'room',
+            roomId,
+          }));
+          const nextEq: Record<string, EquipmentItem[]> = {
+            ...equipment,
+            [roomId]: [...(equipment[roomId] || []), ...newEqItems],
+          };
+          setEquipment(nextEq);
+          setStored(chKeys.EQ, nextEq);
+          if (isMaster) setStored(STORAGE_KEYS.EQ, nextEq);
+          await persistClearedFlags({ equipmentCleared: false }, channelId).catch(() => {});
+          await saveChannelBatchEquipmentToFirebase(channelId, newEqItems).catch(() => {});
+        } else {
+          const cat = input.categoryType;
+          const groupName = input.groupOrRoom || 'ทั่วไป';
+          const newItems: EquipmentItem[] = input.items.map((it, idx) => ({
+            id: `${cat}_bulk_${nowStamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+            name: it.name,
+            qty: it.qty || '1',
+            ...(it.exp ? { exp: it.exp } : {}),
+            type: cat,
+            category: groupName,
+            location: groupName,
+          }));
+          const nextLists: Record<string, ListConfig> = JSON.parse(JSON.stringify(lists || {}));
+          const curList = nextLists[cat] || {
+            title: cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน',
+            sheet: cat === 'bag' ? 'กระเป๋า Emergency' : 'รถ Emergency',
+            groups: {},
+          };
+          const groups = { ...(curList.groups || {}) };
+          groups[groupName] = [...(groups[groupName] || []), ...newItems];
+          nextLists[cat] = { ...curList, groups };
+          updateChannelData({
+            lists: nextLists,
+            ...(cat === 'bag' ? { bagCleared: false } : { cartCleared: false }),
+          });
+          await persistClearedFlags(
+            cat === 'bag' ? { bagCleared: false } : { cartCleared: false },
+            channelId
+          ).catch(() => {});
+          await saveChannelBatchEquipmentToFirebase(channelId, newItems).catch(() => {});
+        }
+
+        void logAuditEvent({
+          action: 'ADD',
+          targetCollection: input.categoryType,
+          targetId: channelId,
+          itemName: `นำเข้าแบบกลุ่ม ${input.items.length} รายการ`,
+          category: `Admin Center · Bulk Import (${input.groupOrRoom})`,
+          oldValue: '-',
+          newValue: `${input.items.length} รายการ`,
+          details: { channelId, categoryType: input.categoryType, count: input.items.length },
+          currentUser,
+        });
+
+        triggerGameToast(`นำเข้า ${input.items.length} รายการเรียบร้อยแล้ว`);
+        return { ok: true, count: input.items.length };
+      } catch (err: any) {
+        return { ok: false, count: 0, message: err?.message || 'เกิดข้อผิดพลาดในการนำเข้า' };
+      }
+    },
+    [
+      activeChannelId,
+      currentUser,
+      drugs,
+      equipment,
+      handleCaptureSystemSnapshot,
+      lists,
+      triggerGameToast,
+      updateChannelData,
+    ]
+  );
+
+  const handleQuickDeleteMasterItem = useCallback(
+    async (row: MasterDataRowEdit): Promise<{ ok: boolean; message?: string }> => {
+      try {
+        if (row.categoryType === 'drugs') {
+          const nextDrugs = drugs.filter((d) => d.id !== row.itemId);
+          await executeDrugsChange(nextDrugs);
+        } else if (row.categoryType === 'room') {
+          await executeDeleteRoomEquipment(row.groupOrRoom, row.itemId);
+        } else {
+          await executeDeleteItem(row.categoryType, row.itemId);
+        }
+        return { ok: true, message: `ย้าย "${row.name}" ไปถังขยะแล้ว` };
+      } catch (err: any) {
+        return { ok: false, message: err?.message || 'ไม่สามารถลบรายการได้' };
+      }
+    },
+    [drugs]
+  );
 
     const isSavingReportRef = useRef<boolean>(false);
     const [isSavingReport, setIsSavingReport] = useState<boolean>(false);
@@ -3617,10 +4099,16 @@ export default function App() {
     },
   });
 
-  // Priority 1 (nested panel inside drawer): Cloud sub-view inside drawer
+  // Priority 1 (nested panels inside drawer): Cloud & Ward Members sub-views
   useHistoryLayer({
     id: 'subview:drawer-cloud',
     isOpen: isDrawerOpen && drawerView === 'cloud',
+    priority: 1,
+    onClose: () => setDrawerView('main'),
+  });
+  useHistoryLayer({
+    id: 'subview:drawer-friends',
+    isOpen: isDrawerOpen && drawerView === 'friends',
     priority: 1,
     onClose: () => setDrawerView('main'),
   });
@@ -3722,7 +4210,7 @@ export default function App() {
   return (
     <div
       ref={contentRef}
-      className={`h-dvh w-full max-w-full overflow-x-hidden font-['TH_Sarabun_New','Sarabun',sans-serif] relative transition-colors duration-300 ease-out overflow-hidden flex flex-col ${
+      className={`min-h-dvh w-full max-w-full overflow-x-clip font-['TH_Sarabun_New','Sarabun',sans-serif] relative transition-colors duration-300 ease-out flex flex-col ${
         isDark ? 'bg-[#131314] text-[#E3E3E3]' : 'bg-slate-50 text-slate-900'
       }`}
     >
@@ -3770,156 +4258,111 @@ export default function App() {
         />
       </div>
 
-      {/* MAIN VIEW CONTENT CONTAINER (Single Scroll Container with uniform px-4 & Safe Area bottom padding; omit z-10 so child modals escape cleanly above z-30 bars) */}
-      <main
-        ref={mainScrollRef}
-        onScroll={handleMainScroll}
-        className="relative w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-10 py-4 lg:py-8 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] md:pb-10"
-      >
-        {/* Unified Sub-view Header: Clean Mobile (Back + Title + Bell + Profile) & Full Desktop Actions */}
-        {currentView !== 'home' && (
-          <div
-            aria-hidden={!isTopHeaderVisible}
-            style={{
-              willChange: 'transform, opacity',
-              contain: 'layout style',
-              transform: isTopHeaderVisible ? 'translate3d(0, 0, 0)' : 'translate3d(0, calc(-100% - 20px), 0)',
-              transition: 'transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease',
-            }}
-            className={`sticky top-0 z-30 flex items-center justify-between gap-2.5 bg-white/95 dark:bg-[#1E1F20]/95 px-3 sm:px-4 py-2.5 mb-4 rounded-2xl border border-slate-200 dark:border-white/10 shadow-xs transform-gpu ${
-              isTopHeaderVisible
-                ? 'opacity-100 pointer-events-auto'
-                : 'opacity-0 pointer-events-none'
-            }`}
-          >
-            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+      {/* MAIN VIEW CONTENT CONTAINER (Native Document Scroll + overflow-x-clip so sticky sidebars & headers work cleanly across all viewports) */}
+      <main className="relative w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-6 xl:px-8 py-4 lg:py-6 flex-1 overflow-x-clip pb-28 md:pb-32">
+        {/* Clean Single Sticky Sub-view Header (< หน้าหลัก | Title | Search + Filter Dropdown | W1-W5 + Actions | ≡ Menu Button) */}
+        {currentView !== 'home' && (() => {
+          const isSearchableSubView =
+            currentView === 'drug_check' ||
+            currentView === 'bag_check' ||
+            currentView === 'cart_check' ||
+            currentView === 'ambulance_check';
+          const searchPlaceholder =
+            currentView === 'drug_check'
+              ? 'ค้นหาชื่อยา, สารน้ำ, รหัสบาร์โค้ด...'
+              : 'ค้นหาชื่ออุปกรณ์, รหัส, ตำแหน่ง...';
+          return (
+            <div
+              className={`sticky top-0 z-40 flex items-center justify-between gap-2 flex-wrap xl:flex-nowrap bg-white/95 dark:bg-[#1E1F20]/95 backdrop-blur-md px-3 sm:px-4 py-2 mb-4 rounded-2xl border border-slate-200 dark:border-white/10 shadow-xs transition-opacity duration-200 ${
+                isRoomDrawerOpen || isExternalModalOpen
+                  ? 'opacity-0 pointer-events-none'
+                  : 'opacity-100 pointer-events-auto'
+              }`}
+            >
               <button
                 onClick={handleUiBackToHome}
                 type="button"
-                className="flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-800 dark:text-[#E3E3E3] font-bold text-xs sm:text-sm transition-colors cursor-pointer active:opacity-80 border border-slate-200 dark:border-white/10 shrink-0 whitespace-nowrap"
+                className="order-1 flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-800 dark:text-[#E3E3E3] font-bold text-xs sm:text-sm transition-colors cursor-pointer active:opacity-80 border border-slate-200 dark:border-white/10 shrink-0 whitespace-nowrap"
               >
-                <ChevronLeft className="w-4 h-4 text-blue-600 dark:text-[#A8C7FA] stroke-[2.5]" />
-                <span className="hidden sm:inline">หน้าหลัก</span>
+                <ChevronLeft className="w-4 h-4 text-blue-600 dark:text-[#A8C7FA] stroke-[2.5] pointer-events-none" />
+                <span className="pointer-events-none">หน้าหลัก</span>
               </button>
-              <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800 dark:text-[#E3E3E3] min-w-0 flex-1">
-                <span className="truncate">
-                  {currentView === 'drug_check' && '💊 คลังยาและสารน้ำ'}
-                  {currentView === 'room_check' && '🩺 ครุภัณฑ์ประจำห้องผ่าตัด'}
-                  {currentView === 'bag_check' && '🎒 ตรวจเช็กกระเป๋าฉุกเฉิน'}
-                  {currentView === 'ambulance_check' && '🚑 รถพยาบาลฉุกเฉิน'}
-                  {currentView === 'cart_check' && '🛒 ตรวจเช็กรถฉุกเฉิน'}
-                  {currentView === 'eq_overview' && '📋 ภาพรวมครุภัณฑ์วิสัญญี'}
-                </span>
-              </div>
-            </div>
 
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {/* Desktop Quick Actions Bar (md: and up) */}
-              <div className="hidden md:flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setIsBarcodeScannerOpen(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 text-xs lg:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  title="สแกนบาร์โค้ด / คิวอาร์โค้ด"
-                >
-                  <Barcode className="w-4 h-4 text-blue-600 dark:text-[#A8C7FA] shrink-0" />
-                  <span>สแกน</span>
-                </button>
+              <h1
+                className={`order-2 text-sm sm:text-base font-bold text-slate-800 dark:text-[#E3E3E3] truncate px-1 sm:px-2 min-w-0 ${
+                  isSearchableSubView
+                    ? 'flex-1 text-center xl:flex-initial xl:text-left xl:shrink-0'
+                    : 'flex-1 text-center'
+                }`}
+              >
+                {currentView === 'drug_check' && '💊 คลังยา & สารน้ำ'}
+                {currentView === 'room_check' && '🩺 ครุภัณฑ์ประจำห้องผ่าตัด'}
+                {currentView === 'bag_check' && '🎒 กระเป๋าฉุกเฉิน'}
+                {currentView === 'ambulance_check' && '🚑 รถพยาบาลฉุกเฉิน'}
+                {currentView === 'cart_check' && '🛒 รถฉุกเฉิน'}
+                {currentView === 'eq_overview' && '📋 ภาพรวมครุภัณฑ์วิสัญญี'}
+              </h1>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setReportCategory(currentView === 'drug_check' ? 'drug' : currentView === 'bag_check' ? 'bag' : currentView === 'cart_check' ? 'cart' : 'eq');
-                    setIsOfficialReportOpen(true);
-                  }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-[#A8C7FA]/15 dark:hover:bg-[#A8C7FA]/25 text-blue-700 dark:text-[#A8C7FA] border border-blue-200/80 dark:border-[#A8C7FA]/30 text-xs lg:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  title="พรีวิวรายงาน (PDF)"
-                >
-                  <FileText className="w-4 h-4 shrink-0" />
-                  <span>รายงาน PDF</span>
-                </button>
+              {isSearchableSubView && (
+                <>
+                  <div className="order-4 w-full xl:order-3 xl:flex-1 xl:min-w-[220px] xl:max-w-[360px] flex items-center gap-1.5 min-w-0">
+                    <div className="relative flex-1 min-w-0">
+                      <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#8E918F]" />
+                      <input
+                        type="text"
+                        value={subViewSearchQuery}
+                        onChange={(e) => setSubViewSearchQuery(e.target.value)}
+                        placeholder={searchPlaceholder}
+                        className="w-full h-9 pl-8.5 pr-8 rounded-xl bg-slate-100/90 dark:bg-[#282A2C] border border-slate-200 dark:border-white/10 text-slate-900 dark:text-[#E3E3E3] text-xs font-medium outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] transition placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
+                      />
+                      {subViewSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setSubViewSearchQuery('')}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-[#E3E3E3] cursor-pointer"
+                          aria-label="ล้างคำค้นหา"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <div ref={handleSubViewFilterHostRef} className="shrink-0 flex items-center" />
+                  </div>
 
-                {canExportSheets && (
-                  sheetUrl?.trim() ? (
-                    <a
-                      href={sheetUrl.trim()}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-[#81C995] border border-emerald-500/25 dark:border-emerald-500/30 text-xs lg:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                      title="เปิด Google Sheets"
-                    >
-                      <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                      <span>Google Sheets</span>
-                    </a>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsSheetsAccordionOpen(true);
-                        setIsDrawerOpen(true);
-                      }}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-[#81C995] border border-emerald-500/25 dark:border-emerald-500/30 text-xs lg:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                      title="ตั้งค่าและเปิด Google Sheets"
-                    >
-                      <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                      <span>Google Sheets</span>
-                    </button>
-                  )
-                )}
+                  <div
+                    ref={handleSubViewActionsHostRef}
+                    className="order-5 w-full xl:w-auto xl:order-4 flex items-center justify-between xl:justify-end gap-1.5 flex-wrap xl:flex-nowrap min-w-0 shrink-0"
+                  />
+                </>
+              )}
 
+              <div className="order-3 xl:order-5 flex items-center gap-1.5 shrink-0">
                 {canAccessAdmin && (
                   <button
                     type="button"
                     onClick={() => setIsAdminCenterOpen(true)}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-indigo-500/12 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-400/30 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    className="flex h-9 px-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-white dark:text-zinc-100 border border-zinc-900 dark:border-zinc-700 items-center justify-center gap-1.5 font-bold text-xs transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                     title="ศูนย์ควบคุมหลังบ้าน (Admin Center)"
+                    aria-label="ศูนย์ควบคุมหลังบ้าน"
                   >
-                    <Shield className="w-4 h-4 shrink-0" />
-                    <span>Admin</span>
+                    <Shield className="w-3.5 h-3.5 text-white dark:text-zinc-200 pointer-events-none" />
+                    <span className="hidden sm:inline pointer-events-none">หลังบ้าน</span>
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => setIsDrawerOpen(true)}
+                  className="flex w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 items-center justify-center transition-colors cursor-pointer shrink-0 active:scale-95"
+                  title="เปิดเมนูระบบและตั้งค่า"
+                  aria-label="เปิดเมนูระบบ"
+                >
+                  <Menu className="w-4 h-4 pointer-events-none" />
+                </button>
               </div>
-
-              {/* Bell + Profile (Visible on Mobile & Desktop cleanly without overflow) */}
-              <button
-                type="button"
-                onClick={() => {
-                  markAlertsAsRead(expiryAlerts);
-                  setAlertSyncTick((t) => t + 1);
-                  setIsNotificationOpen(true);
-                }}
-                className="relative w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 flex items-center justify-center transition-colors cursor-pointer shrink-0"
-                title="การแจ้งเตือน"
-              >
-                <Bell className="w-4 h-4" />
-                {unreadNotificationCount > 0 && (
-                  <span className="absolute -top-1 -right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-rose-500 text-[10px] font-bold text-white">
-                    {unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsSettingsOpen(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-800 dark:text-[#E3E3E3] text-xs font-bold border border-slate-200 dark:border-white/10 cursor-pointer whitespace-nowrap shrink-0"
-                title="โปรไฟล์ผู้ใช้"
-              >
-                <UserIcon className="w-4 h-4 text-blue-600 dark:text-[#A8C7FA] shrink-0" />
-                <span className="hidden sm:inline max-w-[100px] truncate">{currentUser?.name || 'โปรไฟล์'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsDrawerOpen(true)}
-                className="hidden md:flex w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 items-center justify-center transition-colors cursor-pointer shrink-0"
-                title="เปิดเมนูระบบและตั้งค่า"
-              >
-                <Menu className="w-4 h-4" />
-              </button>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* 1. HOME DASHBOARD */}
         {currentView === 'home' && (
@@ -3979,6 +4422,8 @@ export default function App() {
             onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
             overallStats={overallStats}
             canExportSheets={canExportSheets}
+            canAccessAdmin={canAccessAdmin}
+            onOpenAdminCenter={() => setIsAdminCenterOpen(true)}
           />
         )}
 
@@ -3993,10 +4438,33 @@ export default function App() {
             onDrugsChange={handleDrugsChange}
             onOpenPreview={() => {
               setReportCategory('drug');
+              setReportInitialWeekDates(emergencyWeekDates.drug);
               setIsOfficialReportOpen(true);
             }}
             canDelete={canDelete}
             canEditStructure={canEditStructure}
+            expiryAlertDays={wardAppRules.expiryAlertDays || 90}
+            searchQuery={subViewSearchQuery}
+            onSearchQueryChange={setSubViewSearchQuery}
+            checks={globalChecks['drug'] || {}}
+            onToggleCheck={(itemKey, result, itemName, week, isMass, custom) =>
+              handleToggleCheck('drug', itemKey, result, itemName, week, isMass, custom)
+            }
+            onUpdateNote={(itemKey, note) => handleUpdateNote('drug', itemKey, note)}
+            weekDates={emergencyWeekDates.drug}
+            onWeekDatesChange={(dates) => {
+              setEmergencyWeekDates((prev) => {
+                const updated = { ...prev, drug: dates };
+                setStored(getChannelWeekDatesKey(activeChannelId), updated);
+                return updated;
+              });
+            }}
+            onClearWeekChecks={(week) => handleClearEmergencyWeek('drug', week)}
+            onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('drug', week, itemTargets)}
+            onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
+            onZoomImage={(imgUrl) => setZoomedImgUrl(imgUrl)}
+            filterHost={subViewFilterHost}
+            actionsHost={subViewActionsHost}
           />
         )}
 
@@ -4020,12 +4488,15 @@ export default function App() {
             onEditItem={(item) => handleEditItem('bag', item)}
             weekDates={emergencyWeekDates.bag}
             onWeekDatesChange={(dates) => {
-              const updated = { ...emergencyWeekDates, bag: dates };
-              setEmergencyWeekDates(updated);
-              setStored(getChannelWeekDatesKey(activeChannelId), updated);
+              setEmergencyWeekDates((prev) => {
+                const updated = { ...prev, bag: dates };
+                setStored(getChannelWeekDatesKey(activeChannelId), updated);
+                return updated;
+              });
             }}
             onSaveByWeek={(week, dates) => handleSaveEmergencyAndPreview('bag', week, dates)}
             onClearWeekChecks={(week) => handleClearEmergencyWeek('bag', week)}
+            onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('bag', week, itemTargets)}
             isSavingReport={isSavingReport}
             onClearAll={handleAuraClearInventory}
             onResetBagToStandard22={canEditStructure ? handleResetBagToStandard22 : undefined}
@@ -4034,6 +4505,10 @@ export default function App() {
             canEditStructure={canEditStructure}
             focusItemRequest={pendingFocusAlertItem}
             onFocusItemHandled={() => setPendingFocusAlertItem(null)}
+            searchQuery={subViewSearchQuery}
+            onSearchQueryChange={setSubViewSearchQuery}
+            filterHost={subViewFilterHost}
+            actionsHost={subViewActionsHost}
           />
         )}
 
@@ -4057,12 +4532,15 @@ export default function App() {
             onEditItem={(item) => handleEditItem('cart', item)}
             weekDates={emergencyWeekDates.cart}
             onWeekDatesChange={(dates) => {
-              const updated = { ...emergencyWeekDates, cart: dates };
-              setEmergencyWeekDates(updated);
-              setStored(getChannelWeekDatesKey(activeChannelId), updated);
+              setEmergencyWeekDates((prev) => {
+                const updated = { ...prev, cart: dates };
+                setStored(getChannelWeekDatesKey(activeChannelId), updated);
+                return updated;
+              });
             }}
             onSaveByWeek={(week, dates) => handleSaveEmergencyAndPreview('cart', week, dates)}
             onClearWeekChecks={(week) => handleClearEmergencyWeek('cart', week)}
+            onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('cart', week, itemTargets)}
             isSavingReport={isSavingReport}
             onClearAll={handleAuraClearInventory}
             isVisible={isBottomBarVisible}
@@ -4070,6 +4548,10 @@ export default function App() {
             canEditStructure={canEditStructure}
             focusItemRequest={pendingFocusAlertItem}
             onFocusItemHandled={() => setPendingFocusAlertItem(null)}
+            searchQuery={subViewSearchQuery}
+            onSearchQueryChange={setSubViewSearchQuery}
+            filterHost={subViewFilterHost}
+            actionsHost={subViewActionsHost}
           />
         )}
 
@@ -4093,12 +4575,15 @@ export default function App() {
             onEditItem={(item) => handleEditItem('ambulance', item)}
             weekDates={emergencyWeekDates.ambulance}
             onWeekDatesChange={(dates) => {
-              const updated = { ...emergencyWeekDates, ambulance: dates };
-              setEmergencyWeekDates(updated);
-              setStored(getChannelWeekDatesKey(activeChannelId), updated);
+              setEmergencyWeekDates((prev) => {
+                const updated = { ...prev, ambulance: dates };
+                setStored(getChannelWeekDatesKey(activeChannelId), updated);
+                return updated;
+              });
             }}
             onSaveByWeek={(week, dates) => handleSaveEmergencyAndPreview('ambulance', week, dates)}
             onClearWeekChecks={(week) => handleClearEmergencyWeek('ambulance', week)}
+            onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('ambulance', week, itemTargets)}
             isSavingReport={isSavingReport}
             onClearAll={handleAuraClearInventory}
             isVisible={isBottomBarVisible}
@@ -4106,6 +4591,10 @@ export default function App() {
             canEditStructure={canEditStructure}
             focusItemRequest={pendingFocusAlertItem}
             onFocusItemHandled={() => setPendingFocusAlertItem(null)}
+            searchQuery={subViewSearchQuery}
+            onSearchQueryChange={setSubViewSearchQuery}
+            filterHost={subViewFilterHost}
+            actionsHost={subViewActionsHost}
           />
         )}
 
@@ -4173,7 +4662,24 @@ export default function App() {
 
             {/* Bottom Sheet Header - Fixed (flex-none) */}
             <div className="flex justify-between items-center px-6 py-3 border-b border-slate-200 dark:border-slate-800 flex-none">
-              {drawerView === 'cloud' ? (
+              {drawerView === 'friends' ? (
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setDrawerView('main')}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer active:scale-95 shrink-0"
+                  >
+                    <ArrowLeft size={15} />
+                    <span>ย้อนกลับ</span>
+                  </button>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Users size={17} className="text-emerald-500 shrink-0" />
+                    <h3 className="text-sm font-bold truncate dark:text-white">
+                      เพื่อนในวอร์ด ({wardMembers.length})
+                    </h3>
+                  </div>
+                </div>
+              ) : drawerView === 'cloud' ? (
                 <div className="flex items-center gap-2.5 min-w-0">
                   <button
                     type="button"
@@ -4280,29 +4786,31 @@ export default function App() {
                   </>
                 )}
 
-                {/* ปุ่มทางลัดเข้า Admin Control Center (แสดงเมื่อเป็น Owner, Ward Admin ใน wards/{wardId}/members/{uid}, หรือ Personal) */}
-                {canAccessAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsAdminCenterOpen(true);
-                    }}
-                    className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-400/30 hover:bg-indigo-500/20 shadow-xs transition cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="p-2 rounded-xl bg-indigo-500/20 text-indigo-500 shrink-0">
-                        <Shield size={18} />
-                      </div>
-                      <div className="text-left min-w-0">
-                        <div className="truncate">ศูนย์ควบคุมหลังบ้าน (Admin Center)</div>
-                        <div className="text-[11px] font-medium text-indigo-600/80 dark:text-indigo-300/75 truncate">
-                          สิทธิ์วอร์ด • Audit Log & กู้คืนข้อมูล
-                        </div>
+                {/* เพื่อนในวอร์ด (Ward Members & Online Presence) */}
+                <button
+                  type="button"
+                  onClick={() => setDrawerView('friends')}
+                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-bold bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700/80 shadow-xs transition-all cursor-pointer active:scale-[0.99]"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="p-2 rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 shrink-0">
+                      <Users size={18} />
+                    </div>
+                    <div className="text-left min-w-0">
+                      <div className="truncate">เพื่อนในวอร์ด</div>
+                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                        ดูผู้ใช้ออนไลน์และสมาชิกห้องวอร์ด
                       </div>
                     </div>
-                    <ChevronRight size={18} className="shrink-0" />
-                  </button>
-                )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 whitespace-nowrap shrink-0 tabular-nums">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.75)]" />
+                      <span>ออนไลน์ {wardOnlineCount} คน</span>
+                    </span>
+                    <ChevronRight size={18} className="text-slate-400 shrink-0" />
+                  </div>
+                </button>
 
                 {/* 3. หัวข้อหลัก Cloud สำหรับกดเข้าไปดูรายละเอียด & เชื่อมต่อ */}
                 <button
@@ -4383,6 +4891,16 @@ export default function App() {
                   <LogOut size={18} />
                   <span>ออกจากระบบ / เปลี่ยนผู้ใช้งาน</span>
                 </button>
+              </div>
+            ) : drawerView === 'friends' ? (
+              <div className="flex-1 flex flex-col min-h-0 animate-in fade-in slide-in-from-right-4 duration-250">
+                <WardMembersPanel
+                  members={wardMembers}
+                  currentUserUid={activePresenceUid}
+                  wardName={activeChannel?.name}
+                  wardId={resolveWardId(activeChannelId)}
+                  isDark={isDark}
+                />
               </div>
             ) : (
               <div className="p-6 overflow-y-auto flex-1 overscroll-contain space-y-3.5 animate-in fade-in slide-in-from-right-4 duration-250">
@@ -5430,6 +5948,15 @@ export default function App() {
         authError={authError}
         wardPermissionLocks={wardPermissionLocks}
         onUpdatePermissionLocks={updatePermissionLocks}
+        wardAppRules={wardAppRules}
+        onUpdateWardAppRules={updateWardAppRules}
+        wardSnapshots={wardSnapshots}
+        onCaptureSnapshot={handleCaptureSystemSnapshot}
+        onRestoreSnapshot={restoreAuraSnapshot}
+        onRemoveWardMember={removeWardMember}
+        onBatchSaveMasterData={handleBatchSaveMasterData}
+        onBulkImportMasterData={handleBulkImportMasterData}
+        onQuickDeleteMasterItem={handleQuickDeleteMasterItem}
         superAdminToken={superAdminToken}
         pinConfig={pinConfig}
         trashItems={trashItems}
@@ -5551,12 +6078,18 @@ export default function App() {
         globalChecks={globalChecks}
         stats={overallStats}
         currentView={currentView}
+        channels={channels}
+        trashItems={trashItems}
         onAddItem={(type, newItem) => handleAddItem(type, newItem)}
         onDeleteItem={(type, key) => handleDeleteItem(type, key)}
         onBulkAutoCheck={handleAuraBulkAutoCheck}
         onAutoFillChecks={handleAutoFillChecks}
         onRestockRequest={handleRestockRequest}
-        onCaptureSnapshot={createAuraSnapshot}
+        onCaptureSnapshot={(label) => {
+          const snap = createAuraSnapshot(label);
+          void recordWardSnapshot(snap, currentUser?.displayName || currentUser?.name || 'Aura AI');
+          return snap;
+        }}
         onRestoreSnapshot={restoreAuraSnapshot}
         onDirectClearInventory={handleAuraDirectClear}
         onDeleteAllEquipment={executeDeleteAllEquipment}
@@ -5571,6 +6104,27 @@ export default function App() {
         onSaveWardMemory={handleAuraSaveWardMemory}
         onAttachEquipmentPhotos={handleAttachEquipmentPhotos}
         onBulkImportEquipment={handleBulkImportEquipment}
+        onDeduplicateItems={handleAuraDeduplicate}
+        onRemoveExpiredItems={handleAuraRemoveExpired}
+        onRestockDirectItems={handleAuraRestockDirectItems}
+        onManageItemChecks={handleAuraManageChecks}
+        onAssignPhotoToItems={handleAuraAssignPhotoToItems}
+        onSwitchWard={async (code) => {
+          const res = await switchWard(code);
+          if (res.ok) {
+            triggerGameToast(`เชื่อมต่อวอร์ด ${res.wardId} แล้ว`);
+          }
+          return res;
+        }}
+        onSetTheme={(mode) => {
+          if (mode === 'dark') setTheme('dark');
+          else if (mode === 'light') setTheme('light');
+          else toggleTheme();
+        }}
+        onRestoreTrashItem={handleRestoreTrashItem}
+        onOpenAdminCenter={() => {
+          if (canAccessAdmin) setIsAdminCenterOpen(true);
+        }}
         onOpenReportModal={(category, week) => {
           const targetCat = category || 'bag';
           setReportCategory(targetCat);

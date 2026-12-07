@@ -53,8 +53,9 @@ import {
   getRealTargetCheckValue,
   sortItemsNaturally,
   upsertSubItemExpiryOnEquipmentItem,
+  sanitizeItemName,
 } from '../utils/itemUtils';
-import { normalizeExpDateToIso } from '../utils/dateUtils';
+import { diffDaysFromBangkokToday, normalizeExpDateToIso } from '../utils/dateUtils';
 import { getWednesdaysInfoForMonth, getWednesdaysIsoDates } from '../utils/wednesdayUtils';
 import { isDefaultWard, resolveWardId } from '../utils/wardUtils';
 
@@ -3100,6 +3101,931 @@ export function useAuraActions(params: UseAuraActionsParams) {
     ]
   );
 
+  // 🧹 Remove Duplicate Items cleanly across categories with Undo Snapshot + Trash Backup
+  const handleAuraDeduplicate = useCallback(
+    async (
+      targetCategory?: string
+    ): Promise<{
+      success: boolean;
+      removedCount: number;
+      removedLabels: string[];
+      snapshot: AuraDataSnapshot;
+      error?: string;
+    }> => {
+      const channelId = resolveWardId(activeChannelId);
+      const isMaster = isDefaultWard(channelId);
+      const chKeys = getChannelStorageKeys(channelId);
+      const snapshot = createAuraSnapshot(`ก่อนลบรายการซ้ำ (${targetCategory || 'all'})`);
+      if (!canDelete) {
+        return {
+          success: false,
+          removedCount: 0,
+          removedLabels: [],
+          snapshot,
+          error: 'ผู้ดูแลระบบล็อกสิทธิ์การลบรายการไว้',
+        };
+      }
+
+      const catLower = String(targetCategory || 'all').toLowerCase();
+      const checkAll = !catLower || catLower === 'all';
+      const includeDrugs = checkAll || /drug|ยา/.test(catLower);
+      const includeBag = checkAll || /bag|เป๋า/.test(catLower);
+      const includeCart = checkAll || /cart|รถฉุกเฉิน/.test(catLower);
+      const includeAmb = checkAll || /amb|พยาบาล/.test(catLower);
+      const includeRoom = checkAll || /eq|room|ครุ/.test(catLower);
+
+      const removedLabels: string[] = [];
+      const firebaseDeletes: Promise<any>[] = [];
+      const tombstoneTokens: string[] = [];
+
+      // 1. Drugs deduplication
+      if (includeDrugs) {
+        const seenDrugs = new Map<string, DrugItem>();
+        const keptDrugs: DrugItem[] = [];
+        const removedDrugs: DrugItem[] = [];
+        drugs.forEach((d) => {
+          const key = `${sanitizeItemName(d.name).toLowerCase()}__${String(d.category || 'monthly')}`;
+          const existing = seenDrugs.get(key);
+          if (!existing) {
+            seenDrugs.set(key, d);
+            keptDrugs.push(d);
+          } else {
+            // Keep one with image or higher stock, drop duplicate
+            const dScore = (d.img ? 10 : 0) + Number(d.remaining || 0);
+            const eScore = (existing.img ? 10 : 0) + Number(existing.remaining || 0);
+            if (dScore > eScore) {
+              const idx = keptDrugs.indexOf(existing);
+              if (idx !== -1) keptDrugs[idx] = d;
+              seenDrugs.set(key, d);
+              removedDrugs.push(existing);
+              removedLabels.push(`ยา: ${existing.name}`);
+            } else {
+              removedDrugs.push(d);
+              removedLabels.push(`ยา: ${d.name}`);
+            }
+          }
+        });
+        if (removedDrugs.length > 0) {
+          setDrugs(keptDrugs);
+          setStored(chKeys.DRUGS, keptDrugs);
+          if (isMaster) setStored(STORAGE_KEYS.DRUGS, keptDrugs);
+          removedDrugs.forEach((rd) => {
+            tombstoneTokens.push(...makeItemTombstoneTokens('drug', rd as any, rd.id));
+            firebaseDeletes.push(deleteChannelDrugItemInFirebase(channelId, rd.id).catch(() => false));
+          });
+        }
+      }
+
+      // 2. Emergency Lists (bag, cart, ambulance) deduplication
+      const nextLists = { ...lists };
+      let listsChanged = false;
+      (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
+        if ((cat === 'bag' && !includeBag) || (cat === 'cart' && !includeCart) || (cat === 'ambulance' && !includeAmb)) {
+          return;
+        }
+        const cfg = nextLists[cat];
+        if (!cfg?.groups) return;
+        const nextGroups: Record<string, EquipmentItem[]> = {};
+        let catChanged = false;
+        Object.entries(cfg.groups).forEach(([gName, gItems]) => {
+          const seen = new Map<string, EquipmentItem>();
+          const kept: EquipmentItem[] = [];
+          (gItems || []).forEach((it) => {
+            const key = `${sanitizeItemName(it.name).toLowerCase()}__${String(it.spec || '').trim().toLowerCase()}`;
+            const existing = seen.get(key);
+            if (!existing) {
+              seen.set(key, it);
+              kept.push(it);
+            } else {
+              const scoreIt = (it.img ? 10 : 0) + (it.exp && it.exp !== '-' ? 2 : 0);
+              const scoreEx = (existing.img ? 10 : 0) + (existing.exp && existing.exp !== '-' ? 2 : 0);
+              if (scoreIt > scoreEx) {
+                const idx = kept.indexOf(existing);
+                if (idx !== -1) kept[idx] = it;
+                seen.set(key, it);
+                tombstoneTokens.push(...makeItemTombstoneTokens(cat, existing, existing.id));
+                if (existing.id) {
+                  firebaseDeletes.push(deleteChannelEquipmentItemInFirebase(channelId, existing.id).catch(() => false));
+                }
+                removedLabels.push(`${cat === 'bag' ? 'กระเป๋า' : cat === 'ambulance' ? 'รถพยาบาล' : 'รถฉุกเฉิน'}: ${existing.name}`);
+              } else {
+                tombstoneTokens.push(...makeItemTombstoneTokens(cat, it, it.id));
+                if (it.id) {
+                  firebaseDeletes.push(deleteChannelEquipmentItemInFirebase(channelId, it.id).catch(() => false));
+                }
+                removedLabels.push(`${cat === 'bag' ? 'กระเป๋า' : cat === 'ambulance' ? 'รถพยาบาล' : 'รถฉุกเฉิน'}: ${it.name}`);
+              }
+              catChanged = true;
+            }
+          });
+          nextGroups[gName] = kept;
+        });
+        if (catChanged) {
+          nextLists[cat] = { ...cfg, groups: nextGroups };
+          listsChanged = true;
+        }
+      });
+      if (listsChanged) {
+        setLists(nextLists);
+        setStored(getChannelListsKey(channelId), nextLists);
+        if (isMaster) setStored(STORAGE_KEYS.CUSTOM_LISTS, nextLists);
+      }
+
+      // 3. Equipment (OR rooms) deduplication
+      if (includeRoom) {
+        const nextEq: Record<string, EquipmentItem[]> = {};
+        let eqChanged = false;
+        Object.entries(equipmentRef.current || {}).forEach(([roomId, items]) => {
+          const seen = new Map<string, EquipmentItem>();
+          const kept: EquipmentItem[] = [];
+          (items || []).forEach((it) => {
+            const codeKey = String(it.code || it.assetCode || it.sap || it.sapCode || '').trim().toLowerCase();
+            const key = codeKey
+              ? `code:${codeKey}`
+              : `${sanitizeItemName(it.name).toLowerCase()}__${String(it.spec || '').trim().toLowerCase()}`;
+            const existing = seen.get(key);
+            if (!existing) {
+              seen.set(key, it);
+              kept.push(it);
+            } else {
+              const scoreIt = (it.img ? 10 : 0) + (it.orderNumber || it.no ? 2 : 0);
+              const scoreEx = (existing.img ? 10 : 0) + (existing.orderNumber || existing.no ? 2 : 0);
+              if (scoreIt > scoreEx) {
+                const idx = kept.indexOf(existing);
+                if (idx !== -1) kept[idx] = it;
+                seen.set(key, it);
+                tombstoneTokens.push(...makeItemTombstoneTokens('room', existing, existing.id));
+                if (existing.id) {
+                  firebaseDeletes.push(deleteChannelEquipmentItemInFirebase(channelId, existing.id).catch(() => false));
+                }
+                removedLabels.push(`ครุภัณฑ์ (${roomId.toUpperCase()}): ${existing.name}`);
+              } else {
+                tombstoneTokens.push(...makeItemTombstoneTokens('room', it, it.id));
+                if (it.id) {
+                  firebaseDeletes.push(deleteChannelEquipmentItemInFirebase(channelId, it.id).catch(() => false));
+                }
+                removedLabels.push(`ครุภัณฑ์ (${roomId.toUpperCase()}): ${it.name}`);
+              }
+              eqChanged = true;
+            }
+          });
+          nextEq[roomId] = kept;
+        });
+        if (eqChanged) {
+          equipmentRef.current = nextEq;
+          setEquipment(nextEq);
+          setStored(chKeys.EQ, nextEq);
+          if (isMaster) setStored(STORAGE_KEYS.EQ, nextEq);
+        }
+      }
+
+      if (removedLabels.length > 0) {
+        const persistedTombstones =
+          tombstoneTokens.length > 0 ? addDeletedItemIds(channelId, tombstoneTokens) : getDeletedItemIds(channelId);
+        const channelPayload = {
+          lists: nextLists,
+          globalChecks: globalChecksRef.current || globalChecks,
+          emergencyWeekDates,
+          deletedItemIds: persistedTombstones,
+        };
+        setStored(getChannelDbKey(channelId), channelPayload);
+        await saveChannelDataToFirebase(channelId, channelPayload).catch(() => {});
+        await Promise.all(firebaseDeletes);
+        reRenderData();
+        void logAuditEvent({
+          action: 'AURA_ACTION',
+          targetCollection: 'system',
+          targetId: channelId,
+          itemName: `ลบรายการซ้ำ (${removedLabels.length} รายการ)`,
+          category: 'Deduplicate',
+          newValue: removedLabels.slice(0, 8).join(', '),
+          details: { channelId, count: removedLabels.length, source: 'AuraAssistant' },
+          currentUser,
+        });
+      }
+
+      return {
+        success: true,
+        removedCount: removedLabels.length,
+        removedLabels,
+        snapshot,
+      };
+    },
+    [
+      activeChannelId,
+      canDelete,
+      createAuraSnapshot,
+      currentUser,
+      drugs,
+      emergencyWeekDates,
+      globalChecks,
+      lists,
+      reRenderData,
+      setDrugs,
+      setEquipment,
+      setLists,
+    ]
+  );
+
+  // 🗑️ Remove Expired Items cleanly across Drugs & Emergency Checklists (moves to Trash + Undo Snapshot)
+  const handleAuraRemoveExpired = useCallback(
+    async (
+      targetCategory?: string
+    ): Promise<{
+      success: boolean;
+      removedCount: number;
+      removedLabels: string[];
+      snapshot: AuraDataSnapshot;
+      error?: string;
+    }> => {
+      const channelId = resolveWardId(activeChannelId);
+      const snapshot = createAuraSnapshot(`ก่อนลบรายการหมดอายุ (${targetCategory || 'all'})`);
+      if (!canDelete) {
+        return {
+          success: false,
+          removedCount: 0,
+          removedLabels: [],
+          snapshot,
+          error: 'ผู้ดูแลระบบล็อกสิทธิ์การลบรายการไว้',
+        };
+      }
+
+      const catLower = String(targetCategory || 'all').toLowerCase();
+      const checkAll = !catLower || catLower === 'all';
+      const includeDrugs = checkAll || /drug|ยา/.test(catLower);
+      const includeBag = checkAll || /bag|เป๋า/.test(catLower);
+      const includeCart = checkAll || /cart|รถฉุกเฉิน/.test(catLower);
+      const includeAmb = checkAll || /amb|พยาบาล/.test(catLower);
+
+      const targets: Array<{
+        targetType: 'drug' | 'bag' | 'cart' | 'ambulance';
+        itemId: string;
+        name: string;
+        groupName?: string;
+      }> = [];
+
+      if (includeDrugs) {
+        drugs.forEach((d) => {
+          const exp = d.expDate || d.exp;
+          const diff = diffDaysFromBangkokToday(exp);
+          if (diff !== null && diff < 0) {
+            targets.push({ targetType: 'drug', itemId: d.id, name: d.name });
+          }
+        });
+      }
+
+      (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
+        if ((cat === 'bag' && !includeBag) || (cat === 'cart' && !includeCart) || (cat === 'ambulance' && !includeAmb)) {
+          return;
+        }
+        const groups = lists[cat]?.groups || {};
+        Object.entries(groups).forEach(([gName, gItems]) => {
+          (gItems || []).forEach((it, idx) => {
+            const exp = it.exp;
+            if (!exp || exp === '-') return;
+            const diff = diffDaysFromBangkokToday(exp);
+            if (diff !== null && diff < 0) {
+              targets.push({
+                targetType: cat,
+                itemId: it.id || `${cat}_${gName}_${idx}`,
+                name: it.name,
+                groupName: gName,
+              });
+            }
+          });
+        });
+      });
+
+      if (targets.length === 0) {
+        return { success: true, removedCount: 0, removedLabels: [], snapshot };
+      }
+
+      const delRes = await handleAuraDeleteSpecificItems(targets);
+      return {
+        success: delRes.success,
+        removedCount: delRes.deletedCount,
+        removedLabels: delRes.deletedLabels,
+        snapshot: delRes.snapshot || snapshot,
+      };
+    },
+    [activeChannelId, canDelete, createAuraSnapshot, drugs, handleAuraDeleteSpecificItems, lists]
+  );
+
+  // 📦 Direct Restock (adds qty to existing drug/item or creates a new item / restock requisition)
+  const handleAuraRestockDirectItems = useCallback(
+    async (arg: {
+      targetCategory?: string;
+      items: Array<{
+        itemName: string;
+        qty?: string | number;
+        expDate?: string;
+        lotNumber?: string;
+        unit?: string;
+      }>;
+    }): Promise<{
+      success: boolean;
+      updatedLabels: string[];
+      requisitionId?: string;
+      snapshot: AuraDataSnapshot;
+    }> => {
+      const channelId = resolveWardId(activeChannelId);
+      const isMaster = isDefaultWard(channelId);
+      const chKeys = getChannelStorageKeys(channelId);
+      const snapshot = createAuraSnapshot(`ก่อนเติมสต็อก (${arg.items.length} รายการ)`);
+      const updatedLabels: string[] = [];
+
+      const nextDrugs = [...drugs];
+      const changedDrugs: DrugItem[] = [];
+      const reqFallbackItems: Array<{ name: string; qty: number; reason: string }> = [];
+
+      for (const reqItem of arg.items || []) {
+        const queryName = String(reqItem.itemName || '').trim();
+        if (!queryName) continue;
+        const addQtyNum = Math.max(1, parseInt(String(reqItem.qty ?? '1').replace(/\D/g, ''), 10) || 1);
+        const drugIdx = nextDrugs.findIndex((d) => matchMedicalItemName(d.name, queryName));
+        if (drugIdx !== -1) {
+          const existing = nextDrugs[drugIdx];
+          const prevRem = Number(existing.remaining ?? 0);
+          const nextRem = prevRem + addQtyNum;
+          const nextExp =
+            reqItem.expDate && reqItem.expDate !== '-'
+              ? normalizeExpDateToIso(reqItem.expDate) || reqItem.expDate
+              : existing.expDate || existing.exp || '-';
+          const updatedDrug: DrugItem = {
+            ...existing,
+            remaining: nextRem,
+            totalQty: Math.max(Number(existing.totalQty || 0), nextRem),
+            receivedQty: addQtyNum,
+            receivedDate: new Date().toISOString().split('T')[0],
+            ...(nextExp ? { expDate: nextExp, exp: nextExp } : {}),
+            ...(reqItem.lotNumber ? { lotNumber: reqItem.lotNumber } : {}),
+          };
+          nextDrugs[drugIdx] = updatedDrug;
+          changedDrugs.push(updatedDrug);
+          updatedLabels.push(`${updatedDrug.name} (+${addQtyNum} ➔ คงเหลือ ${nextRem} ${updatedDrug.unit || ''})`);
+        } else {
+          reqFallbackItems.push({
+            name: queryName,
+            qty: addQtyNum,
+            reason: 'ขอเติมสต็อกผ่านน้องออร่า',
+          });
+        }
+      }
+
+      if (changedDrugs.length > 0) {
+        setDrugs(nextDrugs);
+        setStored(chKeys.DRUGS, nextDrugs);
+        if (isMaster) setStored(STORAGE_KEYS.DRUGS, nextDrugs);
+        await saveBatchWardUpdatesToFirebase(channelId, {
+          drugsToSave: changedDrugs,
+        }).catch(() => {});
+        void logAuditEvent({
+          action: 'AURA_ACTION',
+          targetCollection: 'drugs',
+          targetId: channelId,
+          itemName: `เติมสต็อก ${changedDrugs.length} รายการ`,
+          category: 'คลังยา & สารน้ำ',
+          newValue: updatedLabels.join(', '),
+          details: { channelId, source: 'AuraAssistant_Restock' },
+          currentUser,
+        });
+      }
+
+      let requisitionId: string | undefined;
+      if (reqFallbackItems.length > 0) {
+        const reqRes = await handleRestockRequest({
+          items: reqFallbackItems,
+          targetCategory: arg.targetCategory || 'drug',
+          notes: `เติมสต็อกผ่านน้องออร่า (${activeChannel?.name || channelId})`,
+        });
+        requisitionId = reqRes.requisitionId;
+        reqFallbackItems.forEach((it) => updatedLabels.push(`ออกใบเบิก: ${it.name} (${it.qty})`));
+      }
+
+      return {
+        success: updatedLabels.length > 0,
+        updatedLabels,
+        requisitionId,
+        snapshot,
+      };
+    },
+    [activeChannel?.name, activeChannelId, createAuraSnapshot, currentUser, drugs, handleRestockRequest, setDrugs]
+  );
+
+  // ✅ Universal Check Manager (mark single/multi items normal or abnormal, bulk pass W1-W5 or OR rooms, or clear checks)
+  const handleAuraManageChecks = useCallback(
+    async (arg: {
+      operation: 'mark_items' | 'bulk_pass' | 'clear_checks';
+      categories?: string[];
+      weeks?: number[];
+      status?: string;
+      items?: Array<{
+        itemName: string;
+        category?: string;
+        roomId?: string;
+        status?: string;
+        note?: string;
+      }>;
+    }): Promise<{
+      success: boolean;
+      updatedCount: number;
+      summaryLines: string[];
+      failedNames: string[];
+      snapshot: AuraDataSnapshot;
+    }> => {
+      const channelId = resolveWardId(activeChannelId);
+      const snapshot = createAuraSnapshot(`ก่อนปรับผลตรวจ (${arg.operation})`);
+      const summaryLines: string[] = [];
+      const failedNames: string[] = [];
+      const wedInfo = getWednesdaysInfoForMonth(new Date());
+      const wedIsoMap = getWednesdaysIsoDates(new Date());
+      const resolvedWeeks =
+        Array.isArray(arg.weeks) && arg.weeks.length > 0
+          ? arg.weeks.map(Number).filter((w) => w >= 1 && w <= 5)
+          : [Math.min(Math.max(1, Math.ceil(new Date().getDate() / 7)), Math.max(1, wedInfo.totalWednesdays))];
+
+      const rawCats = (arg.categories || []).map((c) => String(c || '').toLowerCase());
+      const wantAll = rawCats.length === 0 || rawCats.includes('all');
+      const emergencyCats: ('bag' | 'cart' | 'ambulance')[] = [];
+      if (wantAll || rawCats.some((c) => /bag|เป๋า/.test(c))) emergencyCats.push('bag');
+      if (wantAll || rawCats.some((c) => /cart|รถฉุกเฉิน/.test(c))) emergencyCats.push('cart');
+      if (wantAll || rawCats.some((c) => /amb|พยาบาล/.test(c))) emergencyCats.push('ambulance');
+      const wantRoom = wantAll || rawCats.some((c) => /room|eq|ครุ|^or/.test(c));
+
+      if (arg.operation === 'bulk_pass') {
+        let totalUpdated = 0;
+        if (emergencyCats.length > 0) {
+          const res = await handleAuraBulkAutoCheck({
+            categories: emergencyCats,
+            weeks: resolvedWeeks,
+          });
+          totalUpdated += res.totalItemsChecked;
+          summaryLines.push(
+            `• ${emergencyCats.map((c) => (c === 'bag' ? 'กระเป๋าฉุกเฉิน' : c === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน')).join(', ')}: ติ๊กผ่าน ${res.totalItemsChecked} รายการ (W${resolvedWeeks.join(', W')})`
+          );
+        }
+        if (wantRoom) {
+          const nextGlobal = { ...(globalChecksRef.current || globalChecks) };
+          let roomCount = 0;
+          Object.entries(equipmentRef.current || {}).forEach(([roomId, eqItems]) => {
+            const roomChecks = { ...(nextGlobal[roomId] || {}) };
+            (eqItems || []).forEach((it, idx) => {
+              const key = it.id || `${roomId}_${idx}`;
+              roomChecks[key] = {
+                ...(roomChecks[key] || { weekVals: {} }),
+                result: 'ปกติ',
+              };
+              roomCount++;
+            });
+            nextGlobal[roomId] = roomChecks;
+          });
+          if (roomCount > 0) {
+            setGlobalChecks(nextGlobal);
+            setStored(getChannelChecksKey(channelId), nextGlobal);
+            await saveChannelDataToFirebase(channelId, {
+              lists,
+              globalChecks: nextGlobal,
+              emergencyWeekDates,
+            }).catch(() => {});
+            totalUpdated += roomCount;
+            summaryLines.push(`• ครุภัณฑ์ทุกห้อง OR: ติ๊กปกติ ${roomCount} รายการ`);
+          }
+        }
+        reRenderData();
+        return { success: totalUpdated > 0, updatedCount: totalUpdated, summaryLines, failedNames, snapshot };
+      }
+
+      if (arg.operation === 'clear_checks') {
+        let clearedCount = 0;
+        const nextGlobal = { ...(globalChecksRef.current || globalChecks) };
+        emergencyCats.forEach((cat) => {
+          const catChecks = { ...(nextGlobal[cat] || {}) };
+          Object.keys(catChecks).forEach((k) => {
+            const cur = catChecks[k];
+            const nextWeekVals = { ...(cur.weekVals || {}) };
+            if (Array.isArray(arg.weeks) && arg.weeks.length > 0) {
+              resolvedWeeks.forEach((w) => {
+                delete nextWeekVals[w];
+              });
+            } else {
+              Object.keys(nextWeekVals).forEach((wk) => {
+                delete nextWeekVals[Number(wk)];
+              });
+            }
+            catChecks[k] = { ...cur, result: '', weekVals: nextWeekVals };
+            clearedCount++;
+          });
+          nextGlobal[cat] = catChecks;
+        });
+        if (wantRoom) {
+          Object.keys(equipmentRef.current || {}).forEach((roomId) => {
+            const roomChecks = { ...(nextGlobal[roomId] || {}) };
+            Object.keys(roomChecks).forEach((k) => {
+              roomChecks[k] = { ...roomChecks[k], result: '' };
+              clearedCount++;
+            });
+            nextGlobal[roomId] = roomChecks;
+          });
+        }
+        setGlobalChecks(nextGlobal);
+        setStored(getChannelChecksKey(channelId), nextGlobal);
+        await saveChannelDataToFirebase(channelId, {
+          lists,
+          globalChecks: nextGlobal,
+          emergencyWeekDates,
+        }).catch(() => {});
+        reRenderData();
+        summaryLines.push(`• ล้างผลตรวจเช็ก ${clearedCount} รายการเรียบร้อยแล้ว`);
+        return { success: true, updatedCount: clearedCount, summaryLines, failedNames, snapshot };
+      }
+
+      // mark_items (specific items in bag, cart, ambulance, or OR room)
+      const nextGlobal = { ...(globalChecksRef.current || globalChecks) };
+      const nextWeekDates = { ...emergencyWeekDates };
+      let updatedCount = 0;
+
+      for (const reqItem of arg.items || []) {
+        const queryName = String(reqItem.itemName || '').trim();
+        if (!queryName) continue;
+        const normalizedResult = normalizeCheckResultStatus(reqItem.status || arg.status || 'ปกติ');
+        const targetCatRaw = String(reqItem.category || '').toLowerCase();
+        const targetRoomHint = String(reqItem.roomId || '').toLowerCase();
+        let matched = false;
+
+        // Try emergency categories first if hinted or unspecified
+        const catOrder: ('bag' | 'cart' | 'ambulance')[] = targetCatRaw.includes('amb')
+          ? ['ambulance']
+          : targetCatRaw.includes('cart')
+          ? ['cart']
+          : targetCatRaw.includes('bag')
+          ? ['bag']
+          : ['bag', 'cart', 'ambulance'];
+
+        if (!targetCatRaw.includes('room') && !targetCatRaw.includes('eq') && !targetRoomHint) {
+          for (const cat of catOrder) {
+            const groups = lists[cat]?.groups || {};
+            for (const [gName, gItems] of Object.entries(groups)) {
+              const idx = (gItems || []).findIndex((it) => matchMedicalItemName(it.name, queryName));
+              if (idx !== -1) {
+                const it = gItems[idx];
+                const itemKey = it.id || `${cat}_${gName}_${idx}`;
+                const catChecks = { ...(nextGlobal[cat] || {}) };
+                const prevCheck = catChecks[itemKey] || { result: '', weekVals: {} };
+                const nextWeekVals = { ...(prevCheck.weekVals || {}) };
+                resolvedWeeks.forEach((wk) => {
+                  nextWeekVals[wk] =
+                    normalizedResult === 'ปกติ' ? getRealTargetCheckValue(it) : 'ผิดปกติ';
+                });
+                catChecks[itemKey] = {
+                  ...prevCheck,
+                  result: normalizedResult,
+                  weekVals: nextWeekVals,
+                  ...(reqItem.note ? { note: reqItem.note } : {}),
+                };
+                nextGlobal[cat] = catChecks;
+                const catDates = { ...(nextWeekDates[cat] || {}) };
+                resolvedWeeks.forEach((wk) => {
+                  if (!catDates[wk] && wedIsoMap[wk]) catDates[wk] = wedIsoMap[wk];
+                });
+                nextWeekDates[cat] = catDates;
+                updatedCount++;
+                summaryLines.push(
+                  `• ${it.name} (${cat === 'bag' ? 'กระเป๋า' : cat === 'ambulance' ? 'รถพยาบาล' : 'รถฉุกเฉิน'} · W${resolvedWeeks.join(', W')}) ➔ **${normalizedResult}**`
+                );
+                matched = true;
+                break;
+              }
+            }
+            if (matched) break;
+          }
+        }
+
+        // Try OR equipment rooms
+        if (!matched) {
+          for (const [roomId, eqItems] of Object.entries(equipmentRef.current || {})) {
+            if (targetRoomHint && roomId.toLowerCase() !== targetRoomHint) continue;
+            const idx = (eqItems || []).findIndex((it) => matchMedicalItemName(it.name, queryName));
+            if (idx !== -1) {
+              const it = eqItems[idx];
+              const key = it.id || `${roomId}_${idx}`;
+              const roomChecks = { ...(nextGlobal[roomId] || {}) };
+              roomChecks[key] = {
+                ...(roomChecks[key] || { weekVals: {} }),
+                result: normalizedResult,
+                ...(reqItem.note ? { note: reqItem.note } : {}),
+              };
+              nextGlobal[roomId] = roomChecks;
+              updatedCount++;
+              summaryLines.push(
+                `• ${it.name} (ห้อง ${roomId.toUpperCase()}) ➔ **${normalizedResult}**${reqItem.note ? ` (${reqItem.note})` : ''}`
+              );
+              matched = true;
+              break;
+            }
+          }
+        }
+
+        if (!matched) failedNames.push(queryName);
+      }
+
+      if (updatedCount > 0) {
+        setGlobalChecks(nextGlobal);
+        setStored(getChannelChecksKey(channelId), nextGlobal);
+        setEmergencyWeekDates(nextWeekDates);
+        setStored(getChannelWeekDatesKey(channelId), nextWeekDates);
+        await saveChannelDataToFirebase(channelId, {
+          lists,
+          globalChecks: nextGlobal,
+          emergencyWeekDates: nextWeekDates,
+        }).catch(() => {});
+        reRenderData();
+        void logAuditEvent({
+          action: 'AURA_ACTION',
+          targetCollection: 'checks',
+          targetId: channelId,
+          itemName: `บันทึกผลตรวจ ${updatedCount} รายการ`,
+          category: 'Checklists',
+          newValue: summaryLines.join(' | ').slice(0, 200),
+          details: { channelId, updatedCount, source: 'AuraAssistant_ManageChecks' },
+          currentUser,
+        });
+      }
+
+      return {
+        success: updatedCount > 0,
+        updatedCount,
+        summaryLines,
+        failedNames,
+        snapshot,
+      };
+    },
+    [
+      activeChannelId,
+      createAuraSnapshot,
+      currentUser,
+      emergencyWeekDates,
+      globalChecks,
+      handleAuraBulkAutoCheck,
+      lists,
+      reRenderData,
+      setEmergencyWeekDates,
+      setGlobalChecks,
+    ]
+  );
+
+  // 🖼️ Attach Uploaded Photos to ANY Item (Drugs, Bag, Cart, Ambulance, or OR Equipment) OR Auto-match missing photos
+  const handleAuraAssignPhotoToItems = useCallback(
+    async (arg: {
+      mappings: Array<{
+        imageIndex: number;
+        itemName?: string;
+        equipmentId?: string;
+        orderNumber?: string;
+        category?: string;
+        roomId?: string;
+      }>;
+      attachments: Array<{ index: number; dataUrl: string; fileName?: string }>;
+      autoMatchMissing?: boolean;
+      targetCategory?: string;
+    }): Promise<{
+      success: boolean;
+      updatedItems: Array<{ label: string; categoryLabel: string }>;
+      failedReasons: string[];
+      snapshot: AuraDataSnapshot;
+    }> => {
+      const channelId = resolveWardId(activeChannelId);
+      const isMaster = isDefaultWard(channelId);
+      const chKeys = getChannelStorageKeys(channelId);
+      const snapshot = createAuraSnapshot('ก่อนแนบรูปภาพรายการ');
+      const updatedItems: Array<{ label: string; categoryLabel: string }> = [];
+      const failedReasons: string[] = [];
+
+      const attByIndex = new Map<number, { index: number; dataUrl: string; fileName?: string }>();
+      (arg.attachments || []).forEach((att) => attByIndex.set(Number(att.index), att));
+
+      const nextDrugs = [...drugs];
+      const nextLists = { ...lists };
+      const nextEq: Record<string, EquipmentItem[]> = {};
+      Object.entries(equipmentRef.current || {}).forEach(([rId, arr]) => {
+        nextEq[rId] = [...(arr || [])];
+      });
+
+      let drugsChanged = false;
+      let listsChanged = false;
+      let eqChanged = false;
+      const drugsToSync: DrugItem[] = [];
+      const eqToSync: EquipmentItem[] = [];
+
+      const effectiveMappings: typeof arg.mappings =
+        Array.isArray(arg.mappings) && arg.mappings.length > 0
+          ? arg.mappings
+          : (arg.attachments || []).map((att, idx) => ({
+              imageIndex: att.index ?? idx,
+              itemName: att.fileName?.replace(/\.[^.]+$/, '') || '',
+              category: arg.targetCategory || 'all',
+            }));
+
+      for (const mapping of effectiveMappings) {
+        const idxNum = Number(mapping.imageIndex ?? 0);
+        const att = attByIndex.get(idxNum) || (arg.attachments || [])[idxNum];
+        if (!att?.dataUrl) {
+          failedReasons.push(`ไม่พบไฟล์รูปที่ลำดับ #${idxNum + 1}`);
+          continue;
+        }
+
+        const catHint = String(mapping.category || arg.targetCategory || 'all').toLowerCase();
+        const queryName = String(mapping.itemName || '').trim();
+        const eqIdHint = String(mapping.equipmentId || '').trim();
+        const numHint = String(mapping.orderNumber || '').trim();
+        const roomHint = String(mapping.roomId || '').trim().toLowerCase();
+
+        let resolvedTarget:
+          | { kind: 'drug'; idx: number }
+          | { kind: 'list'; cat: 'bag' | 'cart' | 'ambulance'; group: string; idx: number }
+          | { kind: 'room'; roomId: string; idx: number }
+          | null = null;
+
+        // 1. Try OR equipment by ID, orderNumber, or name
+        if (catHint === 'all' || /eq|room|ครุ/.test(catHint)) {
+          for (const [roomId, arr] of Object.entries(nextEq)) {
+            if (roomHint && roomId.toLowerCase() !== roomHint) continue;
+            const idx = (arr || []).findIndex((it, i) => {
+              if (eqIdHint && (it.id === eqIdHint || `${roomId}_${i}` === eqIdHint)) return true;
+              if (numHint && (String(it.orderNumber ?? '') === numHint || String(it.no ?? '') === numHint)) return true;
+              if (queryName && matchMedicalItemName(it.name, queryName)) return true;
+              return false;
+            });
+            if (idx !== -1) {
+              resolvedTarget = { kind: 'room', roomId, idx };
+              break;
+            }
+          }
+        }
+
+        // 2. Try Emergency bag / cart / ambulance
+        if (!resolvedTarget && (catHint === 'all' || /bag|cart|amb|เป๋า|รถ/.test(catHint))) {
+          const listCats: ('bag' | 'cart' | 'ambulance')[] = catHint.includes('amb')
+            ? ['ambulance']
+            : catHint.includes('cart')
+            ? ['cart']
+            : catHint.includes('bag')
+            ? ['bag']
+            : ['bag', 'cart', 'ambulance'];
+          for (const cat of listCats) {
+            const groups = nextLists[cat]?.groups || {};
+            for (const [gName, gItems] of Object.entries(groups)) {
+              const idx = (gItems || []).findIndex((it) =>
+                queryName ? matchMedicalItemName(it.name, queryName) : Boolean(arg.autoMatchMissing && !it.img)
+              );
+              if (idx !== -1) {
+                resolvedTarget = { kind: 'list', cat, group: gName, idx };
+                break;
+              }
+            }
+            if (resolvedTarget) break;
+          }
+        }
+
+        // 3. Try Drugs
+        if (!resolvedTarget && (catHint === 'all' || /drug|ยา/.test(catHint))) {
+          const idx = nextDrugs.findIndex((d) =>
+            queryName ? matchMedicalItemName(d.name, queryName) : Boolean(arg.autoMatchMissing && !d.img)
+          );
+          if (idx !== -1) {
+            resolvedTarget = { kind: 'drug', idx };
+          }
+        }
+
+        // 4. Auto-match first missing image equipment item if autoMatchMissing
+        if (!resolvedTarget && arg.autoMatchMissing) {
+          for (const [roomId, arr] of Object.entries(nextEq)) {
+            const idx = (arr || []).findIndex((it) => !it.img);
+            if (idx !== -1) {
+              resolvedTarget = { kind: 'room', roomId, idx };
+              break;
+            }
+          }
+        }
+
+        if (!resolvedTarget) {
+          failedReasons.push(`ไม่พบรายการ "${queryName || numHint || eqIdHint || 'เป้าหมาย'}" สำหรับใส่รูป`);
+          continue;
+        }
+
+        if (resolvedTarget.kind === 'drug') {
+          const d = nextDrugs[resolvedTarget.idx];
+          const url = await uploadOptimizedImageToFirebaseStorage(att.dataUrl, {
+            wardId: channelId,
+            folder: 'drugs',
+            itemId: d.id,
+          });
+          const updated: DrugItem = { ...d, img: url || att.dataUrl };
+          nextDrugs[resolvedTarget.idx] = updated;
+          drugsToSync.push(updated);
+          drugsChanged = true;
+          updatedItems.push({ label: updated.name, categoryLabel: 'คลังยา & สารน้ำ' });
+        } else if (resolvedTarget.kind === 'list') {
+          const { cat, group, idx } = resolvedTarget;
+          const cfg = nextLists[cat];
+          const groupArr = [...(cfg.groups[group] || [])];
+          const targetItem = groupArr[idx];
+          const itemId = targetItem.id || `${cat}_${group}_${idx}`;
+          const url = await uploadOptimizedImageToFirebaseStorage(att.dataUrl, {
+            wardId: channelId,
+            folder: 'equipment',
+            itemId,
+          });
+          const updated: EquipmentItem = { ...targetItem, id: itemId, type: cat, img: url || att.dataUrl };
+          groupArr[idx] = updated;
+          nextLists[cat] = { ...cfg, groups: { ...cfg.groups, [group]: groupArr } };
+          listsChanged = true;
+          updatedItems.push({
+            label: updated.name,
+            categoryLabel: cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน',
+          });
+        } else if (resolvedTarget.kind === 'room') {
+          const { roomId, idx } = resolvedTarget;
+          const targetItem = nextEq[roomId][idx];
+          const itemId = targetItem.id || `${roomId}_${idx}`;
+          const url = await uploadOptimizedImageToFirebaseStorage(att.dataUrl, {
+            wardId: channelId,
+            folder: 'equipment',
+            itemId,
+          });
+          const updated: EquipmentItem = {
+            ...targetItem,
+            id: itemId,
+            roomId,
+            type: targetItem.type || 'room',
+            img: url || att.dataUrl,
+          };
+          nextEq[roomId][idx] = updated;
+          eqToSync.push(updated);
+          eqChanged = true;
+          updatedItems.push({ label: updated.name, categoryLabel: `ครุภัณฑ์ห้อง ${roomId.toUpperCase()}` });
+        }
+      }
+
+      if (drugsChanged) {
+        setDrugs(nextDrugs);
+        setStored(chKeys.DRUGS, nextDrugs);
+        if (isMaster) setStored(STORAGE_KEYS.DRUGS, nextDrugs);
+        await Promise.all(drugsToSync.map((d) => saveChannelDrugItemToFirebase(channelId, d).catch(() => {})));
+      }
+      if (listsChanged) {
+        setLists(nextLists);
+        setStored(getChannelListsKey(channelId), nextLists);
+        if (isMaster) setStored(STORAGE_KEYS.CUSTOM_LISTS, nextLists);
+        await saveChannelDataToFirebase(channelId, {
+          lists: nextLists,
+          globalChecks: globalChecksRef.current || globalChecks,
+          emergencyWeekDates,
+        }).catch(() => {});
+      }
+      if (eqChanged) {
+        equipmentRef.current = nextEq;
+        setEquipment(nextEq);
+        setStored(chKeys.EQ, nextEq);
+        if (isMaster) setStored(STORAGE_KEYS.EQ, nextEq);
+        await Promise.all(eqToSync.map((it) => saveChannelEquipmentItemToFirebase(channelId, it).catch(() => {})));
+      }
+
+      if (updatedItems.length > 0) {
+        reRenderData();
+        void logAuditEvent({
+          action: 'AURA_ACTION',
+          targetCollection: 'images',
+          targetId: channelId,
+          itemName: `อัปเดตรูปภาพ ${updatedItems.length} รายการ`,
+          category: 'Photo Attachment',
+          newValue: updatedItems.map((u) => u.label).join(', '),
+          details: { channelId, count: updatedItems.length, source: 'AuraAssistant_ManageImages' },
+          currentUser,
+        });
+      }
+
+      return {
+        success: updatedItems.length > 0,
+        updatedItems,
+        failedReasons,
+        snapshot,
+      };
+    },
+    [
+      activeChannelId,
+      createAuraSnapshot,
+      currentUser,
+      drugs,
+      emergencyWeekDates,
+      globalChecks,
+      lists,
+      reRenderData,
+      setDrugs,
+      setEquipment,
+      setLists,
+    ]
+  );
+
   return {
     handleAuraBulkAutoCheck,
     handleAuraClearInventory,
@@ -3117,5 +4043,10 @@ export function useAuraActions(params: UseAuraActionsParams) {
     handleRestockRequest,
     handleAttachEquipmentPhotos,
     handleBulkImportEquipment,
+    handleAuraDeduplicate,
+    handleAuraRemoveExpired,
+    handleAuraRestockDirectItems,
+    handleAuraManageChecks,
+    handleAuraAssignPhotoToItems,
   };
 }
