@@ -2124,6 +2124,189 @@ export async function deleteChannelInFirebase(wardId: string): Promise<boolean> 
   }
 }
 
+export async function checkWardExistsInFirebase(wardId: string): Promise<{
+  exists: boolean;
+  offline?: boolean;
+  data?: Record<string, any> | null;
+}> {
+  const resolved = resolveWardId(wardId);
+  if (!resolved) return { exists: false };
+  const path = `wards/${resolved}`;
+  try {
+    const snap = await getDocFromServer(doc(db, 'wards', resolved));
+    return { exists: snap.exists(), data: snap.exists() ? { id: resolved, ...snap.data() } : null };
+  } catch (serverErr: any) {
+    const msg = String(serverErr?.message || '');
+    const code = String(serverErr?.code || '');
+    if (code === 'unavailable' || msg.includes('offline')) {
+      try {
+        const cachedSnap = await getDoc(doc(db, 'wards', resolved));
+        return {
+          exists: cachedSnap.exists(),
+          offline: true,
+          data: cachedSnap.exists() ? { id: resolved, ...cachedSnap.data() } : null,
+        };
+      } catch {
+        return { exists: false, offline: true, data: null };
+      }
+    }
+    if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+      handleFirestoreError(serverErr, OperationType.GET, path);
+    }
+    return { exists: false, data: null };
+  }
+}
+
+export async function migrateWardCodeInFirebase(
+  oldWardIdRaw: string,
+  newWardIdRaw: string,
+  options?: {
+    nextName?: string;
+    fallbackWardData?: Record<string, any>;
+    deleteOldAfterMigrate?: boolean;
+  }
+): Promise<{ ok: boolean; wardId: string; name: string; error?: string }> {
+  const oldWardId = resolveWardId(oldWardIdRaw);
+  const newWardId = resolveWardId(newWardIdRaw);
+  if (!oldWardId || !newWardId) {
+    return { ok: false, wardId: oldWardId, name: '', error: 'รหัสห้องวอร์ดไม่ถูกต้อง' };
+  }
+  if (oldWardId === newWardId) {
+    return { ok: false, wardId: oldWardId, name: '', error: 'รหัสห้องใหม่ซ้ำกับรหัสเดิม' };
+  }
+
+  const existingCheck = await checkWardExistsInFirebase(newWardId);
+  if (existingCheck.exists) {
+    return {
+      ok: false,
+      wardId: oldWardId,
+      name: '',
+      error: `รหัสห้อง "${newWardId}" ถูกใช้งานแล้วใน Firestore กรุณาใช้รหัสอื่น`,
+    };
+  }
+
+  const newWardPath = `wards/${newWardId}`;
+  try {
+    const oldRemote = await fetchChannelDataFromFirebase(oldWardId).catch(() => null);
+    const baseData = oldRemote || options?.fallbackWardData || {};
+    const rawOldName = String(baseData.name || '').trim();
+    const derivedName =
+      options?.nextName?.trim() ||
+      (rawOldName && rawOldName.includes(`(${oldWardId})`)
+        ? rawOldName.replace(`(${oldWardId})`, `(${newWardId})`)
+        : rawOldName || `ห้องวอร์ด ${newWardId}`);
+
+    const cleanNewDoc = sanitizeWardPatch(newWardId, {
+      ...baseData,
+      id: newWardId,
+      name: derivedName,
+      updatedAt: new Date().toISOString(),
+    });
+
+    await setDoc(doc(db, 'wards', newWardId), cleanNewDoc);
+    verifiedServerWards.add(newWardId);
+
+    // Ensure current signed-in user has member/admin record on the new ward before protected subcollection writes
+    if (auth.currentUser) {
+      const uid = normalizeFirestoreDocId(auth.currentUser.uid, 'usr');
+      const isOwner =
+        Boolean(auth.currentUser.emailVerified) &&
+        (auth.currentUser.email || '').toLowerCase().trim() === 'time165311@gmail.com';
+      try {
+        await setDoc(
+          doc(db, 'wards', newWardId, 'members', uid),
+          sanitizeForFirestore({
+            uid,
+            wardId: newWardId,
+            role: isOwner ? 'admin' : 'staff',
+            displayName: auth.currentUser.displayName || auth.currentUser.email || 'Admin',
+            email: auth.currentUser.email || null,
+            avatarUrl: auth.currentUser.photoURL || null,
+            isOnline: true,
+            updatedAt: new Date().toISOString(),
+          })
+        );
+      } catch {
+        // Non-blocking fallback
+      }
+    }
+
+    // Clone subcollections from wards/{oldWardId} -> wards/{newWardId}
+    const subcollections = [
+      'equipment',
+      'drugs',
+      'inspection_records',
+      'admin_config',
+      'trash',
+      'ai_memory',
+      'snapshots',
+      'audit_logs',
+      'members',
+      'restock_requisitions',
+    ];
+
+    for (const sub of subcollections) {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'wards', oldWardId, sub), where('wardId', '==', oldWardId))
+        );
+        if (snap.empty) continue;
+
+        const eligibleDocs = snap.docs.filter((d) => {
+          if (sub === 'restock_requisitions') {
+            const status = d.data()?.status;
+            return !status || status === 'draft' || status === 'pending';
+          }
+          return true;
+        });
+
+        for (let i = 0; i < eligibleDocs.length; i += 350) {
+          const batch = writeBatch(db);
+          eligibleDocs.slice(i, i + 350).forEach((d) => {
+            const raw = d.data() || {};
+            let payload: Record<string, any>;
+            if (sub === 'equipment') {
+              payload = sanitizeEquipmentForFirestore({ ...(raw as EquipmentItem), id: d.id }, d.id, newWardId);
+              if (payload.channelId !== undefined) payload.channelId = newWardId;
+            } else if (sub === 'drugs') {
+              payload = sanitizeDrugForFirestore({ ...(raw as DrugItem), id: d.id }, newWardId);
+              if (payload.channelId !== undefined) payload.channelId = newWardId;
+            } else {
+              payload = sanitizeForFirestore({
+                ...raw,
+                wardId: newWardId,
+                ...(raw.channelId !== undefined ? { channelId: newWardId } : {}),
+              });
+            }
+            batch.set(doc(db, 'wards', newWardId, sub, d.id), payload);
+          });
+          await batch.commit();
+        }
+      } catch {
+        // Skip subcollections blocked by role rules without failing the primary migration
+      }
+    }
+
+    if (options?.deleteOldAfterMigrate && oldWardId !== DEFAULT_WARD_ID) {
+      await deleteChannelInFirebase(oldWardId).catch(() => false);
+    }
+
+    return { ok: true, wardId: newWardId, name: derivedName };
+  } catch (e: any) {
+    const code = String(e?.code || '');
+    const msg = String(e?.message || '');
+    if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+      handleFirestoreError(e, OperationType.WRITE, newWardPath);
+    }
+    return {
+      ok: false,
+      wardId: oldWardId,
+      name: '',
+      error: msg || 'ไม่สามารถอัปเดตรหัสห้องวอร์ดบน Firestore ได้',
+    };
+  }
+}
+
 // --- SETTINGS HELPERS (Shared per ward + legacy admin config fallback) ---
 
 export async function saveSettingsToFirebase(settings: any, wardId?: string) {

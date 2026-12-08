@@ -125,6 +125,91 @@ export function isCurrentYearExpBangkok(dateStr?: string | null): boolean {
   return raw.includes(String(currentYear)) || raw.includes(String(currentBE));
 }
 
+export const THAI_SHORT_MONTHS_BE = [
+  'ม.ค.',
+  'ก.พ.',
+  'มี.ค.',
+  'เม.ย.',
+  'พ.ค.',
+  'มิ.ย.',
+  'ก.ค.',
+  'ส.ค.',
+  'ก.ย.',
+  'ต.ค.',
+  'พ.ย.',
+  'ธ.ค.',
+] as const;
+
+/**
+ * Returns current Bangkok date details including CE ISO and Thai BE formats.
+ */
+export function getBangkokTodayBE(): {
+  iso: string;
+  dmyBE: string;
+  thaiShortBE: string;
+  yearCE: number;
+  yearBE: number;
+} {
+  const iso = getBangkokTodayIso();
+  const [y, m, d] = iso.split('-').map(Number);
+  const yearCE = y || new Date().getFullYear();
+  const yearBE = yearCE + 543;
+  const monthIdx = Math.max(0, Math.min(11, (m || 1) - 1));
+  const dd = String(d || 1).padStart(2, '0');
+  const mm = String(m || 1).padStart(2, '0');
+  return {
+    iso,
+    dmyBE: `${dd}/${mm}/${yearBE}`,
+    thaiShortBE: `${d || 1} ${THAI_SHORT_MONTHS_BE[monthIdx]} ${yearBE}`,
+    yearCE,
+    yearBE,
+  };
+}
+
+/**
+ * Formats any supported expiry date (ISO CE, DMY CE/BE, MM/YY) to "DD/MM/YYYY" in Buddhist Era (+543).
+ */
+export function formatIsoToThaiDmyBE(expStr?: string | null): string {
+  const iso = normalizeExpDateToIso(expStr);
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!y || m < 1 || m > 12 || d < 1 || d > 31) return '';
+  const yearBE = y < 2400 ? y + 543 : y;
+  return `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${yearBE}`;
+}
+
+/**
+ * Formats any supported expiry date to "D ม.ค. 2571" in Buddhist Era (+543).
+ */
+export function formatIsoToThaiShortBE(expStr?: string | null): string {
+  const iso = normalizeExpDateToIso(expStr);
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!y || m < 1 || m > 12 || d < 1 || d > 31) return '';
+  const yearBE = y < 2400 ? y + 543 : y;
+  return `${d} ${THAI_SHORT_MONTHS_BE[m - 1]} ${yearBE}`;
+}
+
+/**
+ * Formats an expiry string (single date, multi sub-exp string, or inline ISO date) into Buddhist Era (+543) for UI/chat display.
+ */
+export function formatAnyExpDisplayBE(expStr?: string | null): string {
+  if (!expStr) return '';
+  const raw = String(expStr).trim();
+  if (!raw || raw === '-' || /^no\s*exp$/i.test(raw) || raw === 'null' || raw === 'undefined') {
+    return '';
+  }
+  const directBE = formatIsoToThaiDmyBE(raw);
+  if (directBE) return directBE;
+
+  // Convert any embedded ISO dates (e.g. subExps CSV "T-way: 2027-04-01, ผู้ใหญ่: 2028-01-15")
+  return raw.replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (_match, yStr, mStr, dStr) => {
+    const yNum = parseInt(yStr, 10);
+    const yearBE = yNum < 2400 ? yNum + 543 : yNum;
+    return `${dStr}/${mStr}/${yearBE}`;
+  });
+}
+
 /**
  * Parses common Thai Buddhist Era / Gregorian / short date formats into a local Date
  * normalized cleanly to calendar year/month/day without shifting by UTC timezone offsets.
@@ -144,4 +229,5 @@ export function parseBangkokDate(dateStr?: string | null): Date | null {
   const fallback = new Date(dateStr.trim());
   return isNaN(fallback.getTime()) ? null : fallback;
 }
+
 

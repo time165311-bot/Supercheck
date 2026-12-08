@@ -28,6 +28,8 @@ import {
   Tag,
   Loader2,
   ExternalLink,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   speakWithAura,
@@ -43,7 +45,12 @@ import {
   extractSignificantNumbers,
   sanitizeItemName,
 } from '../utils/itemUtils';
-import { diffDaysFromBangkokToday, normalizeExpDateToIso } from '../utils/dateUtils';
+import {
+  diffDaysFromBangkokToday,
+  formatAnyExpDisplayBE,
+  getBangkokTodayBE,
+  normalizeExpDateToIso,
+} from '../utils/dateUtils';
 import { getWednesdaysInfoForMonth } from '../utils/wednesdayUtils';
 import { useDataContext } from '../context/DataContext';
 import { clearChannelCategory } from '../services/aiEngine';
@@ -113,6 +120,31 @@ const renderFormattedChatText = (raw: string): React.ReactNode => {
     }
     return part.includes('**') ? part.replace(/\*\*/g, '') : part;
   });
+};
+
+const formatConciseBatchSummary = (opts: {
+  header: string;
+  allLines: string[];
+  criticalLines?: string[];
+  missedSection?: string;
+}): { text: string; detailTitle?: string; detailLines?: string[] } => {
+  const { header, allLines, criticalLines = [], missedSection = '' } = opts;
+  if (allLines.length <= 5) {
+    return {
+      text: `${header}${allLines.length > 0 ? `\n${allLines.join('\n')}` : ''}${missedSection}`,
+    };
+  }
+  const criticalBlock =
+    criticalLines.length > 0
+      ? `\n\n⚠️ **ต้องเฝ้าระวัง / ใกล้หมดอายุ (${criticalLines.length} รายการ):**\n${criticalLines
+          .slice(0, 5)
+          .join('\n')}${criticalLines.length > 5 ? `\n...และอีก ${criticalLines.length - 5} รายการ (ดูในรายละเอียดทั้งหมด)` : ''}`
+      : '';
+  return {
+    text: `${header}${criticalBlock}${missedSection}`,
+    detailTitle: `ดูรายละเอียดทั้งหมด (${allLines.length} รายการ)`,
+    detailLines: allLines,
+  };
 };
 
 interface AuraAssistantProps {
@@ -545,6 +577,8 @@ interface ChatMessage {
   };
   sources?: Array<{ title?: string; url: string }>;
   dbSaved?: boolean;
+  detailTitle?: string;
+  detailLines?: string[];
 }
 
 export const AuraAssistant: React.FC<AuraAssistantProps> = ({
@@ -674,7 +708,13 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
   }, [isOpen]);
 
   const [isAnimating, setIsAnimating] = useState(false);
-  const [viewportMetrics, setViewportMetrics] = useState<{ height: number; offsetTop: number } | null>(null);
+  const [viewportMetrics, setViewportMetrics] = useState<{
+    height: number;
+    offsetTop: number;
+    isKeyboardOpen: boolean;
+  } | null>(null);
+  const [expandedDetailMsgs, setExpandedDetailMsgs] = useState<Record<number, boolean>>({});
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [uiNotice, setUiNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachInputRef = useRef<HTMLInputElement>(null);
@@ -766,9 +806,12 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
     const updateViewport = () => {
       const vv = window.visualViewport;
       if (!vv) return;
+      const layoutHeight = window.innerHeight || document.documentElement.clientHeight || vv.height;
+      const isKeyboardOpen = vv.height < layoutHeight * 0.85;
       setViewportMetrics({
         height: Math.round(vv.height),
         offsetTop: Math.round(vv.offsetTop),
+        isKeyboardOpen,
       });
     };
     updateViewport();
@@ -960,19 +1003,68 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const chatBodyRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<any>(null);
+  const wasOpenRef = useRef<boolean>(false);
+  const prevMsgCountRef = useRef<number>(messages.length);
 
-  // Auto-scroll to bottom of chat only when user is near bottom (eliminates scroll jumping when reading past messages)
+  const scrollToBottomImmediate = () => {
+    const el = chatBodyRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
+    }
+  };
+
+  // Auto-resize textarea cleanly up to 5 lines (~132px)
   useEffect(() => {
-    const container = chatBodyRef.current;
-    if (!container) {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextH = Math.min(el.scrollHeight, 132);
+    el.style.height = `${Math.max(40, nextH)}px`;
+    el.style.overflowY = el.scrollHeight > 132 ? 'auto' : 'hidden';
+  }, [inputMessage, isOpen]);
+
+  // Force scroll to bottom immediately on open, on new message, or on keyboard/viewport resize
+  useEffect(() => {
+    if (!isOpen) {
+      wasOpenRef.current = false;
       return;
     }
-    const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
-    if (isNearBottom || messages.length <= 2) {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+
+    const justOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
+    const messageAdded = messages.length > prevMsgCountRef.current;
+    prevMsgCountRef.current = messages.length;
+
+    if (justOpened) {
+      scrollToBottomImmediate();
+      const raf = requestAnimationFrame(scrollToBottomImmediate);
+      const t1 = setTimeout(scrollToBottomImmediate, 80);
+      const t2 = setTimeout(scrollToBottomImmediate, 220);
+      return () => {
+        cancelAnimationFrame(raf);
+        clearTimeout(t1);
+        clearTimeout(t2);
+      };
     }
-  }, [messages, isOpen]);
+
+    const container = chatBodyRef.current;
+    const isNearBottom = !container
+      ? true
+      : container.scrollHeight - container.scrollTop - container.clientHeight < 180;
+
+    if (messageAdded || isNearBottom || liveProcessStep !== null || Boolean(dbActionStatus) || viewportMetrics?.isKeyboardOpen) {
+      const raf = requestAnimationFrame(() => {
+        if (container) {
+          container.scrollTop = container.scrollHeight;
+        } else {
+          messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        }
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [messages, isOpen, viewportMetrics?.height, viewportMetrics?.isKeyboardOpen, liveProcessStep, dbActionStatus]);
 
   // Load available voices
   useEffect(() => {
@@ -2293,7 +2385,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           const diffDays = Math.ceil((dObj.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
           if (diffDays <= 30) {
             expiringDrugs.push(
-              `• ${d.name}: EXP ${expStr} (${diffDays <= 0 ? 'หมดอายุแล้ว!' : `อีก ${diffDays} วัน`})`
+              `• ${d.name}: EXP ${formatAnyExpDisplayBE(expStr) || expStr} (${diffDays <= 0 ? 'หมดอายุแล้ว!' : `อีก ${diffDays} วัน`})`
             );
           }
         }
@@ -2538,9 +2630,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
     const expiringDrugs = (drugs || []).filter((d: any) => {
       const exp = d?.expDate || d?.exp;
       if (!exp || exp === '-') return false;
-      const dExp = new Date(exp).getTime();
-      const diffDays = (dExp - Date.now()) / (1000 * 60 * 60 * 24);
-      return diffDays <= 90;
+      const diffDays = diffDaysFromBangkokToday(exp);
+      return diffDays !== null && diffDays <= 90;
     });
 
     const lowDrugs = (drugs || []).filter((d: any) => {
@@ -2549,8 +2640,58 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       return rem <= min;
     });
 
+    const routeLabels: Record<string, string> = {
+      home: 'หน้าหลัก Dashboard',
+      drug_check: 'คลังยาวิสัญญี & สารน้ำ',
+      bag_check: 'กระเป๋าฉุกเฉิน',
+      cart_check: 'รถฉุกเฉิน (Crash Cart)',
+      ambulance_check: 'รถพยาบาลฉุกเฉิน',
+      room_check: 'ครุภัณฑ์ห้องผ่าตัด OR',
+      eq_overview: 'ภาพรวมครุภัณฑ์',
+      users: 'จัดการผู้ใช้งาน / วอร์ด',
+    };
+
+    const currentScreenItems: Array<{ name: string; expBE?: string; qty?: string | number; group?: string }> = [];
+    if (currentView === 'drug_check') {
+      (drugs || []).slice(0, 60).forEach((d: any) => {
+        if (!d?.name) return;
+        currentScreenItems.push({
+          name: d.name,
+          expBE: formatAnyExpDisplayBE(d.expDate || d.exp) || undefined,
+          qty: `${d.remaining ?? d.totalQty ?? 0} ${d.unit || ''}`.trim(),
+        });
+      });
+    } else if (currentView === 'bag_check' || currentView === 'cart_check' || currentView === 'ambulance_check') {
+      const activeCat = currentView === 'bag_check' ? 'bag' : currentView === 'cart_check' ? 'cart' : 'ambulance';
+      Object.entries(lists?.[activeCat]?.groups || {}).forEach(([gName, arr]: [string, any]) => {
+        (arr || []).forEach((it: any) => {
+          if (currentScreenItems.length >= 60 || isJunkEquipmentRecord(it?.name, it?.id)) return;
+          currentScreenItems.push({
+            name: it.name,
+            expBE: formatAnyExpDisplayBE(it.exp) || undefined,
+            qty: it.qty || it.unitText,
+            group: gName,
+          });
+        });
+      });
+    } else if (currentView === 'room_check' || currentView === 'eq_overview') {
+      Object.entries(equipment || {}).forEach(([rId, arr]: [string, any]) => {
+        (arr || []).forEach((eq: any) => {
+          if (currentScreenItems.length >= 60 || isJunkEquipmentRecord(eq?.name, eq?.id)) return;
+          currentScreenItems.push({
+            name: eq.name,
+            qty: eq.qty,
+            group: rId.toUpperCase(),
+          });
+        });
+      });
+    }
+
     return {
       currentRoute: currentView,
+      currentScreenLabel: routeLabels[currentView] || currentView,
+      todayBE: getBangkokTodayBE(),
+      ...(currentScreenItems.length > 0 ? { currentScreenItems } : {}),
       ...(includeEquipmentSummary ? { equipmentSummary: eqSummary.slice(0, 300) } : {}),
       recentReferencedItems: recentReferencedItemsRef.current,
       alertSummary: {
@@ -3963,17 +4104,35 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           });
           setDbActionStatus(null);
           if (importRes.success) {
-            updateProgressBubble(
-              `✅ บันทึกรายการจากภาพ (${successPagesCount}/${totalPages} แผ่น) เข้าหมวด **${importRes.categoryLabel}** เรียบร้อยแล้วค่ะ ✨🌸\n• เพิ่มใหม่ ${importRes.importedCount} รายการ · อัปเดต ${importRes.updatedCount} รายการ`,
-              {
-                isCard: true,
-                undoSnapshot: importRes.snapshot,
-                actionMeta: resolveNavigateActionMeta(importRes.targetCategory),
-                suggestedChoices: latestChoices || ['สรุปความพร้อมทั้งวอร์ด', 'เปิดพรีวิวรายงาน PDF'],
-                sources: allSources.length > 0 ? allSources.slice(0, 5) : undefined,
-                dbSaved: true,
-              }
-            );
+            const importAllLines = directImportRows.map((it: any, idx: number) => {
+              const expBe = it?.exp && it.exp !== '-' ? formatAnyExpDisplayBE(String(it.exp)) || String(it.exp) : '';
+              return `${idx + 1}. **${it.name}**${it.expected ? ` (${it.expected})` : ''}${expBe ? ` · EXP ${expBe}` : ''}`;
+            });
+            const importCriticalLines = directImportRows
+              .filter((it: any) => {
+                const days = it?.exp && it.exp !== '-' ? diffDaysFromBangkokToday(String(it.exp)) : null;
+                return days !== null && days <= 90;
+              })
+              .map((it: any) => {
+                const expBe = formatAnyExpDisplayBE(String(it.exp)) || String(it.exp);
+                const days = diffDaysFromBangkokToday(String(it.exp)) ?? 0;
+                return `• **${it.name}** — EXP ${expBe} (${days < 0 ? '🔴 หมดอายุแล้ว!' : `🟡 อีก ${days} วัน`})`;
+              });
+            const concise = formatConciseBatchSummary({
+              header: `✅ บันทึกรายการจากภาพ (${successPagesCount}/${totalPages} แผ่น) เข้าหมวด **${importRes.categoryLabel}** เรียบร้อยแล้วค่ะ ✨🌸\n• เพิ่มใหม่ ${importRes.importedCount} รายการ · อัปเดต ${importRes.updatedCount} รายการ`,
+              allLines: importAllLines,
+              criticalLines: importCriticalLines,
+            });
+            updateProgressBubble(concise.text, {
+              isCard: true,
+              undoSnapshot: importRes.snapshot,
+              actionMeta: resolveNavigateActionMeta(importRes.targetCategory),
+              suggestedChoices: latestChoices || ['สรุปความพร้อมทั้งวอร์ด', 'เปิดพรีวิวรายงาน PDF'],
+              sources: allSources.length > 0 ? allSources.slice(0, 5) : undefined,
+              dbSaved: true,
+              detailTitle: concise.detailTitle,
+              detailLines: concise.detailLines,
+            });
             notifyUnreadIfClosed();
             return;
           }
@@ -4367,9 +4526,28 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             });
             if (importRes.success) {
               setLiveProcessStep('done');
+              const importAllLines = rawImport.map((it: any, idx: number) => {
+                const expVal = it?.exp && it.exp !== '-' ? formatAnyExpDisplayBE(String(it.exp)) || String(it.exp) : '';
+                return `${idx + 1}. **${it.name}**${it.qty || it.expected ? ` (${it.qty || it.expected})` : ''}${expVal ? ` · EXP ${expVal}` : ''}`;
+              });
+              const importCriticalLines = rawImport
+                .filter((it: any) => {
+                  const days = it?.exp && it.exp !== '-' ? diffDaysFromBangkokToday(String(it.exp)) : null;
+                  return days !== null && days <= 90;
+                })
+                .map((it: any) => {
+                  const expBe = formatAnyExpDisplayBE(String(it.exp)) || String(it.exp);
+                  const days = diffDaysFromBangkokToday(String(it.exp)) ?? 0;
+                  return `• **${it.name}** — EXP ${expBe} (${days < 0 ? '🔴 หมดอายุแล้ว!' : `🟡 อีก ${days} วัน`})`;
+                });
+              const concise = formatConciseBatchSummary({
+                header: `✅ บันทึกรายการจากภาพเข้าหมวด **${importRes.categoryLabel}** เรียบร้อยแล้วค่ะ ✨🌸\n• เพิ่มใหม่ ${importRes.importedCount} รายการ · อัปเดต ${importRes.updatedCount} รายการ`,
+                allLines: importAllLines,
+                criticalLines: importCriticalLines,
+              });
               addMessage(
                 'ai',
-                `✅ บันทึกรายการจากภาพเข้าหมวด **${importRes.categoryLabel}** เรียบร้อยแล้วค่ะ ✨🌸\n• เพิ่มใหม่ ${importRes.importedCount} รายการ · อัปเดต ${importRes.updatedCount} รายการ`,
+                concise.text,
                 true,
                 undefined,
                 undefined,
@@ -4379,6 +4557,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                   actionMeta: resolveNavigateActionMeta(importRes.targetCategory),
                   sources: groundingSources,
                   dbSaved: true,
+                  detailTitle: concise.detailTitle,
+                  detailLines: concise.detailLines,
                 }
               );
               return;
@@ -4443,9 +4623,28 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               });
               if (importRes.success) {
                 setLiveProcessStep('done');
+                const importAllLines = mappedParsedItems.map((it: any, idx: number) => {
+                  const expBe = it?.exp && it.exp !== '-' ? formatAnyExpDisplayBE(String(it.exp)) || String(it.exp) : '';
+                  return `${idx + 1}. **${it.name}** (${it.actual || it.expected || '1'})${expBe ? ` · EXP ${expBe}` : ''}`;
+                });
+                const importCriticalLines = mappedParsedItems
+                  .filter((it: any) => {
+                    const days = it?.exp && it.exp !== '-' ? diffDaysFromBangkokToday(String(it.exp)) : null;
+                    return days !== null && days <= 90;
+                  })
+                  .map((it: any) => {
+                    const expBe = formatAnyExpDisplayBE(String(it.exp)) || String(it.exp);
+                    const days = diffDaysFromBangkokToday(String(it.exp)) ?? 0;
+                    return `• **${it.name}** — EXP ${expBe} (${days < 0 ? '🔴 หมดอายุแล้ว!' : `🟡 อีก ${days} วัน`})`;
+                  });
+                const concise = formatConciseBatchSummary({
+                  header: `✅ บันทึกรายการจากใบตรวจเช็กเข้าหมวด **${importRes.categoryLabel}** เรียบร้อยแล้วค่ะ ✨🌸\n• เพิ่มใหม่ ${importRes.importedCount} รายการ · อัปเดต ${importRes.updatedCount} รายการ`,
+                  allLines: importAllLines,
+                  criticalLines: importCriticalLines,
+                });
                 addMessage(
                   'ai',
-                  `✅ บันทึกรายการจากใบตรวจเช็กเข้าหมวด **${importRes.categoryLabel}** เรียบร้อยแล้วค่ะ ✨🌸\n• เพิ่มใหม่ ${importRes.importedCount} รายการ · อัปเดต ${importRes.updatedCount} รายการ`,
+                  concise.text,
                   true,
                   undefined,
                   undefined,
@@ -4455,6 +4654,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                     actionMeta: resolveNavigateActionMeta(importRes.targetCategory),
                     sources: groundingSources,
                     dbSaved: true,
+                    detailTitle: concise.detailTitle,
+                    detailLines: concise.detailLines,
                   }
                 );
                 return;
@@ -4509,11 +4710,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
 
       if (returnedCalls.length > 0) {
         const formatExpForDisplay = (val?: string): string => {
-          if (!val) return '-';
-          const trimmed = String(val).trim();
-          const m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-          if (m) return `${m[3]}/${m[2]}/${m[1]}`;
-          return trimmed;
+          if (!val || val === '-') return '-';
+          return formatAnyExpDisplayBE(val) || String(val).trim();
         };
 
         const formatSummaryToken = (tok: string): string =>
@@ -4906,7 +5104,11 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                 undefined,
                 sizeChoices.map(
                   (label) =>
-                    `อัปเดต ${label}${first.reqItem.expiryDate ? ` EXP ${first.reqItem.expiryDate}` : ''}${
+                    `อัปเดต ${label}${
+                      first.reqItem.expiryDate
+                        ? ` EXP ${formatAnyExpDisplayBE(String(first.reqItem.expiryDate)) || first.reqItem.expiryDate}`
+                        : ''
+                    }${
                       first.reqItem.quantity !== undefined ? ` จำนวน ${first.reqItem.quantity}` : ''
                     }${first.reqItem.lotNumber ? ` Lot ${first.reqItem.lotNumber}` : ''}`
                 )
@@ -5015,15 +5217,33 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                     ? `\n\n⚠️ รายการที่ยังไม่พบหรืออัปเดตไม่สำเร็จ (${failedAll.length}):\n• ${failedAll.join('\n• ')}`
                     : '';
 
+                const criticalLines = batchRes.updatedResults
+                  .filter((r) => {
+                    const days = r.newExp && r.newExp !== '-' ? diffDaysFromBangkokToday(r.newExp) : null;
+                    return days !== null && days <= 90;
+                  })
+                  .map((r) => {
+                    const expBe = formatExpForDisplay(r.newExp);
+                    const days = diffDaysFromBangkokToday(r.newExp) ?? 0;
+                    return `• **${r.updatedName}** — EXP ${expBe} (${days < 0 ? '🔴 หมดอายุแล้ว!' : `🟡 อีก ${days} วัน`})`;
+                  });
+
                 const headerText = isDbVerified
                   ? batchRes.updatedResults.length > 1
                     ? `✅ อัปเดตสำเร็จ ${batchRes.updatedResults.length} รายการ (บันทึกลงฐานข้อมูลแล้ว):`
                     : `✅ อัปเดตข้อมูลเรียบร้อยแล้ว (บันทึกลงฐานข้อมูลแล้ว):`
                   : `⚠️ อัปเดตข้อมูล ${batchRes.updatedResults.length} รายการในเครื่องชั่วคราวแล้ว แต่ยังไม่สามารถยืนยันการบันทึกลง Cloud (Firestore) ได้ในขณะนี้ค่ะ${batchRes.error ? `\n• สาเหตุ: ${batchRes.error}` : ''}`;
 
+                const concise = formatConciseBatchSummary({
+                  header: headerText,
+                  allLines: lines,
+                  criticalLines,
+                  missedSection,
+                });
+
                 const primaryUpdated = batchRes.updatedResults[0];
                 dispatchStepMessage(
-                  `${headerText}\n${lines.join('\n')}${missedSection}`,
+                  concise.text,
                   true,
                   currentChoices || ['📋 สรุปส่งเวร (Shift Handover)', '💊 เช็กสต็อกยา'],
                   {
@@ -5034,6 +5254,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                     ),
                     sources: groundingSources,
                     dbSaved: isDbVerified,
+                    detailTitle: concise.detailTitle,
+                    detailLines: concise.detailLines,
                   },
                   true
                 );
@@ -5073,13 +5295,23 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                   exp: p.newExp,
                 }))
               );
+              const conciseOk = formatConciseBatchSummary({
+                header: allSaved
+                  ? `✅ อัปเดตสำเร็จ ${okLines.length} รายการ:`
+                  : `⚠️ อัปเดตในเครื่องชั่วคราวแล้ว ${okLines.length} รายการ (ยังรอยืนยัน Cloud):`,
+                allLines: okLines,
+              });
               dispatchStepMessage(
-                allSaved
-                  ? `✅ อัปเดตสำเร็จ ${okLines.length} รายการ:\n${okLines.join('\n')}`
-                  : `⚠️ อัปเดตในเครื่องชั่วคราวแล้ว แต่ยังไม่สามารถยืนยัน Cloud ได้:\n${okLines.join('\n')}`,
+                conciseOk.text,
                 true,
                 currentChoices || ['📋 สรุปส่งเวร (Shift Handover)', '💊 เช็กสต็อกยา'],
-                { undoSnapshot: snap, sources: groundingSources, dbSaved: allSaved },
+                {
+                  undoSnapshot: snap,
+                  sources: groundingSources,
+                  dbSaved: allSaved,
+                  detailTitle: conciseOk.detailTitle,
+                  detailLines: conciseOk.detailLines,
+                },
                 true
               );
             } finally {
@@ -5659,8 +5891,12 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                         exp: it.expDate ? String(it.expDate) : undefined,
                       }))
                     );
+                    const conciseAdd = formatConciseBatchSummary({
+                      header: `✅ เพิ่มรายการใหม่เรียบร้อยแล้ว ${addedLines.length} รายการค่ะ ✨🌸`,
+                      allLines: addedLines,
+                    });
                     dispatchStepMessage(
-                      `✅ เพิ่มรายการใหม่เรียบร้อยแล้วค่ะ ✨🌸\n\n${addedLines.join('\n')}`,
+                      conciseAdd.text,
                       true,
                       currentChoices || ['สรุปความพร้อมทั้งวอร์ด'],
                       {
@@ -5668,6 +5904,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                         actionMeta: resolveNavigateActionMeta(lastCat, lastRoom),
                         sources: groundingSources,
                         dbSaved: true,
+                        detailTitle: conciseAdd.detailTitle,
+                        detailLines: conciseAdd.detailLines,
                       },
                       true
                     );
@@ -5708,8 +5946,13 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                         category: t.targetType,
                       }))
                     );
+                    const delLines = delRes.deletedLabels.map((l) => `• ${l}`);
+                    const conciseDel = formatConciseBatchSummary({
+                      header: `🗑️ ลบรายการเรียบร้อยแล้ว ${delRes.deletedCount} รายการค่ะ ✨🌸`,
+                      allLines: delLines,
+                    });
                     dispatchStepMessage(
-                      `🗑️ ลบรายการเรียบร้อยแล้ว ${delRes.deletedCount} รายการค่ะ ✨🌸\n\n${delRes.deletedLabels.map((l) => `• ${l}`).join('\n')}`,
+                      conciseDel.text,
                       true,
                       currentChoices,
                       {
@@ -5717,6 +5960,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                         actionMeta: resolveNavigateActionMeta(resolvedTargets[0]?.targetType, resolvedTargets[0]?.roomId),
                         sources: groundingSources,
                         dbSaved: true,
+                        detailTitle: conciseDel.detailTitle,
+                        detailLines: conciseDel.detailLines,
                       },
                       true
                     );
@@ -5763,10 +6008,14 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                       }))
                     );
                     const lines = bRes.updatedResults.map(
-                      (u) => `• **${u.updatedName}** (${u.locationLabel}) ➔ ${u.changesSummary.join(', ')}`
+                      (u) => `• **${u.updatedName}** (${u.locationLabel}) ➔ ${u.changesSummary.map(formatSummaryToken).join(', ')}`
                     );
+                    const conciseUpd = formatConciseBatchSummary({
+                      header: `✅ อัปเดตข้อมูลเรียบร้อยแล้ว ${bRes.updatedResults.length} รายการค่ะ ✨🌸`,
+                      allLines: lines,
+                    });
                     dispatchStepMessage(
-                      `✅ อัปเดตข้อมูลเรียบร้อยแล้ว ${bRes.updatedResults.length} รายการค่ะ ✨🌸\n\n${lines.join('\n')}`,
+                      conciseUpd.text,
                       true,
                       currentChoices,
                       {
@@ -5774,6 +6023,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                         actionMeta: resolveNavigateActionMeta(batchPayload[0]?.targetType, batchPayload[0]?.roomId),
                         sources: groundingSources,
                         dbSaved: bRes.dbSaved,
+                        detailTitle: conciseUpd.detailTitle,
+                        detailLines: conciseUpd.detailLines,
                       },
                       true
                     );
@@ -5814,10 +6065,13 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                         category: u.categoryLabel,
                       }))
                     );
+                    const imgLines = assignRes.updatedItems.map((u) => `• **${u.label}** (${u.categoryLabel})`);
+                    const conciseImg = formatConciseBatchSummary({
+                      header: `🖼️ ใส่รูปภาพให้เรียบร้อยแล้ว ${assignRes.updatedItems.length} รายการค่ะ ✨🌸`,
+                      allLines: imgLines,
+                    });
                     dispatchStepMessage(
-                      `🖼️ ใส่รูปภาพให้เรียบร้อยแล้ว ${assignRes.updatedItems.length} รายการค่ะ ✨🌸\n\n${assignRes.updatedItems
-                        .map((u) => `• **${u.label}** (${u.categoryLabel})`)
-                        .join('\n')}`,
+                      conciseImg.text,
                       true,
                       currentChoices || ['เช็กของหมดอายุ & ขาดรูป'],
                       {
@@ -5825,6 +6079,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                         actionMeta: resolveNavigateActionMeta(assignRes.updatedItems[0]?.categoryLabel || args?.targetCategory),
                         sources: groundingSources,
                         dbSaved: true,
+                        detailTitle: conciseImg.detailTitle,
+                        detailLines: conciseImg.detailLines,
                       },
                       true
                     );
@@ -5862,9 +6118,16 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                     (Array.isArray(args?.items) && args.items[0]?.category) ||
                     'bag';
                   const firstRoomHint = Array.isArray(args?.items) ? args.items[0]?.roomId : undefined;
+                  const conciseChk = formatConciseBatchSummary({
+                    header: `✅ บันทึกผลการตรวจเช็กเรียบร้อยแล้ว ${checkRes.updatedCount} รายการค่ะ ✨🌸`,
+                    allLines: checkRes.summaryLines,
+                    missedSection:
+                      checkRes.failedNames.length > 0
+                        ? `\n\n⚠️ ไม่พบชื่อ: ${checkRes.failedNames.join(', ')}`
+                        : '',
+                  });
                   dispatchStepMessage(
-                    `✅ บันทึกผลการตรวจเช็กเรียบร้อยแล้วค่ะ ✨🌸\n\n${checkRes.summaryLines.join('\n')}` +
-                      (checkRes.failedNames.length > 0 ? `\n\n⚠️ ไม่พบชื่อ: ${checkRes.failedNames.join(', ')}` : ''),
+                    conciseChk.text,
                     true,
                     currentChoices || ['เปิดพรีวิวรายงาน PDF', 'สรุปความพร้อมทั้งวอร์ด'],
                     {
@@ -5872,6 +6135,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                       actionMeta: resolveNavigateActionMeta(String(firstCatHint), firstRoomHint),
                       sources: groundingSources,
                       dbSaved: true,
+                      detailTitle: conciseChk.detailTitle,
+                      detailLines: conciseChk.detailLines,
                     },
                     true
                   );
@@ -6069,7 +6334,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
 
                 if (focus === 'expiring_items') {
                   const expLines = expiringList.slice(0, 20).map((x) =>
-                    `• **${x.label}** (${x.cat}) — EXP: ${x.exp} ${x.days < 0 ? '🔴 หมดอายุแล้ว!' : `🟡 อีก ${x.days} วัน`}`
+                    `• **${x.label}** (${x.cat}) — EXP: ${formatAnyExpDisplayBE(x.exp) || x.exp} ${x.days < 0 ? '🔴 หมดอายุแล้ว!' : `🟡 อีก ${x.days} วัน`}`
                   );
                   dispatchStepMessage(
                     expiringList.length > 0
@@ -6107,7 +6372,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                     })
                     .join('\n');
                   const lines = [
-                    `📊 **สรุปความพร้อมทั้งวอร์ด (${activeChannel?.name || 'Master'} · ${today.toLocaleDateString('th-TH')})**`,
+                    `📊 **สรุปความพร้อมทั้งวอร์ด (${activeChannel?.name || 'Master'} · ${getBangkokTodayBE().thaiShortBE})**`,
                     `💊 **คลังยา & สารน้ำ**: ${(drugs || []).length} รายการ · สต็อกต่ำ ${lowStockList.length} รายการ`,
                     `🩺 **ครุภัณฑ์ OR**: ตรวจแล้ว ${eqChecked}/${eqTotal} (${eqPct}%)${eqDefective > 0 ? ` · ชำรุด ${eqDefective} ชิ้น` : ''}`,
                     `🚑 **ชุดอุปกรณ์ฉุกเฉิน**:\n${emText}`,
@@ -6459,10 +6724,14 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           />
 
           <div
-            className="fixed inset-x-0 bottom-0 z-50 flex items-end justify-center pointer-events-none md:inset-auto md:bottom-6 md:right-6 md:block"
+            className="fixed inset-x-0 bottom-0 z-50 flex items-end justify-center pointer-events-none md:inset-auto md:bottom-6 md:right-6 md:block transition-all duration-200 ease-out"
             style={
               viewportMetrics && typeof window !== 'undefined' && window.innerWidth < 768
-                ? { top: `${viewportMetrics.offsetTop}px`, height: `${viewportMetrics.height}px` }
+                ? {
+                    top: `${viewportMetrics.offsetTop}px`,
+                    height: `${viewportMetrics.height}px`,
+                    bottom: 'auto',
+                  }
                 : undefined
             }
           >
@@ -6472,7 +6741,9 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               onDragLeave={handlePanelDragLeave}
               onDrop={handlePanelDrop}
               onPaste={handleClipboardPaste}
-              className={`pointer-events-auto relative w-full md:w-[400px] h-[90dvh] md:h-[600px] max-h-dvh md:max-h-[82vh] flex flex-col rounded-t-[2rem] md:rounded-2xl shadow-2xl border transition-[transform,opacity] duration-200 origin-bottom md:origin-bottom-right overflow-hidden overscroll-contain ${
+              className={`pointer-events-auto relative w-full md:w-[400px] ${
+                viewportMetrics?.isKeyboardOpen ? 'h-full rounded-none' : 'h-[92dvh] rounded-t-[2rem]'
+              } md:h-[600px] max-h-full md:max-h-[82vh] flex flex-col md:rounded-2xl shadow-2xl border transition-all duration-200 ease-out origin-bottom md:origin-bottom-right overflow-hidden overscroll-contain ${
                 isAnimating ? 'scale-100 opacity-100' : 'scale-95 opacity-0'
               } ${isDarkMode ? 'bg-[#0E0E10] border-[#26272B] text-[#E3E3E3]' : 'bg-white border-slate-200 text-slate-900'}`}
               onClick={(e) => e.stopPropagation()}
@@ -6490,7 +6761,11 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               )}
 
               {/* Header - Minimalist Gemini Style */}
-              <div className={`flex items-center justify-between px-5 py-3.5 border-b rounded-t-[2rem] md:rounded-t-2xl shrink-0 transition-colors ${
+              <div className={`flex items-center justify-between px-5 ${
+                viewportMetrics?.isKeyboardOpen ? 'py-2.5' : 'py-3.5'
+              } border-b ${
+                viewportMetrics?.isKeyboardOpen ? 'rounded-none' : 'rounded-t-[2rem]'
+              } md:rounded-t-2xl shrink-0 transition-all duration-200 ${
                 isDarkMode ? 'bg-[#0E0E10] border-[#222327] text-[#E3E3E3]' : 'bg-blue-50 border-slate-200'
               }`}>
               <div className="flex items-center gap-3 min-w-0">
@@ -6634,6 +6909,29 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                       </div>
                     )}
                     <p className="whitespace-pre-line leading-relaxed">{renderFormattedChatText(m.text)}</p>
+                    {m.detailLines && m.detailLines.length > 0 && (
+                      <div className="mt-2.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedDetailMsgs((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                          }
+                          className="w-full py-1.5 px-2.5 rounded-xl bg-slate-100/90 hover:bg-slate-200/80 dark:bg-[#131314] dark:hover:bg-[#282A2C] border border-slate-200/80 dark:border-white/10 text-[11px] font-bold text-slate-700 dark:text-[#A8C7FA] flex items-center justify-between gap-2 transition cursor-pointer"
+                        >
+                          <span>{m.detailTitle || `ดูรายละเอียดทั้งหมด (${m.detailLines.length} รายการ)`}</span>
+                          {expandedDetailMsgs[idx] ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                        </button>
+                        {expandedDetailMsgs[idx] && (
+                          <div className="mt-1.5 p-2.5 rounded-xl bg-slate-50/90 dark:bg-[#131314] border border-slate-200/70 dark:border-white/10 max-h-52 overflow-y-auto space-y-1 text-[11px] leading-snug">
+                            {m.detailLines.map((line, lIdx) => (
+                              <div key={lIdx} className="text-slate-700 dark:text-[#C4C7C5]">
+                                {renderFormattedChatText(line)}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {m.sender === 'ai' && m.dbSaved === true && (
                       <div className="mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400 border border-emerald-500/20 text-[11px] font-bold">
                         <span>⚡ บันทึกลงฐานข้อมูลจริงแล้ว</span>
@@ -6899,7 +7197,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                                 >
                                   {entry.candidates.map((cand, cIdx) => (
                                     <option key={cand.itemId + cIdx} value={cIdx}>
-                                      [{cand.locationLabel}] {cand.displayName} (EXP เดิม: {cand.currentExp})
+                                      [{cand.locationLabel}] {cand.displayName} (EXP เดิม: {formatAnyExpDisplayBE(cand.currentExp) || cand.currentExp || '-'})
                                       {cand.score ? ` — ${cand.score}%` : ''}
                                     </option>
                                   ))}
@@ -7514,8 +7812,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               <div ref={messagesEndRef} />
             </div>
 
-            {/* Smart Contextual Chips */}
-            {renderQuickChips()}
+            {/* Smart Contextual Chips (hide while mobile keyboard is open to preserve reading viewport) */}
+            {!viewportMetrics?.isKeyboardOpen && renderQuickChips()}
 
             {/* 📸 Photo Match Review & Confirmation Card */}
             {renderPhotoMatchConfirmationCard()}
@@ -7524,7 +7822,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             {renderPendingUploadRecoveryCard()}
 
             {/* Input Form */}
-            <div className={`p-3.5 border-t rounded-none md:rounded-b-2xl transition-colors shrink-0 ${
+            <div className={`p-3 border-t rounded-none md:rounded-b-2xl transition-colors shrink-0 ${
               isDarkMode ? 'bg-[#131314] border-[#222327]' : 'bg-slate-50/50 border-slate-100'
             }`}>
               {/* 📎 Multi-Image / PDF Pending Attachments Preview Strip */}
@@ -7645,7 +7943,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                     processCommand(inputMessage);
                   }
                 }}
-                className="flex items-center gap-2"
+                className="flex items-end gap-2"
               >
                 <button
                   type="button"
@@ -7713,14 +8011,26 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                     </span>
                   )}
                 </button>
-                <input
-                  type="text"
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
                   value={inputMessage}
                   onChange={(e) => setInputMessage(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    const isMobileCoarse =
+                      typeof window !== 'undefined' &&
+                      (window.innerWidth < 768 || window.matchMedia?.('(pointer: coarse)').matches);
+                    if (e.key === 'Enter' && !e.shiftKey && !isMobileCoarse) {
+                      e.preventDefault();
+                      if (!isLoading && !dbActionStatus && !isProcessingAttachment && (inputMessage.trim() || pendingAttachments.length > 0)) {
+                        processCommand(inputMessage);
+                      }
+                    }
+                  }}
                   onFocus={() => {
-                    setTimeout(() => {
-                      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-                    }, 150);
+                    setTimeout(scrollToBottomImmediate, 150);
+                    setTimeout(scrollToBottomImmediate, 320);
                   }}
                   placeholder={
                     isListening
@@ -7731,7 +8041,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                       ? 'พิมพ์คำสั่งสำหรับรูป/ไฟล์ที่แนบ...'
                       : 'พิมพ์คำสั่ง หรือวางรูป (Ctrl+V)...'
                   }
-                  className={`flex-1 min-w-0 px-4 py-2.5 rounded-full text-xs md:text-sm font-sans border outline-none transition ${
+                  className={`flex-1 min-w-0 px-4 py-2.5 rounded-[22px] text-xs md:text-sm leading-snug font-sans border outline-none transition resize-none max-h-[132px] ${
                     isDarkMode
                       ? 'bg-[#1E1F20] border-[#2F3136] text-[#E3E3E3] focus:border-[#A8C7FA]/60 placeholder-[#8E918F]'
                       : 'bg-white border-slate-200 text-slate-900 focus:border-[#1B6EF3] shadow-inner'
@@ -7810,25 +8120,25 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               .map(([rId, cnt]) => `${rId.toUpperCase()} (${cnt})`)
               .join(', ');
 
-            const summaryLines: string[] = [
+            const headerLines: string[] = [
               `✅ บันทึกทะเบียนครุภัณฑ์ลงฐานข้อมูลสำเร็จแล้ว (ลำดับที่ ${importRes.minOrder} ถึง ${importRes.maxOrder} จำนวน ${importRes.importedCount} รายการ) ค่ะ ✨🌸`,
             ];
             if (roomSummaryParts) {
-              summaryLines.push(`📍 กระจายตามห้อง: ${roomSummaryParts}`);
+              headerLines.push(`📍 กระจายตามห้อง: ${roomSummaryParts}`);
             }
 
-            if (importRes.markedItems.length > 0) {
-              summaryLines.push(
-                `\n📝 รายการที่มีหมายเหตุลายมือ / กากบาท X (${importRes.markedItems.length} รายการ):`
-              );
-              importRes.markedItems.forEach((it) => {
-                const statusBadge = it.status ? `[${it.status}]` : '';
-                const notePart = it.note ? ` — ${it.note}` : '';
-                const locPart = it.location ? ` (${it.location})` : '';
-                summaryLines.push(
-                  `• ลำดับ ${it.orderNumber}: **${it.name}** ${statusBadge}${locPart}${notePart}`
-                );
-              });
+            const markedDetailLines = importRes.markedItems.map((it) => {
+              const statusBadge = it.status ? `[${it.status}]` : '';
+              const notePart = it.note ? ` — ${it.note}` : '';
+              const locPart = it.location ? ` (${it.location})` : '';
+              return `• ลำดับ ${it.orderNumber}: **${it.name}** ${statusBadge}${locPart}${notePart}`;
+            });
+
+            if (markedDetailLines.length > 0 && markedDetailLines.length <= 5) {
+              headerLines.push(`\n📝 รายการที่มีหมายเหตุลายมือ / กากบาท X (${markedDetailLines.length} รายการ):`);
+              headerLines.push(...markedDetailLines);
+            } else if (markedDetailLines.length > 5) {
+              headerLines.push(`📝 พบรายการที่มีหมายเหตุลายมือ / กากบาท X จำนวน ${markedDetailLines.length} รายการ`);
             }
 
             if (verificationModalState.messageId) {
@@ -7856,13 +8166,19 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
 
             addMessage(
               'ai',
-              summaryLines.join('\n'),
+              headerLines.join('\n'),
               true,
               undefined,
               undefined,
               ['🏥 เปิดดูหน้าครุภัณฑ์', '📋 สรุปส่งเวร (Shift Handover)'],
               {
                 undoSnapshot: importRes.importedCount > 0 ? snap : undefined,
+                ...(markedDetailLines.length > 5
+                  ? {
+                      detailTitle: `ดูรายการที่มีหมายเหตุ / กากบาท X (${markedDetailLines.length} รายการ)`,
+                      detailLines: markedDetailLines,
+                    }
+                  : {}),
                 actionMeta: {
                   type: 'navigate',
                   label: '🏥 เปิดหน้าครุภัณฑ์ห้องผ่าตัด',

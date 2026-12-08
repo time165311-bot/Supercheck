@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { CheckItemState, EquipmentItem } from '../types';
 import { categoryCovers } from '../assets/categoryCovers';
+import { formatAnyExpDisplayBE } from '../utils/dateUtils';
 
 // Import Swiper styles
 import 'swiper/css';
@@ -445,7 +446,7 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
                               <span
                                 style={{ fontFamily: "'Sarabun', sans-serif !important", fontWeight: 500 }}
                               >
-                                หมดอายุ: {item.exp}
+                                หมดอายุ: {formatAnyExpDisplayBE(item.exp) || item.exp}
                               </span>
                             </div>
                           )}

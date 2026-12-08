@@ -3,11 +3,13 @@ import * as XLSX from 'xlsx';
 import {
   Activity,
   AlertCircle,
+  ArrowRightLeft,
   Check,
   Cloud,
   Copy,
   Database,
   Download,
+  Edit3,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -17,6 +19,7 @@ import {
   ListPlus,
   Loader2,
   Megaphone,
+  Plus,
   RotateCcw,
   Save,
   Search,
@@ -53,6 +56,12 @@ import { testGasConnection } from '../services/api';
 import { PinProtectionState } from '../context/DataContext';
 import { GAS_SCRIPT_V5, ROOMS } from '../constants/initialData';
 import { compressImageForFirestore } from '../utils/helpers';
+import {
+  DEFAULT_WARD_ID,
+  isPersonalScopeId,
+  isValidWardCodeInput,
+  resolveWardId,
+} from '../utils/wardUtils';
 
 export interface WardBackupPayload {
   version: number;
@@ -96,6 +105,7 @@ interface AdminCenterModalProps {
   theme?: 'light' | 'dark';
   wardId: string;
   activeChannel: WardChannel;
+  channels?: WardChannel[];
   currentUser: User;
   allUsers: User[];
   hasAdminAccess: boolean;
@@ -138,6 +148,17 @@ interface AdminCenterModalProps {
     wardCode: string,
     options?: { name?: string; duplicateFromMaster?: boolean }
   ) => Promise<{ ok: boolean; wardId: string; error?: string }>;
+  onCreateWard?: (input: {
+    name: string;
+    wardCode: string;
+    duplicateFromMaster: boolean;
+    switchToNew?: boolean;
+  }) => Promise<{ ok: boolean; wardId?: string; channel?: WardChannel; error?: string }>;
+  onUpdateWardCode?: (
+    oldWardCode: string,
+    newWardCode: string
+  ) => Promise<{ ok: boolean; wardId: string; name?: string; error?: string }>;
+  onDeleteWard?: (wardId: string) => void;
   drugs: DrugItem[];
   equipment: Record<string, EquipmentItem[]>;
   lists: Record<string, ListConfig>;
@@ -169,6 +190,8 @@ interface AdminCenterModalProps {
 }
 
 type AdminTab = 'master' | 'rules' | 'access' | 'backup';
+
+const ADMIN_TAB_ORDER: AdminTab[] = ['master', 'rules', 'access', 'backup'];
 
 function formatThaiTimestamp(iso?: string): string {
   if (!iso) return '-';
@@ -204,6 +227,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   theme = 'dark',
   wardId,
   activeChannel,
+  channels = [],
   currentUser,
   allUsers,
   hasAdminAccess,
@@ -220,6 +244,10 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   sheetUrl,
   apiUrl,
   onSaveSheetsConfig,
+  onSwitchWard,
+  onCreateWard,
+  onUpdateWardCode,
+  onDeleteWard,
   onImportBackupJson,
   drugs,
   equipment,
@@ -242,6 +270,21 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
   const canDeleteMaster = !wardPermissionLocks.lockStaffDeleteItems;
   const canEditMasterStructure = !wardPermissionLocks.lockStaffEditStructure;
+
+  const bodyContainerRef = useRef<HTMLDivElement>(null);
+  const tabButtonRefs = useRef<Record<AdminTab, HTMLButtonElement | null>>({
+    master: null,
+    rules: null,
+    access: null,
+    backup: null,
+  });
+  const touchSwipeRef = useRef<{
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    blocked: boolean;
+  } | null>(null);
 
   // --- TAB 1: MASTER DATA STATE ---
   const [masterCatFilter, setMasterCatFilter] = useState<MasterDataCategoryFilter>('all');
@@ -279,6 +322,20 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   // --- TAB 3: ACCESS & WARD STATE ---
   const [showWardCode, setShowWardCode] = useState(false);
   const [copiedWardCode, setCopiedWardCode] = useState(false);
+  const [isEditingRoomCode, setIsEditingRoomCode] = useState(false);
+  const [draftRoomCode, setDraftRoomCode] = useState('');
+  const [savingRoomCode, setSavingRoomCode] = useState(false);
+  const [roomCodeError, setRoomCodeError] = useState<string | null>(null);
+
+  const [showCreateWardForm, setShowCreateWardForm] = useState(false);
+  const [newWardName, setNewWardName] = useState('');
+  const [newWardCodeInput, setNewWardCodeInput] = useState('');
+  const [newWardDuplicateMaster, setNewWardDuplicateMaster] = useState(true);
+  const [creatingWard, setCreatingWard] = useState(false);
+  const [createWardError, setCreateWardError] = useState<string | null>(null);
+  const [switchingWardId, setSwitchingWardId] = useState<string | null>(null);
+  const [confirmDeleteWardId, setConfirmDeleteWardId] = useState<string | null>(null);
+
   const [lockSavingKey, setLockSavingKey] = useState<string | null>(null);
   const [confirmRemoveMemberUid, setConfirmRemoveMemberUid] = useState<string | null>(null);
   const [removingMemberUid, setRemovingMemberUid] = useState<string | null>(null);
@@ -314,6 +371,14 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
       setActiveTab(initialTab);
     }
   }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const btn = tabButtonRefs.current[activeTab];
+    if (btn && typeof btn.scrollIntoView === 'function') {
+      btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }, [activeTab, isOpen]);
 
   useEffect(() => {
     if (!canEditMasterStructure && showBulkImport) {
@@ -472,6 +537,15 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
       setDirtyRows({});
       setShowWardCode(false);
       setCopiedWardCode(false);
+      setIsEditingRoomCode(false);
+      setDraftRoomCode('');
+      setRoomCodeError(null);
+      setShowCreateWardForm(false);
+      setNewWardName('');
+      setNewWardCodeInput('');
+      setNewWardDuplicateMaster(true);
+      setCreateWardError(null);
+      setConfirmDeleteWardId(null);
       setConfirmDeleteRowKey(null);
       setConfirmRemoveMemberUid(null);
       setConfirmRestoreSnapId(null);
@@ -678,6 +752,159 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
       setTimeout(() => setCopiedWardCode(false), 2000);
     } catch {
       // ignore clipboard fallback
+    }
+  };
+
+  const handleSaveRoomCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateWardCode || savingRoomCode) return;
+    const cleaned = draftRoomCode.trim().toUpperCase().replace(/\s+/g, '-');
+    if (!cleaned || !isValidWardCodeInput(cleaned)) {
+      setRoomCodeError('รหัสห้องต้องมี 2–48 ตัวอักษร (ใช้ A-Z, 0-9, _ หรือ - เท่านั้น)');
+      return;
+    }
+    if (cleaned === resolveWardId(wardId)) {
+      setRoomCodeError('รหัสห้องใหม่ซ้ำกับรหัสเดิม');
+      return;
+    }
+
+    setSavingRoomCode(true);
+    setRoomCodeError(null);
+    setPermBanner(null);
+    try {
+      const res = await onUpdateWardCode(wardId, cleaned);
+      if (res.ok) {
+        setIsEditingRoomCode(false);
+        setShowWardCode(true);
+        setPermBanner({
+          type: 'ok',
+          text: `อัปเดตรหัสเข้าห้องวอร์ดเป็น "${res.wardId}" บน Firestore เรียบร้อยแล้ว`,
+        });
+      } else {
+        setRoomCodeError(res.error || 'ไม่สามารถเปลี่ยนรหัสห้องได้');
+      }
+    } catch (err: any) {
+      setRoomCodeError(err?.message || 'เกิดข้อผิดพลาดในการเปลี่ยนรหัสห้อง');
+    } finally {
+      setSavingRoomCode(false);
+    }
+  };
+
+  const handleCreateNewWardSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (creatingWard) return;
+    const trimmedName = newWardName.trim();
+    const cleanedCode = newWardCodeInput.trim().toUpperCase().replace(/\s+/g, '-');
+
+    if (!trimmedName) {
+      setCreateWardError('กรุณาระบุชื่อห้องวอร์ด');
+      return;
+    }
+    if (!cleanedCode || !isValidWardCodeInput(cleanedCode)) {
+      setCreateWardError('รหัสเข้าห้องต้องมี 2–48 ตัวอักษร (ใช้ A-Z, 0-9, _ หรือ - เท่านั้น)');
+      return;
+    }
+
+    setCreatingWard(true);
+    setCreateWardError(null);
+    setPermBanner(null);
+    try {
+      const res = onCreateWard
+        ? await onCreateWard({
+            name: trimmedName,
+            wardCode: cleanedCode,
+            duplicateFromMaster: newWardDuplicateMaster,
+            switchToNew: true,
+          })
+        : await onSwitchWard(cleanedCode, {
+            name: trimmedName,
+            duplicateFromMaster: newWardDuplicateMaster,
+          });
+
+      if (res.ok) {
+        const createdId = res.wardId || cleanedCode;
+        setNewWardName('');
+        setNewWardCodeInput('');
+        setNewWardDuplicateMaster(true);
+        setShowCreateWardForm(false);
+        setShowWardCode(true);
+        setPermBanner({
+          type: 'ok',
+          text: `สร้างห้องวอร์ด "${trimmedName}" (${createdId}) และสลับเข้าใช้งานเรียบร้อยแล้ว`,
+        });
+      } else {
+        setCreateWardError(res.error || 'ไม่สามารถสร้างห้องวอร์ดใหม่ได้');
+      }
+    } catch (err: any) {
+      setCreateWardError(err?.message || 'เกิดข้อผิดพลาดในการสร้างห้องวอร์ด');
+    } finally {
+      setCreatingWard(false);
+    }
+  };
+
+  // --- HORIZONTAL SWIPE TAB SWITCHING ---
+  const isInsideHorizontallyScrollable = (
+    target: EventTarget | null,
+    boundary: HTMLElement | null
+  ): boolean => {
+    let el = target as HTMLElement | null;
+    while (el && el !== boundary) {
+      const tag = el.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'OPTION') {
+        return true;
+      }
+      if (el.scrollWidth > el.clientWidth + 4) {
+        const overflowX = window.getComputedStyle(el).overflowX;
+        if (overflowX === 'auto' || overflowX === 'scroll') {
+          return true;
+        }
+      }
+      el = el.parentElement;
+    }
+    return false;
+  };
+
+  const handleBodyTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) {
+      touchSwipeRef.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    const blocked = isInsideHorizontallyScrollable(e.target, bodyContainerRef.current);
+    touchSwipeRef.current = {
+      startX: t.clientX,
+      startY: t.clientY,
+      lastX: t.clientX,
+      lastY: t.clientY,
+      blocked,
+    };
+  };
+
+  const handleBodyTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!touchSwipeRef.current || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    touchSwipeRef.current.lastX = t.clientX;
+    touchSwipeRef.current.lastY = t.clientY;
+  };
+
+  const handleBodyTouchEnd = () => {
+    const state = touchSwipeRef.current;
+    touchSwipeRef.current = null;
+    if (!state || state.blocked) return;
+
+    const dx = state.lastX - state.startX;
+    const dy = state.lastY - state.startY;
+    if (Math.abs(dx) < 60 || Math.abs(dx) <= Math.abs(dy) * 1.25) return;
+
+    const currentIdx = ADMIN_TAB_ORDER.indexOf(activeTab);
+    if (currentIdx === -1) return;
+
+    if (dx < 0 && currentIdx < ADMIN_TAB_ORDER.length - 1) {
+      setActiveTab(ADMIN_TAB_ORDER[currentIdx + 1]);
+      bodyContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+    } else if (dx > 0 && currentIdx > 0) {
+      setActiveTab(ADMIN_TAB_ORDER[currentIdx - 1]);
+      bodyContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
     }
   };
 
@@ -943,6 +1170,9 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
           return (
             <button
               key={tab.key}
+              ref={(el) => {
+                tabButtonRefs.current[tab.key as AdminTab] = el;
+              }}
               type="button"
               onClick={() => setActiveTab(tab.key as AdminTab)}
               className={`flex items-center gap-1.5 py-3 px-3 sm:px-4 text-xs font-semibold border-b-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
@@ -958,8 +1188,14 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
         })}
       </div>
 
-      {/* Modal Body */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+      {/* Modal Body (supports left/right horizontal swipe between tabs) */}
+      <div
+        ref={bodyContainerRef}
+        onTouchStart={handleBodyTouchStart}
+        onTouchMove={handleBodyTouchMove}
+        onTouchEnd={handleBodyTouchEnd}
+        className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5"
+      >
         {/* ================= TAB 1: MASTER DATA ================= */}
         {activeTab === 'master' && (
           <div className="space-y-4">
@@ -1575,46 +1811,422 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
               </div>
             )}
 
-            {/* Current Ward Info & Private Ward Code Reveal / Copy */}
+            {/* Current Ward Info & Private Ward Code Reveal / Copy / Edit */}
             <div
-              className={`border rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              className={`border rounded-xl p-4 space-y-3 ${
                 isDark ? 'border-white/10 bg-white/[0.03]' : 'border-slate-200 bg-slate-50/70'
               }`}
             >
-              <div className="space-y-1 min-w-0">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  ห้องวอร์ดปัจจุบัน & รหัสเชิญเจ้าหน้าที่
-                </p>
-                <p className="text-sm font-bold truncate">{activeChannel.name}</p>
-                <div className="flex items-center gap-2">
-                  <span className={`text-xs font-mono ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
-                    รหัสห้อง: {showWardCode ? wardId : '••••••••••'}
-                  </span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    ห้องวอร์ดปัจจุบัน & รหัสเชิญเจ้าหน้าที่
+                  </p>
+                  <p className="text-sm font-bold truncate">{activeChannel.name}</p>
+                  <div className="flex items-center gap-2">
+                    <span className={`text-xs font-mono tabular-nums ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                      รหัสห้อง: {showWardCode ? wardId : '••••••••••'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowWardCode((v) => !v)}
+                      className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 text-slate-400 hover:text-blue-500 cursor-pointer"
+                      title={showWardCode ? 'ซ่อนรหัสห้อง' : 'แสดงรหัสห้อง'}
+                    >
+                      {showWardCode ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
+                  {onUpdateWardCode && !isPersonalScopeId(wardId) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsEditingRoomCode((v) => !v);
+                        setDraftRoomCode(wardId || '');
+                        setRoomCodeError(null);
+                      }}
+                      className={`flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition ${
+                        isEditingRoomCode
+                          ? 'bg-blue-600/15 border-blue-500/40 text-blue-600 dark:text-blue-400'
+                          : isDark
+                          ? 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Edit3 size={14} />
+                      <span>แก้ไขรหัส</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
-                    onClick={() => setShowWardCode((v) => !v)}
-                    className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 text-slate-400 hover:text-blue-500 cursor-pointer"
-                    title={showWardCode ? 'ซ่อนรหัสห้อง' : 'แสดงรหัสห้อง'}
+                    onClick={() => void handleCopyInviteCode()}
+                    className={`flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition ${
+                      copiedWardCode
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : isDark
+                        ? 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
                   >
-                    {showWardCode ? <EyeOff size={14} /> : <Eye size={14} />}
+                    {copiedWardCode ? <Check size={14} /> : <Copy size={14} />}
+                    <span>{copiedWardCode ? 'คัดลอกรหัสเชิญแล้ว' : 'คัดลอกรหัสเชิญเจ้าหน้าที่'}</span>
                   </button>
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => void handleCopyInviteCode()}
-                className={`flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition ${
-                  copiedWardCode
-                    ? 'bg-emerald-600 text-white border-emerald-600'
-                    : isDark
-                    ? 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
-                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                {copiedWardCode ? <Check size={14} /> : <Copy size={14} />}
-                <span>{copiedWardCode ? 'คัดลอกรหัสเชิญแล้ว' : 'คัดลอกรหัสเชิญเจ้าหน้าที่'}</span>
-              </button>
+              {isEditingRoomCode && (
+                <form
+                  onSubmit={(e) => void handleSaveRoomCode(e)}
+                  className={`pt-3 border-t space-y-2.5 ${
+                    isDark ? 'border-white/10' : 'border-slate-200'
+                  }`}
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <div className="flex-1 space-y-1">
+                      <label className={`block text-[11px] font-semibold ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                        รหัสเข้าห้องใหม่ (A-Z, 0-9, _ หรือ - เช่น ANES-2026)
+                      </label>
+                      <input
+                        type="text"
+                        value={draftRoomCode}
+                        onChange={(e) => {
+                          setDraftRoomCode(e.target.value.toUpperCase().replace(/\s+/g, '-'));
+                          setRoomCodeError(null);
+                        }}
+                        placeholder="เช่น ANES-2026"
+                        autoFocus
+                        className={`w-full px-3 py-2 rounded-xl border font-mono text-xs font-semibold uppercase outline-none ${
+                          isDark
+                            ? 'bg-black/40 border-white/15 text-white focus:border-blue-500'
+                            : 'bg-white border-slate-300 text-slate-900 focus:border-blue-500'
+                        }`}
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2 sm:pt-5 shrink-0">
+                      <button
+                        type="submit"
+                        disabled={savingRoomCode}
+                        className="flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition"
+                      >
+                        {savingRoomCode ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                        <span>{savingRoomCode ? 'กำลังบันทึก...' : 'บันทึกรหัส'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingRoomCode}
+                        onClick={() => {
+                          setIsEditingRoomCode(false);
+                          setRoomCodeError(null);
+                        }}
+                        className={`px-3 py-2 min-h-[40px] rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                          isDark
+                            ? 'text-slate-300 hover:bg-white/10'
+                            : 'text-slate-600 hover:bg-slate-200/70'
+                        }`}
+                      >
+                        ยกเลิก
+                      </button>
+                    </div>
+                  </div>
+                  {roomCodeError && (
+                    <p className="text-xs font-medium text-rose-500 flex items-center gap-1.5">
+                      <AlertCircle size={13} className="shrink-0" />
+                      <span>{roomCodeError}</span>
+                    </p>
+                  )}
+                </form>
+              )}
+            </div>
+
+            {/* Manage All Wards & Create New Ward Section */}
+            <div
+              className={`border rounded-xl p-4 space-y-3 ${
+                isDark ? 'border-white/10' : 'border-slate-200'
+              }`}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                    จัดการรายชื่อห้องวอร์ดทั้งหมด ({channels.length})
+                  </h3>
+                  <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    สร้างห้องวอร์ดใหม่หรือสลับใช้งานระหว่างห้องต่างๆ และเชื่อมต่อกับรายการสลับห้องหน้าหลักอัตโนมัติ
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCreateWardForm((v) => !v);
+                    setCreateWardError(null);
+                  }}
+                  className={`flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition ${
+                    showCreateWardForm
+                      ? isDark
+                        ? 'bg-white/10 text-slate-200'
+                        : 'bg-slate-200 text-slate-800'
+                      : 'bg-blue-600 hover:bg-blue-500 text-white'
+                  }`}
+                >
+                  <Plus size={14} />
+                  <span>{showCreateWardForm ? 'ปิดฟอร์มสร้างห้อง' : '+ เพิ่มห้องวอร์ดใหม่'}</span>
+                </button>
+              </div>
+
+              {showCreateWardForm && (
+                <form
+                  onSubmit={(e) => void handleCreateNewWardSubmit(e)}
+                  className={`p-3.5 rounded-xl border space-y-3 ${
+                    isDark ? 'border-white/10 bg-white/[0.03]' : 'border-slate-200 bg-slate-50/70'
+                  }`}
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-1">
+                        ชื่อห้องวอร์ด
+                      </label>
+                      <input
+                        type="text"
+                        value={newWardName}
+                        onChange={(e) => {
+                          setNewWardName(e.target.value);
+                          setCreateWardError(null);
+                        }}
+                        placeholder="เช่น ห้องผ่าตัด 1, ห้องฉุกเฉิน ER"
+                        autoFocus
+                        className={`w-full px-3 py-2 rounded-xl border text-xs outline-none ${
+                          isDark
+                            ? 'bg-black/40 border-white/15 text-white focus:border-blue-500'
+                            : 'bg-white border-slate-300 text-slate-900 focus:border-blue-500'
+                        }`}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-1">
+                        รหัสเข้าห้อง (Room Code)
+                      </label>
+                      <input
+                        type="text"
+                        value={newWardCodeInput}
+                        onChange={(e) => {
+                          setNewWardCodeInput(e.target.value.toUpperCase().replace(/\s+/g, '-'));
+                          setCreateWardError(null);
+                        }}
+                        placeholder="เช่น OR-01"
+                        className={`w-full px-3 py-2 rounded-xl border font-mono text-xs uppercase outline-none ${
+                          isDark
+                            ? 'bg-black/40 border-white/15 text-white focus:border-blue-500'
+                            : 'bg-white border-slate-300 text-slate-900 focus:border-blue-500'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 pt-1">
+                    <div>
+                      <p className="text-xs font-semibold">
+                        นำเข้าข้อมูลมาตรฐานเริ่มต้น (กระเป๋าฉุกเฉิน + รถฉุกเฉิน) ให้อัตโนมัติ
+                      </p>
+                      <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                        เปิดไว้เพื่อคัดลอกรายการตรวจเช็กมาตรฐานเข้าห้องใหม่ทันที หรือปิดเพื่อเริ่มจากหน้าว่าง
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={newWardDuplicateMaster}
+                      onClick={() => setNewWardDuplicateMaster((v) => !v)}
+                      className={`w-11 h-6 rounded-full transition relative cursor-pointer p-0.5 shrink-0 ${
+                        newWardDuplicateMaster ? 'bg-blue-600' : isDark ? 'bg-white/20' : 'bg-slate-300'
+                      }`}
+                    >
+                      <div
+                        className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                          newWardDuplicateMaster ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {createWardError && (
+                    <p className="text-xs font-medium text-rose-500 flex items-center gap-1.5">
+                      <AlertCircle size={13} className="shrink-0" />
+                      <span>{createWardError}</span>
+                    </p>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={creatingWard}
+                      onClick={() => {
+                        setShowCreateWardForm(false);
+                        setCreateWardError(null);
+                      }}
+                      className={`px-3 py-2 min-h-[40px] rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                        isDark ? 'text-slate-300 hover:bg-white/10' : 'text-slate-600 hover:bg-slate-200/70'
+                      }`}
+                    >
+                      ยกเลิก
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={creatingWard}
+                      className="flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition"
+                    >
+                      {creatingWard ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
+                      <span>{creatingWard ? 'กำลังสร้างห้อง...' : 'สร้างห้องวอร์ด'}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* All Wards Directory */}
+              <div className={`divide-y border-t ${isDark ? 'divide-white/10 border-white/10' : 'divide-slate-100 border-slate-100'}`}>
+                {(() => {
+                  const list =
+                    channels.length > 0
+                      ? channels
+                      : !isPersonalScopeId(wardId) && wardId
+                      ? [{ id: wardId, name: activeChannel.name, isDefault: wardId === DEFAULT_WARD_ID, createdAt: '' }]
+                      : [];
+                  if (list.length === 0) {
+                    return (
+                      <p className={`py-3 text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                        ยังไม่มีรายชื่อห้องวอร์ด กด &ldquo;+ เพิ่มห้องวอร์ดใหม่&rdquo; ด้านบนเพื่อสร้างห้องแรก
+                      </p>
+                    );
+                  }
+                  return list.map((ch) => {
+                    const resolvedId = resolveWardId(ch.id);
+                    const isActiveWard = resolvedId === resolveWardId(wardId);
+                    const isMasterWard = Boolean(ch.isDefault || resolvedId === DEFAULT_WARD_ID);
+                    return (
+                      <div
+                        key={resolvedId}
+                        className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold truncate">{ch.name}</p>
+                          <div
+                            className={`flex items-center gap-1.5 text-[11px] mt-0.5 flex-wrap ${
+                              isDark ? 'text-slate-400' : 'text-slate-500'
+                            }`}
+                          >
+                            <span className="font-mono tabular-nums">รหัส: {resolvedId}</span>
+                            {isMasterWard && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>วอร์ดหลัก</span>
+                              </>
+                            )}
+                            {isActiveWard && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-emerald-500 font-semibold">กำลังใช้งาน</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isActiveWard ? (
+                            <span
+                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 ${
+                                isDark
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : 'bg-emerald-50 text-emerald-700'
+                              }`}
+                            >
+                              <Check size={13} />
+                              <span>ใช้งานอยู่</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={switchingWardId === resolvedId}
+                              onClick={async () => {
+                                setSwitchingWardId(resolvedId);
+                                setPermBanner(null);
+                                try {
+                                  const res = await onSwitchWard(resolvedId);
+                                  if (res.ok) {
+                                    setPermBanner({
+                                      type: 'ok',
+                                      text: `สลับเข้าห้องวอร์ด "${ch.name}" (${res.wardId}) แล้ว`,
+                                    });
+                                  } else {
+                                    setPermBanner({
+                                      type: 'err',
+                                      text: res.error || 'ไม่สามารถสลับห้องวอร์ดได้',
+                                    });
+                                  }
+                                } finally {
+                                  setSwitchingWardId(null);
+                                }
+                              }}
+                              className={`flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition ${
+                                isDark
+                                  ? 'border-white/15 bg-white/5 hover:bg-white/10 text-slate-200'
+                                  : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                              }`}
+                            >
+                              {switchingWardId === resolvedId ? (
+                                <Loader2 size={13} className="animate-spin" />
+                              ) : (
+                                <ArrowRightLeft size={13} />
+                              )}
+                              <span>สลับเข้าห้องนี้</span>
+                            </button>
+                          )}
+
+                          {onDeleteWard && !isMasterWard && (
+                            confirmDeleteWardId === resolvedId ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDeleteWard(resolvedId);
+                                    setConfirmDeleteWardId(null);
+                                    setPermBanner({
+                                      type: 'ok',
+                                      text: `ลบห้องวอร์ด "${ch.name}" (${resolvedId}) ออกจากรายการแล้ว`,
+                                    });
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  ยืนยันลบ
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteWardId(null)}
+                                  className="px-2 py-1.5 rounded-lg text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  ยกเลิก
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteWardId(resolvedId)}
+                                className="p-2 rounded-lg text-slate-400 hover:text-rose-500 transition cursor-pointer"
+                                title="ลบห้องวอร์ด"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
             </div>
 
             {/* 3 Permission Lock Switches */}

@@ -22,6 +22,7 @@ import {
   Shield,
 } from 'lucide-react';
 import { CheckItemState, DrugItem, EquipmentItem, ExpiryAlertItem, ListConfig, User } from '../types';
+import { formatAnyExpDisplayBE } from '../utils/dateUtils';
 import {
   ALERTS_UPDATED_EVENT,
   DISMISSED_ALERTS_STORAGE_KEY,
@@ -1351,7 +1352,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                           {alertItem.subItemLabel ? ` (${alertItem.subItemLabel})` : ''}
                         </p>
                         <p className="text-[11px] text-amber-600 dark:text-[#FDD663] truncate tabular-nums">
-                          ⏳ EXP: {alertItem.expDateStr || alertItem.item.exp || '-'} • {alertItem.categoryTitle} ({alertItem.groupName})
+                          ⏳ EXP: {formatAnyExpDisplayBE(alertItem.expDateStr || alertItem.item.exp) || alertItem.expDateStr || alertItem.item.exp || '-'} • {alertItem.categoryTitle} ({alertItem.groupName})
                         </p>
                       </div>
                       <ChevronRight size={16} className="text-amber-500 shrink-0" />

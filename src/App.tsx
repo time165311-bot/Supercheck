@@ -164,6 +164,8 @@ export default function App() {
     canAccessAdmin,
     personalScopeId,
     addChannel,
+    createWardWorkspace,
+    updateWardCode,
     removeChannel,
     renameChannel,
     reRenderData,
@@ -6048,6 +6050,7 @@ export default function App() {
         theme={theme}
         wardId={resolveWardId(activeChannelId)}
         activeChannel={activeChannel}
+        channels={channels}
         currentUser={currentUser}
         allUsers={allUsers.length > 0 ? allUsers : [currentUser]}
         hasAdminAccess={hasAdminAccess}
@@ -6114,6 +6117,24 @@ export default function App() {
             triggerGameToast(`เชื่อมต่อวอร์ด ${res.wardId} แล้ว`);
           }
           return res;
+        }}
+        onCreateWard={async (input) => {
+          const res = await createWardWorkspace(input);
+          if (res.ok && res.wardId) {
+            triggerGameToast(`สร้างและเชื่อมต่อวอร์ด ${res.wardId} แล้ว`);
+          }
+          return res;
+        }}
+        onUpdateWardCode={async (oldCode, newCode) => {
+          const res = await updateWardCode(oldCode, newCode);
+          if (res.ok) {
+            triggerGameToast(`เปลี่ยนรหัสห้องวอร์ดเป็น ${res.wardId} แล้ว`);
+          }
+          return res;
+        }}
+        onDeleteWard={(id) => {
+          removeChannel(id);
+          triggerGameToast(`ลบห้องวอร์ด ${id} แล้ว`);
         }}
         drugs={drugs}
         equipment={equipment}

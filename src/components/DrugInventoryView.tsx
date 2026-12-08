@@ -1892,7 +1892,9 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                     {syncedDetailItem.lots.map((l, lIdx) => (
                       <div key={lIdx} className="flex items-center justify-between bg-white dark:bg-[#131314] px-2.5 py-1.5 rounded-xl border border-blue-100 dark:border-white/10 text-[11px]">
                         <span className="font-mono font-bold text-slate-800 dark:text-[#E3E3E3]">{l.lotNumber}</span>
-                        <span className="text-slate-600 dark:text-[#8E918F] tabular-nums">EXP: {l.expiryDate || '-'}</span>
+                        <span className="text-slate-600 dark:text-[#8E918F] tabular-nums">
+                          EXP: {normalizeExpDateToIso(l.expiryDate) ? formatDisplayDmy(l.expiryDate) : l.expiryDate || '-'}
+                        </span>
                         <span className="font-bold text-blue-700 dark:text-[#A8C7FA] tabular-nums">{l.quantity} {syncedDetailItem.unit || ''}</span>
                       </div>
                     ))}

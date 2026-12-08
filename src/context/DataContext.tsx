@@ -46,7 +46,11 @@ import {
   markWardMemberOffline,
   subscribeWardMemberDoc,
   subscribeWardMembers,
+  checkWardExistsInFirebase,
+  migrateWardCodeInFirebase,
+  saveWardMemberRole,
 } from '../services/firebase';
+import { getChannelStorageKeys } from '../utils/helpers';
 import { logAuditEvent } from '../services/auditLogger';
 import {
   STORAGE_KEYS,
@@ -180,6 +184,16 @@ export interface DataContextType {
     duplicateFromMaster?: boolean,
     customCode?: string
   ) => WardChannel;
+  createWardWorkspace: (input: {
+    name: string;
+    wardCode: string;
+    duplicateFromMaster: boolean;
+    switchToNew?: boolean;
+  }) => Promise<{ ok: boolean; wardId?: string; channel?: WardChannel; error?: string }>;
+  updateWardCode: (
+    oldWardCode: string,
+    newWardCode: string
+  ) => Promise<{ ok: boolean; wardId: string; name?: string; error?: string }>;
   removeChannel: (id: string) => void;
   renameChannel: (id: string, newName: string) => void;
   batchAddItems: (type: 'bag' | 'cart' | 'ambulance' | string, items: any[]) => void;
@@ -1240,6 +1254,337 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     void saveWardWorkspacePatchToFirebase(resolved, { name: trimmed }).catch(() => {});
   };
 
+  const createWardWorkspace = useCallback(
+    async (input: {
+      name: string;
+      wardCode: string;
+      duplicateFromMaster: boolean;
+      switchToNew?: boolean;
+    }): Promise<{ ok: boolean; wardId?: string; channel?: WardChannel; error?: string }> => {
+      const cleanName = String(input.name || '').trim();
+      if (!cleanName) {
+        return { ok: false, error: 'กรุณาระบุชื่อห้องวอร์ด' };
+      }
+
+      const formattedCode = String(input.wardCode || '')
+        .trim()
+        .toUpperCase()
+        .replace(/\s+/g, '-');
+      if (!formattedCode || !isValidWardCodeInput(formattedCode) || isPersonalScopeId(formattedCode)) {
+        return {
+          ok: false,
+          error: 'รหัสเข้าห้องต้องมี 2–48 ตัวอักษร (ใช้ A-Z, 0-9, _ หรือ - เท่านั้น)',
+        };
+      }
+
+      const targetCode = resolveWardId(formattedCode);
+      if (!targetCode) {
+        return { ok: false, error: 'รหัสเข้าห้องไม่ถูกต้อง' };
+      }
+
+      if (channels.some((c) => resolveWardId(c.id) === targetCode)) {
+        return {
+          ok: false,
+          error: `รหัสห้อง "${targetCode}" มีอยู่ในรายการแล้ว กรุณาใช้รหัสอื่น`,
+        };
+      }
+
+      const existsCheck = await checkWardExistsInFirebase(targetCode);
+      if (existsCheck.exists) {
+        return {
+          ok: false,
+          error: `รหัสห้อง "${targetCode}" ถูกใช้งานแล้วใน Firestore กรุณาใช้รหัสอื่น`,
+        };
+      }
+
+      const hasValidGroups = (l?: Record<string, ListConfig>) =>
+        Boolean(
+          (l?.bag?.groups && Object.keys(l.bag.groups).length > 0) ||
+            (l?.cart?.groups && Object.keys(l.cart.groups).length > 0)
+        );
+
+      let seedLists: Record<'bag' | 'cart' | 'ambulance' | string, ListConfig>;
+      if (input.duplicateFromMaster) {
+        const masterCached = getStored<ChannelData | null>(getChannelDbKey(DEFAULT_WARD_ID), null);
+        let sourceLists: Record<string, ListConfig> | undefined = hasValidGroups(masterCached?.lists)
+          ? masterCached?.lists
+          : undefined;
+        if (!sourceLists) {
+          const remoteMaster = await fetchChannelDataFromFirebase(DEFAULT_WARD_ID).catch(() => null);
+          if (hasValidGroups(remoteMaster?.lists)) {
+            sourceLists = remoteMaster.lists;
+          }
+        }
+        if (!sourceLists && hasValidGroups(channelData.lists)) {
+          sourceLists = channelData.lists;
+        }
+        if (!sourceLists) {
+          sourceLists = getInitialLists();
+        }
+        seedLists = sanitizeListsForChannel(sourceLists);
+      } else {
+        seedLists = buildEmptyListsSkeleton();
+      }
+
+      const created = await ensureWardWorkspaceInitialized(targetCode, {
+        name: cleanName,
+        lists: seedLists,
+        globalChecks: {},
+        emergencyWeekDates: {},
+        deletedItemIds: [],
+      });
+
+      if (!created) {
+        return {
+          ok: false,
+          error: 'ไม่สามารถสร้างห้องวอร์ดใหม่บน Firestore ได้ กรุณาตรวจสอบการเชื่อมต่อ',
+        };
+      }
+
+      const uid = auth.currentUser?.uid || currentAuthUid;
+      if (uid) {
+        await saveWardMemberRole(targetCode, uid, 'admin', {
+          displayName: userName || auth.currentUser?.displayName || 'Admin',
+          email: auth.currentUser?.email || null,
+          avatarUrl: userProfile?.avatarUrl ?? userProfile?.avatar ?? null,
+        }).catch(() => false);
+      }
+
+      const newChan: WardChannel = {
+        id: targetCode,
+        name: cleanName,
+        isDefault: targetCode === DEFAULT_WARD_ID,
+        createdAt: new Date().toISOString(),
+      };
+
+      const newChannelData: ChannelData = {
+        lists: seedLists,
+        globalChecks: {},
+        emergencyWeekDates: {},
+        deletedItemIds: [],
+      };
+
+      setStored(getChannelDbKey(targetCode), newChannelData);
+      setStored(getChannelListsKey(targetCode), seedLists);
+      setStored(getChannelChecksKey(targetCode), {});
+      setStored(getChannelWeekDatesKey(targetCode), {});
+
+      const nextChannels = normalizeUidWardList([...channels, newChan]);
+      setChannels(nextChannels);
+      if (uid) {
+        saveKnownWardsForUid(uid, nextChannels);
+        void saveJoinedWardsToFirebase(nextChannels, {
+          displayName: userName,
+          position: userPosition,
+        }).catch(() => {});
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('uid_wards_updated', { detail: { uid, wards: nextChannels } })
+          );
+        }
+      }
+
+      if (input.switchToNew !== false) {
+        if (uid) {
+          saveLastWorkspaceForUid(uid, {
+            mode: 'ward',
+            scopeId: targetCode,
+            wardCode: targetCode,
+            label: cleanName,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+        setActiveChannelId(targetCode);
+        setChannelData(newChannelData);
+      }
+
+      void logAuditEvent({
+        action: 'CREATE',
+        targetCollection: 'wards',
+        targetId: targetCode,
+        wardId: targetCode,
+        operatorName: userName || 'Admin',
+        itemName: `สร้างห้องวอร์ดใหม่: ${cleanName} (${targetCode})`,
+        category: 'จัดการห้องวอร์ด',
+        oldValue: '-',
+        newValue: input.duplicateFromMaster ? 'นำเข้าข้อมูลมาตรฐานเริ่มต้น' : 'โครงสร้างว่าง',
+        details: { wardId: targetCode, name: cleanName, duplicateFromMaster: input.duplicateFromMaster },
+        currentUser: userProfile,
+      });
+
+      return { ok: true, wardId: targetCode, channel: newChan };
+    },
+    [channelData.lists, channels, currentAuthUid, setActiveChannelId, userName, userPosition, userProfile]
+  );
+
+  const updateWardCode = useCallback(
+    async (
+      oldWardCode: string,
+      newWardCode: string
+    ): Promise<{ ok: boolean; wardId: string; name?: string; error?: string }> => {
+      const resolvedOld = resolveWardId(oldWardCode);
+      if (!resolvedOld || isPersonalScopeId(resolvedOld)) {
+        return {
+          ok: false,
+          wardId: resolvedOld || activeChannelId,
+          error: 'ไม่สามารถแก้ไขรหัสของพื้นที่ส่วนตัวได้',
+        };
+      }
+
+      const formattedNew = String(newWardCode || '')
+        .trim()
+        .toUpperCase()
+        .replace(/\s+/g, '-');
+      if (!formattedNew || !isValidWardCodeInput(formattedNew) || isPersonalScopeId(formattedNew)) {
+        return {
+          ok: false,
+          wardId: resolvedOld,
+          error: 'รหัสห้องใหม่ต้องมี 2–48 ตัวอักษร (ใช้ A-Z, 0-9, _ หรือ - เท่านั้น)',
+        };
+      }
+
+      const resolvedNew = resolveWardId(formattedNew);
+      if (resolvedNew === resolvedOld) {
+        return { ok: false, wardId: resolvedOld, error: 'รหัสห้องใหม่ต้องไม่ซ้ำกับรหัสเดิม' };
+      }
+
+      if (channels.some((c) => resolveWardId(c.id) === resolvedNew)) {
+        return {
+          ok: false,
+          wardId: resolvedOld,
+          error: `รหัสห้อง "${resolvedNew}" มีอยู่ในรายการแล้ว กรุณาใช้รหัสอื่น`,
+        };
+      }
+
+      flushLocalStoragePersist();
+      flushPendingRemotePatch();
+
+      const oldChan = channels.find((c) => resolveWardId(c.id) === resolvedOld);
+      const oldName = oldChan?.name || activeChannel.name || `ห้องวอร์ด ${resolvedOld}`;
+      const derivedNewName = oldName.includes(`(${resolvedOld})`)
+        ? oldName.replace(`(${resolvedOld})`, `(${resolvedNew})`)
+        : oldName;
+
+      const migrationRes = await migrateWardCodeInFirebase(resolvedOld, resolvedNew, {
+        nextName: derivedNewName,
+        fallbackWardData: {
+          ...latestChannelDataRef.current,
+          name: oldName,
+        },
+        deleteOldAfterMigrate: resolvedOld !== DEFAULT_WARD_ID,
+      });
+
+      if (!migrationRes.ok) {
+        return { ok: false, wardId: resolvedOld, error: migrationRes.error };
+      }
+
+      // Copy localStorage caches so offline / instant hydration keeps all items & settings
+      if (typeof window !== 'undefined') {
+        try {
+          const oldKeys = getChannelStorageKeys(resolvedOld);
+          const newKeys = getChannelStorageKeys(resolvedNew);
+          const pairs: Array<[string, string]> = [
+            [getChannelDbKey(resolvedOld), getChannelDbKey(resolvedNew)],
+            [getChannelListsKey(resolvedOld), getChannelListsKey(resolvedNew)],
+            [getChannelChecksKey(resolvedOld), getChannelChecksKey(resolvedNew)],
+            [getChannelWeekDatesKey(resolvedOld), getChannelWeekDatesKey(resolvedNew)],
+            [oldKeys.EQ, newKeys.EQ],
+            [oldKeys.DRUGS, newKeys.DRUGS],
+            [oldKeys.CHAT_HISTORY, newKeys.CHAT_HISTORY],
+            [
+              resolvedOld === DEFAULT_WARD_ID
+                ? 'anesthesia_cleared_flags'
+                : `anesthesia_cleared_flags_${resolvedOld}`,
+              resolvedNew === DEFAULT_WARD_ID
+                ? 'anesthesia_cleared_flags'
+                : `anesthesia_cleared_flags_${resolvedNew}`,
+            ],
+            [`anesthesia_ward_app_rules_${resolvedOld}`, `anesthesia_ward_app_rules_${resolvedNew}`],
+            [`anesthesia_ward_snapshots_${resolvedOld}`, `anesthesia_ward_snapshots_${resolvedNew}`],
+          ];
+          pairs.forEach(([fromKey, toKey]) => {
+            const val = localStorage.getItem(fromKey);
+            if (val !== null) {
+              localStorage.setItem(toKey, val);
+            }
+          });
+          setDeletedItemIds(resolvedNew, getDeletedItemIds(resolvedOld));
+        } catch {
+          // Ignore storage quota issues
+        }
+      }
+
+      const finalName = migrationRes.name || derivedNewName;
+      const updatedEntry: WardChannel = {
+        id: resolvedNew,
+        name: finalName,
+        isDefault: resolvedNew === DEFAULT_WARD_ID,
+        createdAt: oldChan?.createdAt || new Date().toISOString(),
+      };
+
+      const uid = auth.currentUser?.uid || currentAuthUid;
+      const hasOldInList = channels.some((c) => resolveWardId(c.id) === resolvedOld);
+      const nextChannels = normalizeUidWardList(
+        hasOldInList
+          ? channels.map((c) => (resolveWardId(c.id) === resolvedOld ? updatedEntry : c))
+          : [...channels, updatedEntry]
+      );
+      setChannels(nextChannels);
+
+      if (uid) {
+        saveKnownWardsForUid(uid, nextChannels);
+        void saveJoinedWardsToFirebase(nextChannels, {
+          displayName: userName,
+          position: userPosition,
+        }).catch(() => {});
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('uid_wards_updated', { detail: { uid, wards: nextChannels } })
+          );
+        }
+        saveLastWorkspaceForUid(uid, {
+          mode: 'ward',
+          scopeId: resolvedNew,
+          wardCode: resolvedNew,
+          label: finalName,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+
+      if (resolveWardId(activeChannelId) === resolvedOld) {
+        setActiveChannelId(resolvedNew);
+      }
+
+      void logAuditEvent({
+        action: 'UPDATE',
+        targetCollection: 'wards',
+        targetId: resolvedNew,
+        wardId: resolvedNew,
+        operatorName: userName || 'Admin',
+        itemName: `เปลี่ยนรหัสห้องวอร์ด ${resolvedOld} -> ${resolvedNew}`,
+        category: 'จัดการห้องวอร์ด',
+        oldValue: resolvedOld,
+        newValue: resolvedNew,
+        details: { oldWardId: resolvedOld, newWardId: resolvedNew, name: finalName },
+        currentUser: userProfile,
+      });
+
+      return { ok: true, wardId: resolvedNew, name: finalName };
+    },
+    [
+      activeChannel.name,
+      activeChannelId,
+      channels,
+      currentAuthUid,
+      flushLocalStoragePersist,
+      flushPendingRemotePatch,
+      setActiveChannelId,
+      userName,
+      userPosition,
+      userProfile,
+    ]
+  );
+
   const addBatchItemsToChannel = (
     channelId: string,
     newItems: any[],
@@ -2068,6 +2413,8 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setActiveChannelId,
         switchWard,
         addChannel,
+        createWardWorkspace,
+        updateWardCode,
         removeChannel,
         renameChannel,
         batchAddItems,
@@ -2144,6 +2491,20 @@ export const useDataContext = (): DataContextType => {
         name: n,
         isDefault: false,
         createdAt: '',
+      }),
+      createWardWorkspace: async (input) => ({
+        ok: true,
+        wardId: resolveWardId(input.wardCode),
+        channel: {
+          id: resolveWardId(input.wardCode),
+          name: input.name,
+          isDefault: false,
+          createdAt: '',
+        },
+      }),
+      updateWardCode: async (_old, newCode) => ({
+        ok: true,
+        wardId: resolveWardId(newCode),
       }),
       removeChannel: () => {},
       renameChannel: () => {},

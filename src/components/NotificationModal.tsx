@@ -20,6 +20,7 @@ import {
   markAlertsAsRead,
 } from '../utils/alertUtils';
 import { AnimatedModal } from './AnimatedModal';
+import { formatIsoToThaiShortBE } from '../utils/dateUtils';
 
 interface NotificationModalProps {
   isOpen: boolean;
@@ -57,31 +58,20 @@ function formatShortThaiDayMonth(dateStr?: string): string {
   const str = String(dateStr).trim();
   if (!str || str === '-' || str === 'null' || str === 'undefined') return '';
 
-  // Already contains short Thai month (e.g. "1 ธ.ค." or "1 ธ.ค. 69")
+  const beFormatted = formatIsoToThaiShortBE(str);
+  if (beFormatted) return beFormatted;
+
+  // Already contains short Thai month (e.g. "1 ธ.ค." or "1 ธ.ค. 69" or "1 ธ.ค. 2569")
   for (let i = 0; i < THAI_MONTHS_SHORT.length; i++) {
     if (str.includes(THAI_MONTHS_SHORT[i])) {
-      const m = str.match(/(\d{1,2})/);
-      return m ? `${parseInt(m[1], 10)} ${THAI_MONTHS_SHORT[i]}` : THAI_MONTHS_SHORT[i];
-    }
-  }
-
-  // YYYY-MM-DD or YYYY/MM/DD
-  const isoMatch = str.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
-  if (isoMatch) {
-    const monthIdx = parseInt(isoMatch[2], 10) - 1;
-    const day = parseInt(isoMatch[3], 10);
-    if (monthIdx >= 0 && monthIdx < 12 && day >= 1 && day <= 31) {
-      return `${day} ${THAI_MONTHS_SHORT[monthIdx]}`;
-    }
-  }
-
-  // DD/MM/YYYY or DD-MM-YYYY
-  const dmyMatch = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/);
-  if (dmyMatch) {
-    const day = parseInt(dmyMatch[1], 10);
-    const monthIdx = parseInt(dmyMatch[2], 10) - 1;
-    if (monthIdx >= 0 && monthIdx < 12 && day >= 1 && day <= 31) {
-      return `${day} ${THAI_MONTHS_SHORT[monthIdx]}`;
+      const mDay = str.match(/(\d{1,2})/);
+      const mYear = str.match(/\b(25\d{2}|20\d{2})\b/);
+      const yStr = mYear
+        ? String(parseInt(mYear[1], 10) < 2400 ? parseInt(mYear[1], 10) + 543 : parseInt(mYear[1], 10))
+        : '';
+      return mDay
+        ? `${parseInt(mDay[1], 10)} ${THAI_MONTHS_SHORT[i]}${yStr ? ` ${yStr}` : ''}`
+        : THAI_MONTHS_SHORT[i];
     }
   }
 

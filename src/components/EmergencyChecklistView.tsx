@@ -2190,7 +2190,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                   title="แตะเพื่อแก้ไขวันหมดอายุ (EXP)"
                                 >
                                   {hasValidExp
-                                    ? `EXP ${isIsoDateExp ? formatDisplayDmy(cleanExp) : cleanExp}`
+                                    ? `EXP ${normalizeExpDateToIso(cleanExp) ? formatDisplayDmy(normalizeExpDateToIso(cleanExp)) : cleanExp}`
                                     : '+ EXP'}
                                 </button>
                               )
@@ -2349,8 +2349,8 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                   {subLabel}
                                 </span>
                                 {hasSubExp && (
-                                  <span className="text-[10px] text-rose-600 dark:text-[#F28B82] font-semibold truncate">
-                                    · {matchedSubExp}
+                                  <span className="text-[10px] text-rose-600 dark:text-[#F28B82] font-semibold truncate tabular-nums">
+                                    · {normalizeExpDateToIso(matchedSubExp) ? formatDisplayDmy(normalizeExpDateToIso(matchedSubExp)) : matchedSubExp}
                                   </span>
                                 )}
                               </div>

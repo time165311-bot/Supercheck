@@ -52,13 +52,15 @@ export function addMonthsFromBangkokToday(monthsToAdd: number): string {
 export function formatDisplayDmy(isoStr?: string): string {
   const parts = parseIsoParts(isoStr);
   if (!parts) return '';
-  return `${String(parts.day).padStart(2, '0')}/${String(parts.month).padStart(2, '0')}/${parts.year}`;
+  const yearBE = parts.year < 2400 ? parts.year + 543 : parts.year;
+  return `${String(parts.day).padStart(2, '0')}/${String(parts.month).padStart(2, '0')}/${yearBE}`;
 }
 
 export function formatThaiShortLabel(isoStr?: string): string {
   const parts = parseIsoParts(isoStr);
   if (!parts) return '';
-  return `${parts.day} ${THAI_SHORT_MONTHS[parts.month - 1]} ${parts.year}`;
+  const yearBE = parts.year < 2400 ? parts.year + 543 : parts.year;
+  return `${parts.day} ${THAI_SHORT_MONTHS[parts.month - 1]} ${yearBE}`;
 }
 
 const EXPIRY_PRESETS = [
@@ -86,7 +88,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
   value,
   onChange,
   onClear,
-  placeholder = 'เลือกวันหมดอายุ (DD/MM/YYYY)',
+  placeholder = 'เลือกวันหมดอายุ (วว/ดด/พ.ศ.)',
   compact = false,
   showQuickPresets = true,
   className = '',
@@ -429,10 +431,11 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                   <Calendar size={15} className="text-[#A8C7FA] shrink-0" />
                   <div className="min-w-0">
                     <div className="text-xs font-extrabold text-white tabular-nums truncate">
-                      {displayDmy || formatPartsToIso(draftYear, draftMonth, draftDay).split('-').reverse().join('/')}
+                      {displayDmy ||
+                        `${String(Math.min(draftDay, maxDayInDraftMonth)).padStart(2, '0')}/${String(draftMonth).padStart(2, '0')}/${draftYear + 543}`}
                     </div>
                     <div className="text-[10.5px] font-bold text-[#A8C7FA] truncate">
-                      {Math.min(draftDay, maxDayInDraftMonth)} {THAI_SHORT_MONTHS[draftMonth - 1]} {draftYear}
+                      {Math.min(draftDay, maxDayInDraftMonth)} {THAI_SHORT_MONTHS[draftMonth - 1]} {draftYear + 543}
                     </div>
                   </div>
                 </div>
@@ -452,7 +455,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                      ปี (ค.ศ.)
+                      ปี (พ.ศ.)
                     </span>
                     <div className="flex items-center gap-1">
                       <button
@@ -467,9 +470,9 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                         type="button"
                         onClick={() => setYearWindowStart(DEFAULT_MIN_YEAR)}
                         className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/15 text-[9.5px] font-bold text-slate-300 transition cursor-pointer tabular-nums"
-                        title="รีเซ็ตช่วงปี 2026-2032"
+                        title={`รีเซ็ตช่วงปี ${DEFAULT_MIN_YEAR + 543}-${DEFAULT_MAX_YEAR + 543}`}
                       >
-                        {yearsGrid[0]}–{yearsGrid[yearsGrid.length - 1]}
+                        {yearsGrid[0] + 543}–{yearsGrid[yearsGrid.length - 1] + 543}
                       </button>
                       <button
                         type="button"
@@ -495,7 +498,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                               : 'bg-[#282A2C] text-slate-200 border-white/10 hover:bg-[#333639] hover:border-white/20'
                           }`}
                         >
-                          {yr}
+                          {yr + 543}
                         </button>
                       );
                     })}
@@ -624,7 +627,9 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                   className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
                 >
                   <Check size={13} />
-                  <span>ใช้ {formatPartsToIso(draftYear, draftMonth, draftDay).split('-').reverse().join('/')}</span>
+                  <span>
+                    ใช้ {String(Math.min(draftDay, maxDayInDraftMonth)).padStart(2, '0')}/{String(draftMonth).padStart(2, '0')}/{draftYear + 543}
+                  </span>
                 </button>
               </div>
             </div>

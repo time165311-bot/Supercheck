@@ -55,7 +55,11 @@ import {
   upsertSubItemExpiryOnEquipmentItem,
   sanitizeItemName,
 } from '../utils/itemUtils';
-import { diffDaysFromBangkokToday, normalizeExpDateToIso } from '../utils/dateUtils';
+import {
+  diffDaysFromBangkokToday,
+  formatIsoToThaiDmyBE,
+  normalizeExpDateToIso,
+} from '../utils/dateUtils';
 import { getWednesdaysInfoForMonth, getWednesdaysIsoDates } from '../utils/wednesdayUtils';
 import { isDefaultWard, resolveWardId } from '../utils/wardUtils';
 
@@ -1307,7 +1311,9 @@ export function useAuraActions(params: UseAuraActionsParams) {
           drugsToSaveMap.set(updatedDrugItem.id, updatedDrugItem);
           drugsChanged = true;
 
-          if (normalizedExp) changesSummary.push(`EXP: ${normalizedExp}`);
+          if (normalizedExp) {
+            changesSummary.push(`EXP: ${formatIsoToThaiDmyBE(normalizedExp) || normalizedExp}`);
+          }
           if (arg.lotNumber) changesSummary.push(`Lot: ${arg.lotNumber}`);
           if (normalizedStatus) changesSummary.push(`สถานะ: ${normalizedStatus}`);
           if (arg.note) changesSummary.push(`หมายเหตุ: ${arg.note}`);
@@ -1433,7 +1439,9 @@ export function useAuraActions(params: UseAuraActionsParams) {
             checksChanged = true;
           }
 
-          if (normalizedExp) changesSummary.push(`EXP: ${normalizedExp}`);
+          if (normalizedExp) {
+            changesSummary.push(`EXP: ${formatIsoToThaiDmyBE(normalizedExp) || normalizedExp}`);
+          }
           if (arg.lotNumber) changesSummary.push(`Lot: ${arg.lotNumber}`);
           if (normalizedStatus) changesSummary.push(`สถานะ: ${normalizedStatus}`);
           if (destGroup) changesSummary.push(`ย้ายไป: ${destGroup}`);
@@ -1538,7 +1546,9 @@ export function useAuraActions(params: UseAuraActionsParams) {
             checksChanged = true;
           }
 
-          if (normalizedExp) changesSummary.push(`EXP: ${normalizedExp}`);
+          if (normalizedExp) {
+            changesSummary.push(`EXP: ${formatIsoToThaiDmyBE(normalizedExp) || normalizedExp}`);
+          }
           if (arg.lotNumber) changesSummary.push(`Lot: ${arg.lotNumber}`);
           if (normalizedStatus) changesSummary.push(`สถานะ: ${normalizedStatus}`);
           if (resolvedDestRoom !== targetRoomId) changesSummary.push(`ย้ายห้อง: ${resolvedDestRoom.toUpperCase()}`);
@@ -4250,7 +4260,11 @@ export function useAuraActions(params: UseAuraActionsParams) {
           let matched = false;
 
           for (const [gName, gArr] of Object.entries(nextGroups)) {
-            const hitIdx = gArr.findIndex((it) => matchMedicalItemName(it.name, cleanName));
+            const hitIdx = gArr.findIndex(
+              (it) =>
+                matchMedicalItemName(cleanName, it.name || '', it.spec || '') ||
+                matchMedicalItemName(it.name || '', cleanName)
+            );
             if (hitIdx !== -1) {
               const cur = gArr[hitIdx];
               const itemKey = cur.id || `${cat}_${gName}_${hitIdx}`;
