@@ -108,12 +108,12 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
   void onRestoreBackup;
   const [menuView, setMenuView] = useState<'main' | 'friends' | 'security' | 'firebase'>('main');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [sheetSnap, setSheetSnap] = useState<'half' | 'full'>('half');
   const [dragOffset, setDragOffset] = useState<number>(0);
   const [isDraggingSheet, setIsDraggingSheet] = useState<boolean>(false);
   const dragStartYRef = useRef<number>(0);
   const dragStartTimeRef = useRef<number>(0);
   const dragOffsetRef = useRef<number>(0);
+  const lastDragEndRef = useRef<number>(0);
 
   // Security View States
   const [oldPassword, setOldPassword] = useState('');
@@ -129,14 +129,14 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
   // Reset drawer sub-view & snap height when closing drawer; tick presence every 30s while open
   useEffect(() => {
     if (!isOpen) {
-      setMenuView('main');
-      setSheetSnap('half');
-      setDragOffset(0);
-      dragOffsetRef.current = 0;
       setIsDraggingSheet(false);
-      return;
+      const t = window.setTimeout(() => {
+        setMenuView('main');
+        setDragOffset(0);
+        dragOffsetRef.current = 0;
+      }, 210);
+      return () => window.clearTimeout(t);
     }
-    setSheetSnap('half');
     setDragOffset(0);
     dragOffsetRef.current = 0;
     setNowMs(Date.now());
@@ -146,28 +146,18 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
   const finishSheetDrag = React.useCallback((diff: number, elapsedMs: number) => {
     const velocity = diff / Math.max(1, elapsedMs);
-    if (sheetSnap === 'half') {
-      if (diff < -45 || velocity < -0.35) {
-        setSheetSnap('full');
-      } else if (diff > 65 || velocity > 0.45) {
-        onClose();
-      }
-    } else {
-      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-      const halfOffsetPx = Math.round(vh * 0.34);
-      if (diff > halfOffsetPx + 110) {
-        onClose();
-      } else if (diff > 55 || velocity > 0.35) {
-        setSheetSnap('half');
-      }
-    }
+    lastDragEndRef.current = performance.now();
     setIsDraggingSheet(false);
-    setDragOffset(0);
-    dragOffsetRef.current = 0;
-  }, [sheetSnap, onClose]);
+    if (diff > 80 || velocity > 0.45) {
+      onClose();
+    } else {
+      setDragOffset(0);
+      dragOffsetRef.current = 0;
+    }
+  }, [onClose]);
 
   const handleTouchStartSheet = (e: React.TouchEvent) => {
-    if ((e.target as HTMLElement)?.closest('button, a, input')) return;
+    if ((e.target as HTMLElement)?.closest('button, a, input, select, textarea, label')) return;
     dragStartYRef.current = e.touches[0].clientY;
     dragStartTimeRef.current = performance.now();
     dragOffsetRef.current = 0;
@@ -176,7 +166,8 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
   const handleTouchMoveSheet = (e: React.TouchEvent) => {
     if (!isDraggingSheet) return;
-    const diff = e.touches[0].clientY - dragStartYRef.current;
+    const rawDiff = e.touches[0].clientY - dragStartYRef.current;
+    const diff = rawDiff > 0 ? rawDiff : 0;
     dragOffsetRef.current = diff;
     setDragOffset(diff);
   };
@@ -188,7 +179,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
   const handleMouseDownSheet = (e: React.MouseEvent) => {
     if (typeof window !== 'undefined' && window.innerWidth >= 768) return;
-    if ((e.target as HTMLElement)?.closest('button, a, input')) return;
+    if ((e.target as HTMLElement)?.closest('button, a, input, select, textarea, label')) return;
     dragStartYRef.current = e.clientY;
     dragStartTimeRef.current = performance.now();
     dragOffsetRef.current = 0;
@@ -198,7 +189,8 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
   useEffect(() => {
     if (!isDraggingSheet) return;
     const onMove = (e: MouseEvent) => {
-      const diff = e.clientY - dragStartYRef.current;
+      const rawDiff = e.clientY - dragStartYRef.current;
+      const diff = rawDiff > 0 ? rawDiff : 0;
       dragOffsetRef.current = diff;
       setDragOffset(diff);
     };
@@ -253,106 +245,114 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
   ).length;
 
   const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 768;
-  let mobileDragStyle: React.CSSProperties | undefined;
-  if (isOpen && isMobileViewport) {
-    const vh = window.innerHeight || 800;
-    const baseOffsetY = sheetSnap === 'full' ? 0 : Math.round(vh * 0.34);
-    const rawY = baseOffsetY + (isDraggingSheet ? dragOffset : 0);
-    const clampedY = rawY < 0 ? Math.max(-16, Math.round(rawY * 0.18)) : Math.round(rawY);
-    mobileDragStyle = {
-      transform: `translate3d(0, ${clampedY}px, 0)`,
-      ...(isDraggingSheet ? { transition: 'none' } : {}),
-    };
-  }
+  const mobileDragStyle: React.CSSProperties | undefined =
+    isOpen && isMobileViewport && (isDraggingSheet || dragOffset > 0)
+      ? {
+          transform: `translate3d(0, ${Math.max(0, Math.round(dragOffset))}px, 0)`,
+          ...(isDraggingSheet ? { transition: 'none' } : {}),
+        }
+      : undefined;
 
   return (
-    <>
-      {/* Backdrop */}
+    <div className="fixed inset-0 z-50 flex items-end justify-center md:items-stretch md:justify-end pointer-events-none">
+      {/* Separate Dimming Backdrop */}
       <div
-        className={`fixed inset-0 z-50 flex items-end justify-center md:items-stretch md:justify-end bg-black/60 transition-opacity duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+        aria-hidden="true"
+        className={`fixed inset-0 bg-black/55 transition-opacity duration-200 ease-out ${
           isOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
-        onClick={onClose}
+        onClick={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (performance.now() - lastDragEndRef.current < 240) return;
+          onClose();
+        }}
+      />
+      {/* Interactive Bottom Sheet on Mobile (< md), Slide-over Right Side Drawer on Tablet & Desktop (md:+) */}
+      <aside
+        onClick={(e) => e.stopPropagation()}
+        style={mobileDragStyle}
+        className={`relative z-10 pointer-events-auto w-full max-w-lg md:max-w-[380px] md:w-[360px] max-h-[88dvh] md:max-h-full md:h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-3xl bg-white dark:bg-slate-900 border-t border-x md:border-t-0 md:border-y-0 md:border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden transition-transform duration-200 ease-out will-change-transform select-none ${
+          isOpen
+            ? 'translate-y-0 md:translate-x-0'
+            : 'translate-y-full md:translate-y-0 md:translate-x-full'
+        }`}
       >
-        {/* Interactive Bottom Sheet on Mobile (< md), Slide-over Right Side Drawer on Tablet & Desktop (md:+) */}
-        <aside
-          onClick={(e) => e.stopPropagation()}
-          style={mobileDragStyle}
-          className={`w-full max-w-lg md:max-w-[380px] md:w-[360px] h-[92vh] md:max-h-full md:h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-3xl bg-white dark:bg-[#141416] border-t border-x md:border-t-0 md:border-y-0 md:border-l border-slate-200 dark:border-white/[0.06] shadow-2xl flex flex-col overflow-hidden transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] will-change-transform select-none ${
-            isOpen
-              ? 'translate-y-0 md:translate-x-0'
-              : 'translate-y-full md:translate-y-0 md:translate-x-full'
-          }`}
+        {/* Mobile Drag Handle Area (Interactive Swipe Down) */}
+        <div
+          className="md:hidden w-full pt-3 pb-1 flex justify-center shrink-0 cursor-grab active:cursor-grabbing touch-none bg-white dark:bg-slate-900"
+          onTouchStart={handleTouchStartSheet}
+          onTouchMove={handleTouchMoveSheet}
+          onTouchEnd={handleTouchEndSheet}
+          onMouseDown={handleMouseDownSheet}
         >
-          {/* Mobile Drag Handle Area (Interactive Swipe Up / Down) */}
-          <div
-            className="md:hidden w-full pt-3 pb-1 flex justify-center shrink-0 cursor-grab active:cursor-grabbing touch-none"
-            onTouchStart={handleTouchStartSheet}
-            onTouchMove={handleTouchMoveSheet}
-            onTouchEnd={handleTouchEndSheet}
-            onMouseDown={handleMouseDownSheet}
-          >
-            <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-white/20" />
-          </div>
+          <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
+        </div>
 
-          {/* VIEW 1: MAIN MENU */}
-          {menuView === 'main' && (
-            <div className="flex flex-col h-full min-h-0 animate-in fade-in slide-in-from-left-4 duration-250">
-              {/* Drawer Header */}
-              <div
-                className="px-5 py-3 border-b border-slate-200 dark:border-white/[0.06] flex items-center justify-between bg-white dark:bg-[#141416] md:cursor-default cursor-grab active:cursor-grabbing flex-none"
-                onTouchStart={handleTouchStartSheet}
-                onTouchMove={handleTouchMoveSheet}
-                onTouchEnd={handleTouchEndSheet}
-                onMouseDown={handleMouseDownSheet}
-              >
-                <span className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
-                  <Menu className="w-4 h-4 text-slate-600 dark:text-zinc-300" />
-                  <span>เมนูระบบ</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.1] text-slate-700 dark:text-zinc-300 flex items-center justify-center cursor-pointer transition-colors"
-                  title="ปิดเมนู"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-            {/* Drawer Content */}
-            <div className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-2.5">
-              {/* 1) Profile Card */}
-              {currentUser && (
-                <div
-                  onClick={() => {
-                    if (onOpenProfile) onOpenProfile();
-                  }}
-                  className="p-3 bg-slate-50 hover:bg-slate-100 dark:bg-white/[0.03] dark:hover:bg-white/[0.06] rounded-2xl border border-slate-200 dark:border-white/[0.06] flex items-center justify-between gap-3 cursor-pointer transition-colors"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <UserAvatarBadge user={currentUser} size="md" />
-                    <div className="min-w-0">
-                      <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
-                        {currentUser.name}
-                      </div>
-                      <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate mt-0.5">
-                        @{currentUser.username} ({currentUser.role === 'admin' ? 'Admin' : 'Staff'})
-                      </p>
-                    </div>
-                  </div>
-                  <span className="keep-white-surface px-2.5 py-1 rounded-xl bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 font-semibold text-[11px] shrink-0">
-                    แก้ไขโปรไฟล์
-                  </span>
-                </div>
-              )}
-
-              {/* 2) เพื่อนในวอร์ด (Ward Members & Online Presence) */}
+        {/* VIEW 1: MAIN MENU */}
+        {menuView === 'main' && (
+          <div className="flex flex-col h-full min-h-0 bg-white dark:bg-slate-900">
+            {/* Drawer Header */}
+            <div
+              className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-white dark:bg-slate-900 md:cursor-default cursor-grab active:cursor-grabbing flex-none"
+              onTouchStart={handleTouchStartSheet}
+              onTouchMove={handleTouchMoveSheet}
+              onTouchEnd={handleTouchEndSheet}
+              onMouseDown={handleMouseDownSheet}
+            >
+              <span className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+                <Menu className="w-4 h-4 text-slate-600 dark:text-slate-300" />
+                <span>เมนูระบบ</span>
+              </span>
               <button
                 type="button"
-                onClick={() => setMenuView('friends')}
-                className="w-full px-3.5 py-3 rounded-2xl bg-white hover:bg-slate-50 dark:bg-white/[0.03] dark:hover:bg-white/[0.06] border border-slate-200 dark:border-white/[0.06] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer active:scale-[0.98]"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose();
+                }}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
+                title="ปิดเมนู"
               >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+          {/* Drawer Content */}
+          <div className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-2.5 bg-white dark:bg-slate-900">
+            {/* 1) Profile Card */}
+            {currentUser && (
+              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (onOpenProfile) onOpenProfile();
+                }}
+                className="p-3 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700/80 rounded-2xl border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3 cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <UserAvatarBadge user={currentUser} size="md" />
+                  <div className="min-w-0">
+                    <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
+                      {currentUser.name}
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      @{currentUser.username} ({currentUser.role === 'admin' ? 'Admin' : 'Staff'})
+                    </p>
+                  </div>
+                </div>
+                <span className="keep-white-surface px-2.5 py-1 rounded-xl bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 font-semibold text-[11px] shrink-0">
+                  แก้ไขโปรไฟล์
+                </span>
+              </div>
+            )}
+
+            {/* 2) เพื่อนในวอร์ด (Ward Members & Online Presence) */}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuView('friends');
+              }}
+              className="w-full px-3.5 py-3 rounded-2xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer active:scale-[0.98]"
+            >
                 <div className="flex items-center gap-3.5 min-w-0">
                   <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.06] text-slate-700 dark:text-zinc-200 flex items-center justify-center shrink-0">
                     <Users className="w-5 h-5" />
@@ -421,9 +421,9 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
 
               {/* 6) สลับโหมดกลางวัน/กลางคืน */}
-              <div className="px-3 py-2.5 rounded-2xl bg-[#f0f2f5] dark:bg-[#242526] flex items-center justify-between gap-3">
+              <div className="px-3 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-full bg-white dark:bg-[#3a3b3c] flex items-center justify-center text-[#050505] dark:text-white shadow-2xs">
+                  <div className="w-8 h-8 rounded-full bg-white dark:bg-slate-700 flex items-center justify-center text-[#050505] dark:text-white shadow-2xs">
                     {theme === 'dark' ? <Moon className="w-4 h-4 text-sky-400" /> : <Sun className="w-4 h-4 text-amber-500" />}
                   </div>
                   <span className="text-xs font-bold text-[#050505] dark:text-[#e4e6eb]">
@@ -432,8 +432,12 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={onToggleTheme}
-                  className="px-3 py-1 rounded-xl bg-white dark:bg-[#3a3b3c] text-[11px] font-bold text-[#050505] dark:text-white shadow-2xs hover:bg-slate-100 dark:hover:bg-[#4e4f50] transition cursor-pointer"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onToggleTheme?.();
+                  }}
+                  className="px-3 py-1 rounded-xl bg-white dark:bg-slate-700 text-[11px] font-bold text-[#050505] dark:text-white shadow-2xs hover:bg-slate-100 dark:hover:bg-slate-600 transition cursor-pointer"
                 >
                   สลับ
                 </button>
@@ -461,9 +465,9 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
         {/* VIEW 2: FRIENDS SUB-PANEL */}
         {menuView === 'friends' && (
-          <div className="flex flex-col h-full min-h-0 animate-in fade-in slide-in-from-right-4 duration-250">
+          <div className="flex flex-col h-full min-h-0 bg-white dark:bg-slate-900">
             <div
-              className="px-5 py-3 border-b border-slate-200 dark:border-white/[0.06] flex items-center justify-between bg-white dark:bg-[#141416] md:cursor-default cursor-grab active:cursor-grabbing flex-none"
+              className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-white dark:bg-slate-900 md:cursor-default cursor-grab active:cursor-grabbing flex-none"
               onTouchStart={handleTouchStartSheet}
               onTouchMove={handleTouchMoveSheet}
               onTouchEnd={handleTouchEndSheet}
@@ -471,8 +475,11 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
             >
               <button
                 type="button"
-                onClick={() => setMenuView('main')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.1] border border-transparent dark:border-white/[0.06] text-slate-700 dark:text-zinc-200 text-xs font-semibold transition-colors cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuView('main');
+                }}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-zinc-200 text-xs font-semibold transition-colors cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>ย้อนกลับ</span>
@@ -482,8 +489,11 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
               </span>
               <button
                 type="button"
-                onClick={onClose}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.1] text-slate-700 dark:text-zinc-300 flex items-center justify-center cursor-pointer transition-colors"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose();
+                }}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-zinc-300 flex items-center justify-center cursor-pointer transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -501,12 +511,15 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
         {/* VIEW 4: SECURITY SUB-PANEL */}
         {menuView === 'security' && (
-          <div className="flex flex-col h-full animate-in fade-in slide-in-from-right-4 duration-250">
-            <div className="px-4 py-3.5 border-b border-[#e4e6eb] dark:border-[#3a3b3c] flex items-center justify-between bg-[#f0f2f5] dark:bg-[#18191a]">
+          <div className="flex flex-col h-full bg-white dark:bg-slate-900">
+            <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-900">
               <button
                 type="button"
-                onClick={() => setMenuView('main')}
-                className="w-8 h-8 rounded-full bg-[#e4e6eb] hover:bg-[#d8dadf] dark:bg-[#3a3b3c] text-[#050505] dark:text-white flex items-center justify-center cursor-pointer transition"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuView('main');
+                }}
+                className="w-8 h-8 rounded-full bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 text-[#050505] dark:text-white flex items-center justify-center cursor-pointer transition"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
@@ -515,8 +528,11 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
               </span>
               <button
                 type="button"
-                onClick={onClose}
-                className="w-8 h-8 rounded-full bg-[#e4e6eb] hover:bg-[#d8dadf] dark:bg-[#3a3b3c] text-[#050505] dark:text-white flex items-center justify-center cursor-pointer transition"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose();
+                }}
+                className="w-8 h-8 rounded-full bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 text-[#050505] dark:text-white flex items-center justify-center cursor-pointer transition"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -607,12 +623,15 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
         {/* VIEW 5: FIREBASE SUB-PANEL */}
         {menuView === 'firebase' && (
-          <div className="flex flex-col h-full animate-in fade-in slide-in-from-right-4 duration-250">
-            <div className="px-4 py-3.5 border-b border-[#e4e6eb] dark:border-[#3a3b3c] flex items-center justify-between bg-[#f0f2f5] dark:bg-[#18191a]">
+          <div className="flex flex-col h-full bg-white dark:bg-slate-900">
+            <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-900">
               <button
                 type="button"
-                onClick={() => setMenuView('main')}
-                className="w-8 h-8 rounded-full bg-[#e4e6eb] hover:bg-[#d8dadf] dark:bg-[#3a3b3c] text-[#050505] dark:text-white flex items-center justify-center cursor-pointer transition"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuView('main');
+                }}
+                className="w-8 h-8 rounded-full bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 text-[#050505] dark:text-white flex items-center justify-center cursor-pointer transition"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
@@ -621,8 +640,11 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
               </span>
               <button
                 type="button"
-                onClick={onClose}
-                className="w-8 h-8 rounded-full bg-[#e4e6eb] hover:bg-[#d8dadf] dark:bg-[#3a3b3c] text-[#050505] dark:text-white flex items-center justify-center cursor-pointer transition"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose();
+                }}
+                className="w-8 h-8 rounded-full bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 text-[#050505] dark:text-white flex items-center justify-center cursor-pointer transition"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -706,8 +728,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
           </div>
         )}
 
-        </aside>
-      </div>
-    </>
+      </aside>
+    </div>
   );
 };

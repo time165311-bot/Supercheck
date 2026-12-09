@@ -57,22 +57,25 @@ export function getItemSizes(item: {
   const spec = (item.spec || '').toLowerCase();
   const exp = item.exp || '';
 
-  // If explicitly configured as single count, return empty sub-items
-  if (item.checkType === 'single') {
-    return [];
-  }
+  const hasExplicitSubItems = Array.isArray(item.subItems) && item.subItems.length > 1;
+  const hasExplicitSubExps = Array.isArray(item.subExps) && item.subExps.length > 1;
 
   // Explicit subItems list
-  if (item.subItems && Array.isArray(item.subItems) && item.subItems.length > 1) {
-    return item.subItems;
+  if (hasExplicitSubItems) {
+    return item.subItems!;
   }
 
   // 0. Explicit subExps labels
-  if (item.subExps && item.subExps.length > 1) {
-    const valid = item.subExps.map((s) => s.label?.trim()).filter(Boolean) as string[];
+  if (hasExplicitSubExps) {
+    const valid = item.subExps!.map((s) => s.label?.trim()).filter(Boolean) as string[];
     if (valid.length > 1) {
       return valid;
     }
+  }
+
+  // If explicitly configured as single count (and no explicit sub-items exist), return empty sub-items
+  if (item.checkType === 'single') {
+    return [];
   }
 
   // 1. Explicit sub-item labels from exp
@@ -292,29 +295,59 @@ export function extractQuantityNumbers(
  */
 export function getItemSubItemsInfo(item: EquipmentItem): ItemSubItemsResult {
   const subItems: SubExpItemInfo[] = [];
+  const parsedExpSubs = parseSubExps(item.exp);
+  const explicitSubItems = Array.isArray(item.subItems) ? item.subItems.filter((s) => Boolean(String(s || '').trim())) : [];
 
-  // 1. If explicit subExps exist
+  const isExplicitNoExpString = (val?: string | null): boolean => {
+    const t = String(val || '').trim();
+    return t === '-' || /^no\s*exp$/i.test(t) || /ไม่มี|ไม่ระบุ/i.test(t);
+  };
+
+  // 1. If explicit subExps exist, merge cleanly with any missing subItems & parsed exp values
   if (item.subExps && item.subExps.length > 0) {
-    item.subExps.forEach((se, idx) => {
-      const isNoExp = se.hasNoExp ?? (!se.exp || se.exp === '-' || se.exp.toLowerCase() === 'no exp');
+    const count = Math.max(item.subExps.length, explicitSubItems.length);
+    for (let idx = 0; idx < count; idx++) {
+      const explicitLabel = explicitSubItems[idx] ? String(explicitSubItems[idx]).trim() : '';
+      let se: { label?: string; exp?: string; qty?: number; hasNoExp?: boolean } | undefined = item.subExps[idx];
+      if (explicitLabel && se) {
+        const idxLabel = String(se.label || '').trim();
+        if (idxLabel && findMatchingSubItemIndex([idxLabel], explicitLabel) === -1) {
+          const matchedSe = item.subExps.find((candidate) => candidate.label && findMatchingSubItemIndex([candidate.label], explicitLabel) === 0);
+          if (matchedSe) se = matchedSe;
+        }
+      } else if (explicitLabel && !se) {
+        se = item.subExps.find((candidate) => candidate.label && findMatchingSubItemIndex([candidate.label], explicitLabel) === 0);
+      }
+
+      const label = String(se?.label || explicitLabel || parsedExpSubs[idx]?.label || `ชิ้นที่ ${idx + 1}`).trim();
+      const matchedParsedIdx = parsedExpSubs.length > 0 ? findMatchingSubItemIndex(parsedExpSubs.map((p) => p.label), label) : -1;
+      const rawExp = String(
+        (se?.exp && se.exp !== '-' ? se.exp : '') ||
+        (matchedParsedIdx >= 0 ? parsedExpSubs[matchedParsedIdx]?.date : '') ||
+        se?.exp ||
+        parsedExpSubs[idx]?.date ||
+        ''
+      ).trim();
+
+      const iso = normalizeExpDateToIso(rawExp);
+      const isNoExp = (se?.hasNoExp === true && !iso && (rawExp === '' || isExplicitNoExpString(rawExp))) || isExplicitNoExpString(rawExp);
       subItems.push({
-        label: se.label || `ชิ้นที่ ${idx + 1}`,
-        date: isNoExp ? '-' : (se.exp || ''),
-        qty: se.qty || item.subItemQuantities?.[idx] || 1,
+        label,
+        date: isNoExp ? (rawExp || '-') : (iso || rawExp),
+        qty: se?.qty || item.subItemQuantities?.[idx] || 1,
         hasNoExp: isNoExp,
       });
-    });
+    }
     const quantities = subItems.map((s) => s.qty);
     return { subItems, quantities, isMulti: subItems.length > 1 };
   }
 
-  // 2. Parse exp string if sub-exps formatted like "Label: Date, Label: Date"
-  const parsedExpSubs = parseSubExps(item.exp);
+  // 2. Parse exp string + knownSizes + explicit subItems
   const knownSizes = getItemSizes(item);
   const candidateCount = Math.max(
     parsedExpSubs.length,
     knownSizes.length,
-    item.subItems?.length || 0
+    explicitSubItems.length
   );
 
   const qtySource = item.qty || (item as any).unitText || (item as any).initialQtyText;
@@ -326,12 +359,22 @@ export function getItemSubItemsInfo(item: EquipmentItem): ItemSubItemsResult {
   if (targetCount > 1) {
     for (let i = 0; i < targetCount; i++) {
       const label =
-        parsedExpSubs[i]?.label ||
+        explicitSubItems[i] ||
         knownSizes[i] ||
+        parsedExpSubs[i]?.label ||
         `ชิ้นที่ ${i + 1}`;
-      const rawDate = parsedExpSubs[i]?.date || '';
-      const isNoExp = !rawDate || rawDate === '-' || rawDate.toLowerCase() === 'no exp';
-      const date = isNoExp ? '-' : rawDate;
+      const matchedParsedIdx =
+        parsedExpSubs.length > 0
+          ? findMatchingSubItemIndex(parsedExpSubs.map((p) => p.label), label)
+          : -1;
+      const rawDate = String(
+        (matchedParsedIdx >= 0 ? parsedExpSubs[matchedParsedIdx]?.date : undefined) ??
+        parsedExpSubs[i]?.date ??
+        ''
+      ).trim();
+      const iso = normalizeExpDateToIso(rawDate);
+      const isNoExp = isExplicitNoExpString(rawDate);
+      const date = isNoExp ? (rawDate || '-') : (iso || rawDate);
       const qty = qtyNumbers[i] !== undefined ? qtyNumbers[i] : 1;
 
       subItems.push({ label, date, qty, hasNoExp: isNoExp });
@@ -343,11 +386,12 @@ export function getItemSubItemsInfo(item: EquipmentItem): ItemSubItemsResult {
 
   // Single item
   const singleQty = parseInt(String(item.qty || '1').replace(/\D/g, ''), 10) || 1;
-  const isSingleNoExp = !item.exp || item.exp === '-' || item.exp.toLowerCase() === 'no exp';
+  const rawSingleExp = String(item.exp || '').trim();
+  const isSingleNoExp = isExplicitNoExpString(rawSingleExp);
   return {
     subItems: [{
       label: '',
-      date: isSingleNoExp ? '-' : item.exp!,
+      date: isSingleNoExp ? (rawSingleExp || '-') : (normalizeExpDateToIso(rawSingleExp) || rawSingleExp),
       qty: singleQty,
       hasNoExp: isSingleNoExp,
     }],

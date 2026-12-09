@@ -501,19 +501,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     <AnimatedModal
       isOpen={isOpen}
       onClose={onClose}
-      zIndexClass="z-50"
-      backdropClassName="items-center justify-center p-3 sm:p-4 bg-black/50 leading-normal"
-      panelClassName="w-full max-w-md flex flex-col rounded-2xl bg-white dark:bg-[#131314] text-slate-900 dark:text-[#E3E3E3] border border-gray-100 dark:border-white/10 shadow-2xl overflow-hidden"
+      zIndexClass="z-[60]"
+      backdropClassName="items-center justify-center p-3 sm:p-4 bg-black/55 leading-normal"
+      panelClassName="w-full max-w-md flex flex-col rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
       asForm
       onSubmit={handleSaveAll}
     >
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-gray-100 dark:border-white/5 flex items-center justify-between shrink-0">
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between shrink-0">
           <h2 className="text-base font-bold tracking-tight">โปรไฟล์ผู้ใช้งาน</h2>
           <button
             type="button"
-            onClick={onClose}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-white/10 transition cursor-pointer"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClose();
+            }}
+            className="w-8 h-8 rounded-full flex items-center justify-center text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
             aria-label="ปิด"
           >
             <X className="w-4 h-4" />
@@ -521,7 +524,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Body - Fits on a single screen without scrolling */}
-        <div className="flex-1 px-5 py-2 text-xs overflow-y-auto">
+        <div className="flex-1 px-5 py-2 text-xs overflow-y-auto bg-white dark:bg-slate-900">
           {notice && (
             <div className="my-2 px-3 py-2 rounded-lg text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10">
               {notice}
@@ -839,7 +842,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Section 4: ปุ่มด้านล่างสุด [ออกจากระบบ] & [บันทึก] */}
-        <div className="px-5 py-3 border-t border-gray-100 dark:border-white/5 flex items-center justify-between shrink-0">
+        <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between shrink-0">
           {onLogout ? (
             <button
               type="button"

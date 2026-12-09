@@ -35,6 +35,7 @@ import { recomputeDrugFromLots, sanitizeItemName } from '../utils/itemUtils';
 import { isValidInventoryItem } from '../utils/inventoryStats';
 import {
   diffDaysFromBangkokToday,
+  formatAnyExpDisplayBE,
   getBangkokTodayIso,
   isCurrentYearExpBangkok,
   normalizeExpDateToIso,
@@ -465,11 +466,12 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
       if (!expDate || expDate === '-' || expDate === 'null') {
         return { text: 'ไม่ระบุวันหมดอายุ', status: 'none' as const };
       }
+      const displayBE = formatAnyExpDisplayBE(expDate) || expDate;
       const diff = diffDaysFromBangkokToday(expDate);
-      if (diff === null) return { text: expDate, status: 'none' as const };
+      if (diff === null) return { text: displayBE, status: 'none' as const };
       if (diff < 0) return { text: 'หมดอายุแล้ว', status: 'expired' as const };
       if (diff <= expiryAlertDays) return { text: `เหลือ ${diff} วัน`, status: 'expiring' as const };
-      return { text: expDate, status: 'ok' as const };
+      return { text: displayBE, status: 'ok' as const };
     },
     [expiryAlertDays]
   );
@@ -1589,7 +1591,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
                                 {l.lotNumber}
                               </span>
                               <span className="text-slate-500 dark:text-zinc-400 shrink-0">
-                                EXP {l.expiryDate || '-'}
+                                EXP {formatAnyExpDisplayBE(l.expiryDate) || l.expiryDate || '-'}
                               </span>
                               <span className="font-bold text-blue-600 dark:text-[#A8C7FA] shrink-0">
                                 {l.quantity} {sel.unit || ''}

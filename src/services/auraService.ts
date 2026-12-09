@@ -37,7 +37,7 @@ export const readPaperChecklistOnly = async (
   targetGroup?: string
 ): Promise<PaperChecklistResult> => {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort('TIMEOUT'), 60000);
+  const timer = setTimeout(() => controller.abort('TIMEOUT'), 90000);
   try {
     // 1. ส่งแบบ FormData (Multipart) เพราะเสถียรที่สุดในเบราว์เซอร์ ไม่ติดข้อจำกัดขนาด JSON ของ iframe proxy
     const blob = dataURLtoBlob(imageBase64);
@@ -123,7 +123,7 @@ export const readPaperChecklistOnly = async (
   }
 
   return {
-    text: '⚠️ น้องออร่าไม่พบข้อมูลตารางที่อ่านได้จากภาพนี้ กรุณาลองถ่ายภาพให้ตรง ชัดเจน และมีแสงสว่างเพียงพอนะคะ ✨🌸',
+    text: '⚠️ น้องออร่ายังอ่านรายการในภาพไม่ชัดเจนในรอบนี้ รบกวนลองส่งภาพใหม่อีกครั้งหรือระบุหมวดหมู่ที่ต้องการนะคะ ✨🌸',
     parsedItems: [],
   };
 };
@@ -249,7 +249,7 @@ export const smartVisionScan = async (
   existingItems: any[] = []
 ): Promise<SmartVisionResult> => {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort('TIMEOUT'), 45000);
+  const timer = setTimeout(() => controller.abort('TIMEOUT'), 90000);
   try {
     const response = await authorizedFetch('/api/ai/vision', {
       method: 'POST',

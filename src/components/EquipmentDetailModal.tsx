@@ -1,6 +1,7 @@
 import React from 'react';
 import { FileText, X, Pencil } from 'lucide-react';
 import { EquipmentItem } from '../types';
+import { formatAnyExpDisplayBE } from '../utils/dateUtils';
 
 interface EquipmentDetailModalProps {
   isOpen: boolean;
@@ -40,7 +41,7 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
     { label: 'อัตราภาษี', value: item.tax ? `${item.tax}%` : '-' },
     { label: 'ราคา (รวมภาษี)', value: item.price ? `${item.price} บาท` : '-' },
     { label: 'สถานที่ตั้ง / ห้อง', value: item.location || (item.roomId ? item.roomId.toUpperCase() : '-') },
-    { label: 'วันหมดอายุ (ถ้ามี)', value: item.exp || '-' },
+    { label: 'วันหมดอายุ (ถ้ามี)', value: formatAnyExpDisplayBE(item.exp) || item.exp || '-' },
     {
       label: 'ผลการตรวจสอบพัสดุ',
       value: (

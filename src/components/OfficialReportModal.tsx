@@ -20,7 +20,7 @@ import {
   sendInspectionToGas,
   SubmittedReportRecord,
 } from '../services/api';
-import { getBangkokYearCE } from '../utils/dateUtils';
+import { formatAnyExpDisplayBE, getBangkokYearCE } from '../utils/dateUtils';
 import { exportOfficialReportPdf } from '../utils/exportPdf';
 import {
   DrugInventoryReportPreview,
@@ -63,6 +63,8 @@ export interface OfficialReportItemRow {
   subItemQuantities?: number[];
   subExps?: Array<{ label?: string; exp?: string; qty?: number; hasNoExp?: boolean }>;
   unitText?: string;
+  checkType?: 'single' | 'sub_items';
+  subItems?: string[];
 }
 
 export interface OfficialReportModalProps {
@@ -164,6 +166,14 @@ export function formatAcquiredDate(dateVal?: string | null): string {
     return `${d}/${m}/${y}`;
   }
 
+  const ymMatch = str.match(/^(\d{4})[-/.](\d{1,2})$/);
+  if (ymMatch) {
+    let y = parseInt(ymMatch[1], 10);
+    const m = String(parseInt(ymMatch[2], 10)).padStart(2, '0');
+    if (y < 2400) y += 543;
+    return `01/${m}/${y}`;
+  }
+
   const dmyMatch = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
   if (dmyMatch) {
     const d = String(parseInt(dmyMatch[1], 10)).padStart(2, '0');
@@ -173,7 +183,7 @@ export function formatAcquiredDate(dateVal?: string | null): string {
     return `${d}/${m}/${y}`;
   }
 
-  return str.replace(/\s+/g, ' ');
+  return formatAnyExpDisplayBE(str) || str.replace(/\s+/g, ' ');
 }
 
 export function stripEmojis(str?: string): string {
@@ -771,8 +781,6 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
 
   const [showRoundDropdown, setShowRoundDropdown] = useState<boolean>(false);
 
-  const selectedRecord = historyRecords.find((r) => r.id === selectedRoundId);
-
   const filteredHistoryRecords = useMemo(() => {
     if (!historyRecords || !Array.isArray(historyRecords)) return [];
     const seenIds = new Set<string>();
@@ -788,6 +796,11 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       return true;
     });
   }, [historyRecords, selectedCategory]);
+
+  const selectedRecord = useMemo(
+    () => filteredHistoryRecords.find((r) => r.id === selectedRoundId),
+    [filteredHistoryRecords, selectedRoundId]
+  );
 
   useEffect(() => {
     if (isOpen) {
@@ -824,9 +837,24 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   }, [inspectorNameInput, currentUser, inspector]);
 
   const { activeItems, displayTitle, displayDate, displayInspector } = useMemo(() => {
+    const sanitizeCategoryRows = (rows: OfficialReportItemRow[], cat: 'bag' | 'cart' | 'ambulance') => {
+      return (rows || []).filter((r) => {
+        const locLower = String(r.location || '').toLowerCase();
+        const codeUpper = String(r.code || '').toUpperCase();
+        if (codeUpper.startsWith('DRUG-') || codeUpper.startsWith('EQ-')) return false;
+        if (locLower.startsWith('or ') || locLower.includes('คลังยา')) return false;
+        if (cat === 'bag' && (locLower.includes('รถฉุกเฉิน') || locLower.includes('ambulance'))) return false;
+        return true;
+      });
+    };
+
     if (selectedRecord) {
+      const recRows = selectedRecord.rows || [];
       return {
-        activeItems: selectedRecord.rows || [],
+        activeItems:
+          selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance'
+            ? sanitizeCategoryRows(recRows, selectedCategory)
+            : recRows,
         displayTitle: selectedRecord.title || title,
         displayDate: selectedRecord.date || surveyDate,
         displayInspector: selectedRecord.who || activeUserName,
@@ -842,7 +870,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     }
     if (selectedCategory === 'bag') {
       return {
-        activeItems: bagItems.length > 0 ? bagItems : items,
+        activeItems: sanitizeCategoryRows(bagItems, 'bag'),
         displayTitle: 'แบบฟอร์มตรวจสอบความพร้อม กระเป๋า Emergency',
         displayDate: surveyDate,
         displayInspector: activeUserName,
@@ -850,7 +878,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     }
     if (selectedCategory === 'cart') {
       return {
-        activeItems: cartItems.length > 0 ? cartItems : items,
+        activeItems: sanitizeCategoryRows(cartItems, 'cart'),
         displayTitle: 'แบบฟอร์มตรวจสอบความพร้อม รถ Emergency',
         displayDate: surveyDate,
         displayInspector: activeUserName,
@@ -858,7 +886,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     }
     if (selectedCategory === 'ambulance') {
       return {
-        activeItems: ambulanceItems.length > 0 ? ambulanceItems : items,
+        activeItems: sanitizeCategoryRows(ambulanceItems, 'ambulance'),
         displayTitle: 'แบบฟอร์มตรวจสอบความพร้อม รถพยาบาลฉุกเฉิน (Ambulance)',
         displayDate: surveyDate,
         displayInspector: activeUserName,
@@ -1152,17 +1180,17 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           `${d.remaining ?? 0} ${d.unit || ''}`.trim(),
           d.minStock ?? '-',
           d.lotNumber || '-',
-          d.expDate || '-',
+          formatAnyExpDisplayBE(d.expDate) || d.expDate || '-',
           d.note || '-',
         ]);
-      } else if (selectedCategory === 'bag' || selectedCategory === 'cart') {
+      } else if (selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance') {
         headers = ['ลำดับ', 'หมวด/ชั้น', 'รายการอุปกรณ์/ยา', 'จำนวน', 'วันหมดอายุ', 'ผลการตรวจ'];
         rows = activeItems.map((it, idx) => [
           idx + 1,
           it.group || '-',
           sanitizeItemName(it.name),
           formatRealQuantity(it.qty, it.name, it.spec, it.exp, it.subItemQuantities),
-          it.exp || it.date || '-',
+          formatAnyExpDisplayBE(it.exp || it.date) || it.exp || it.date || '-',
           isBlankForm ? '' : it.res || '-',
         ]);
       } else {

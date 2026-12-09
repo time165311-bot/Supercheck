@@ -69,6 +69,16 @@ export function normalizeExpDateToIso(expStr?: string | null): string {
     }
   }
 
+  // 1b. YYYY-MM or YYYY/MM (normalized to first day of month "-01")
+  const ymMatch = raw.match(/^(\d{4})[-/.](\d{1,2})$/);
+  if (ymMatch) {
+    const year = normalizeYear(parseInt(ymMatch[1], 10));
+    const month = parseInt(ymMatch[2], 10);
+    if (month >= 1 && month <= 12) {
+      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-01`;
+    }
+  }
+
   // 2. DD/MM/YYYY or DD/MM/YY
   const dmyMatch = raw.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
   if (dmyMatch) {
@@ -87,6 +97,32 @@ export function normalizeExpDateToIso(expStr?: string | null): string {
     const year = normalizeYear(parseInt(myMatch[2], 10));
     if (month >= 1 && month <= 12) {
       return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-01`;
+    }
+  }
+
+  // 4. Thai short/full month names e.g. "15 ม.ค. 70", "ส.ค. 2571", "ต.ค. 69"
+  const thaiMonths: Array<[RegExp, number]> = [
+    [/ม\.ค\.|มกราคม/, 1],
+    [/ก\.พ\.|กุมภาพันธ์/, 2],
+    [/มี\.ค\.|มีนาคม/, 3],
+    [/เม\.ย\.|เมษายน/, 4],
+    [/พ\.ค\.|พฤษภาคม/, 5],
+    [/มิ\.ย\.|มิถุนายน/, 6],
+    [/ก\.ค\.|กรกฎาคม/, 7],
+    [/ส\.ค\.|สิงหาคม/, 8],
+    [/ก\.ย\.|กันยายน/, 9],
+    [/ต\.ค\.|ตุลาคม/, 10],
+    [/พ\.ย\.|พฤศจิกายน/, 11],
+    [/ธ\.ค\.|ธันวาคม/, 12],
+  ];
+  for (const [rx, mNum] of thaiMonths) {
+    if (rx.test(raw)) {
+      const dmY = raw.match(/(\d{1,2})?\s*(?:ม\.ค\.|ก\.พ\.|มี\.ค\.|เม\.ย\.|พ\.ค\.|มิ\.ย\.|ก\.ค\.|ส\.ค\.|ก\.ย\.|ต\.ค\.|พ\.ย\.|ธ\.ค\.|มกราคม|กุมภาพันธ์|มีนาคม|เมษายน|พฤษภาคม|มิถุนายน|กรกฎาคม|สิงหาคม|กันยายน|ตุลาคม|พฤศจิกายน|ธันวาคม)\s*[-/.]?\s*(\d{2,4})/);
+      if (dmY && dmY[2]) {
+        const dNum = dmY[1] ? Math.min(31, Math.max(1, parseInt(dmY[1], 10))) : 1;
+        const yNum = normalizeYear(parseInt(dmY[2], 10));
+        return `${String(yNum).padStart(4, '0')}-${String(mNum).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+      }
     }
   }
 
@@ -196,18 +232,37 @@ export function formatIsoToThaiShortBE(expStr?: string | null): string {
 export function formatAnyExpDisplayBE(expStr?: string | null): string {
   if (!expStr) return '';
   const raw = String(expStr).trim();
-  if (!raw || raw === '-' || /^no\s*exp$/i.test(raw) || raw === 'null' || raw === 'undefined') {
+  if (!raw || raw === '-' || /^no\s*exp$/i.test(raw) || /ไม่มี|ไม่ระบุ/i.test(raw) || raw === 'null' || raw === 'undefined') {
     return '';
   }
   const directBE = formatIsoToThaiDmyBE(raw);
   if (directBE) return directBE;
 
-  // Convert any embedded ISO dates (e.g. subExps CSV "T-way: 2027-04-01, ผู้ใหญ่: 2028-01-15")
-  return raw.replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (_match, yStr, mStr, dStr) => {
-    const yNum = parseInt(yStr, 10);
-    const yearBE = yNum < 2400 ? yNum + 543 : yNum;
-    return `${dStr}/${mStr}/${yearBE}`;
-  });
+  // Convert any embedded ISO dates (YYYY-MM-DD, YYYY-MM) and Gregorian DMY dates (DD/MM/YYYY CE)
+  return raw
+    .replace(/\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\b/g, (_match, yStr, mStr, dStr) => {
+      const yNum = parseInt(yStr, 10);
+      const mNum = parseInt(mStr, 10);
+      const dNum = parseInt(dStr, 10);
+      if (mNum < 1 || mNum > 12 || dNum < 1 || dNum > 31) return _match;
+      const yearBE = yNum < 2400 ? yNum + 543 : yNum;
+      return `${String(dNum).padStart(2, '0')}/${String(mNum).padStart(2, '0')}/${yearBE}`;
+    })
+    .replace(/\b(\d{4})[-/.](\d{1,2})\b(?![-/.]\d)/g, (_match, yStr, mStr) => {
+      const yNum = parseInt(yStr, 10);
+      const mNum = parseInt(mStr, 10);
+      if (mNum < 1 || mNum > 12) return _match;
+      const yearBE = yNum < 2400 ? yNum + 543 : yNum;
+      return `01/${String(mNum).padStart(2, '0')}/${yearBE}`;
+    })
+    .replace(/\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/g, (_match, dStr, mStr, yStr) => {
+      const dNum = parseInt(dStr, 10);
+      const mNum = parseInt(mStr, 10);
+      const yNum = parseInt(yStr, 10);
+      if (mNum < 1 || mNum > 12 || dNum < 1 || dNum > 31) return _match;
+      const yearBE = yNum >= 1900 && yNum < 2400 ? yNum + 543 : yNum;
+      return `${String(dNum).padStart(2, '0')}/${String(mNum).padStart(2, '0')}/${yearBE}`;
+    });
 }
 
 /**

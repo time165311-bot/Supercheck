@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { X, Save, Trash2, Upload, Image as ImageIcon, Plus, Minus, Layers, Hash, Calendar, RotateCcw, RotateCw } from 'lucide-react';
 import { EquipmentItem } from '../types';
-import { getItemSubItemsInfo, getItemSizes, resolveItemUnitText } from '../utils/itemUtils';
+import { getItemSubItemsInfo, getItemSizes, resolveItemUnitText, parseSubExps, findMatchingSubItemIndex } from '../utils/itemUtils';
 import { normalizeExpDateToIso } from '../utils/dateUtils';
 import { compressImageForFirestore } from '../utils/helpers';
 import { MinimalExpiryDatePicker } from './MinimalExpiryDatePicker';
@@ -69,6 +69,86 @@ function toIsoDate(str?: string): string {
   return s;
 }
 
+function resolveModalCheckType(target?: EquipmentItem | null): 'single' | 'sub_items' {
+  if (!target) return 'single';
+  if (Array.isArray(target.subItems) && target.subItems.length > 1) return 'sub_items';
+  if (Array.isArray(target.subExps) && target.subExps.length > 1) return 'sub_items';
+  if (target.checkType === 'single') return 'single';
+  if (target.checkType === 'sub_items') return 'sub_items';
+  if (getItemSizes(target).length > 1) return 'sub_items';
+  if (parseSubExps(target.exp).length > 1) return 'sub_items';
+  return 'single';
+}
+
+function resolveExplicitNoExpFlag(rawVal?: string | null): boolean {
+  const s = String(rawVal || '').trim();
+  return s === '-' || /^no\s*exp$/i.test(s) || /ไม่มี|ไม่ระบุ/i.test(s);
+}
+
+function buildInitialSubExps(target?: EquipmentItem | null): SubExpField[] {
+  const makeDefaultRows = (): SubExpField[] => [
+    { id: `sub_${Date.now()}_1`, label: 'เบอร์ 1', date: '', qty: 1, hasNoExp: false },
+    { id: `sub_${Date.now()}_2`, label: 'เบอร์ 2', date: '', qty: 1, hasNoExp: false },
+  ];
+
+  if (!target) return makeDefaultRows();
+
+  const info = getItemSubItemsInfo(target);
+  const parsedFromExp = parseSubExps(target.exp);
+
+  if (
+    info.isMulti ||
+    info.subItems.length > 1 ||
+    (Array.isArray(target.subItems) && target.subItems.length > 1) ||
+    (Array.isArray(target.subExps) && target.subExps.length > 1)
+  ) {
+    return info.subItems.map((se, idx) => {
+      const matchedParsedIdx =
+        parsedFromExp.length > 0
+          ? findMatchingSubItemIndex(parsedFromExp.map((p) => p.label), se.label)
+          : -1;
+      const rawDate = String(
+        (se.date && se.date !== '-' ? se.date : '') ||
+        (matchedParsedIdx >= 0 ? parsedFromExp[matchedParsedIdx]?.date : '') ||
+        se.date ||
+        ''
+      ).trim();
+
+      const isoSubDate = normalizeExpDateToIso(rawDate);
+      const isExplicitNoExp =
+        (se.hasNoExp === true && !isoSubDate && (rawDate === '' || resolveExplicitNoExpFlag(rawDate))) ||
+        resolveExplicitNoExpFlag(rawDate);
+      const isCustomNonDate = Boolean(rawDate && !isoSubDate && !isExplicitNoExp);
+
+      return {
+        id: `sub_${idx}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        label: se.label,
+        date: isExplicitNoExp ? (rawDate || '-') : isCustomNonDate ? rawDate : isoSubDate,
+        qty: se.qty || 1,
+        hasNoExp: isExplicitNoExp || isCustomNonDate,
+      };
+    });
+  }
+
+  if (parsedFromExp.length > 1) {
+    return parsedFromExp.map((p, idx) => {
+      const rawDate = String(p.date || '').trim();
+      const isoSub = normalizeExpDateToIso(rawDate);
+      const isExplicitNoExp = resolveExplicitNoExpFlag(rawDate);
+      const isCustomNonDate = Boolean(rawDate && !isoSub && !isExplicitNoExp);
+      return {
+        id: `sub_${idx}_${Date.now()}_${idx}`,
+        label: p.label || `ชิ้นที่ ${idx + 1}`,
+        date: isExplicitNoExp ? (rawDate || '-') : isCustomNonDate ? rawDate : isoSub,
+        qty: info.quantities[idx] || 1,
+        hasNoExp: isExplicitNoExp || isCustomNonDate,
+      };
+    });
+  }
+
+  return makeDefaultRows();
+}
+
 export const EditItemModal: React.FC<EditItemModalProps> = ({
   isOpen,
   onClose,
@@ -93,21 +173,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
   const [img, setImg] = useState(item?.img || '');
   const [unitText, setUnitText] = useState(() => resolveItemUnitText(item as any));
 
-  // Check Type Selector:
-  // 'single': แบบที่ 1 ตรวจเช็กรวมตามจำนวนตั้งต้นปกติ (Single Count)
-  // 'sub_items': แบบที่ 2 ตรวจเช็กแยกตามชิ้นย่อย / แต่ละเบอร์ 4 สัปดาห์ (Multiple Sub-items / Weekly Batches)
-  const initialCheckType = useMemo<'single' | 'sub_items'>(() => {
-    if (item?.checkType) return item.checkType;
-    if (item) {
-      if (item.subItems && item.subItems.length > 1) return 'sub_items';
-      if (item.subExps && item.subExps.length > 1) return 'sub_items';
-      const sizes = getItemSizes(item);
-      if (sizes.length > 1) return 'sub_items';
-    }
-    return 'single';
-  }, [item]);
-
-  const [checkType, setCheckType] = useState<'single' | 'sub_items'>(initialCheckType);
+  const [checkType, setCheckType] = useState<'single' | 'sub_items'>(() => resolveModalCheckType(item));
 
   // Single Count fields (แบบที่ 1)
   const [qty, setQty] = useState<string>(() => {
@@ -115,92 +181,20 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
     return '1';
   });
   const [noExp, setNoExp] = useState<boolean>(() => {
-    if (!item?.exp) return false;
-    const expStr = item.exp.trim();
-    if (!expStr || expStr === '-' || expStr.toLowerCase() === 'no exp' || /ไม่มี/i.test(expStr)) return true;
-    if (expStr.includes(',') || expStr.includes(':')) return false;
+    const expStr = String(item?.exp || '').trim();
+    if (!expStr || expStr.includes(',') || expStr.includes(':')) return false;
+    if (resolveExplicitNoExpFlag(expStr)) return true;
     return !normalizeExpDateToIso(expStr);
   });
   const [singleExp, setSingleExp] = useState<string>(() => {
-    if (!item?.exp) return '';
-    const expStr = item.exp.trim();
-    if (expStr.includes(',') || expStr.includes(':')) return '';
-    if (expStr === '-' || expStr.toLowerCase() === 'no exp' || /ไม่มี/i.test(expStr)) return '-';
+    const expStr = String(item?.exp || '').trim();
+    if (!expStr || expStr.includes(',') || expStr.includes(':')) return '';
+    if (resolveExplicitNoExpFlag(expStr)) return expStr || '-';
     return normalizeExpDateToIso(expStr) || expStr;
   });
 
   // Multiple Sub-items fields (แบบที่ 2)
-  const [subExps, setSubExps] = useState<SubExpField[]>(() => {
-    if (!item) {
-      return [
-        { id: `sub_${Date.now()}_1`, label: 'เบอร์ 1', date: '', qty: 1, hasNoExp: false },
-        { id: `sub_${Date.now()}_2`, label: 'เบอร์ 2', date: '', qty: 1, hasNoExp: false },
-      ];
-    }
-
-    const fields: SubExpField[] = [];
-    const info = getItemSubItemsInfo(item);
-
-    if (info.isMulti) {
-      info.subItems.forEach((se, idx) => {
-        const rawDate = (se.date || '').trim();
-        const isoSubDate = normalizeExpDateToIso(rawDate);
-        const isNoExp =
-          se.hasNoExp === true && !isoSubDate
-            ? true
-            : !rawDate || rawDate === '-' || rawDate.toLowerCase() === 'no exp' || /ไม่มี/i.test(rawDate) || !isoSubDate;
-        fields.push({
-          id: `sub_${idx}_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
-          label: se.label,
-          date: isNoExp ? (rawDate || '-') : isoSubDate,
-          qty: se.qty,
-          hasNoExp: isNoExp,
-        });
-      });
-      return fields;
-    }
-
-    const expStr = item.exp || '';
-    if (expStr && expStr.trim() && expStr !== '-') {
-      const parts = expStr.includes(',') ? expStr.split(',') : [expStr];
-      if (parts.length > 1) {
-        parts.forEach((p, idx) => {
-          const trimmed = p.trim();
-          if (!trimmed) return;
-          if (trimmed.includes(':')) {
-            const colonIdx = trimmed.indexOf(':');
-            const rawDate = trimmed.substring(colonIdx + 1).trim();
-            const isoSub = normalizeExpDateToIso(rawDate);
-            const isNoExp = !rawDate || rawDate === '-' || rawDate.toLowerCase() === 'no exp' || !isoSub;
-            fields.push({
-              id: `sub_${idx}_${Date.now()}_${idx}`,
-              label: trimmed.substring(0, colonIdx).trim(),
-              date: isNoExp ? (rawDate === '-' ? '-' : '') : isoSub,
-              qty: info.quantities[idx] || 1,
-              hasNoExp: isNoExp,
-            });
-          } else {
-            const isoSub = normalizeExpDateToIso(trimmed);
-            const isNoExp = !trimmed || trimmed === '-' || trimmed.toLowerCase() === 'no exp' || !isoSub;
-            fields.push({
-              id: `sub_${idx}_${Date.now()}_${idx}`,
-              label: `ชิ้นที่ ${idx + 1}`,
-              date: isNoExp ? (trimmed === '-' ? '-' : '') : isoSub,
-              qty: info.quantities[idx] || 1,
-              hasNoExp: isNoExp,
-            });
-          }
-        });
-        return fields;
-      }
-    }
-
-    // Default template for sub-items
-    return [
-      { id: `sub_${Date.now()}_1`, label: 'เบอร์ 1', date: '', qty: 1, hasNoExp: false },
-      { id: `sub_${Date.now()}_2`, label: 'เบอร์ 2', date: '', qty: 1, hasNoExp: false },
-    ];
-  });
+  const [subExps, setSubExps] = useState<SubExpField[]>(() => buildInitialSubExps(item));
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -232,24 +226,53 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
     };
   }, [isOpen]);
 
-  // Sync state if item prop changes
+  // Sync full modal form state whenever modal opens or item/mode changes
   useEffect(() => {
-    if (item) {
-      setName(item.name || '');
-      setCategory(item.location || item.category || (groups[0] || 'ทั่วไป'));
-      setSpec(item.spec || '');
-      setImg(item.img || '');
-      setQty(item.qty !== undefined && item.qty !== null ? String(item.qty) : '1');
-      setUnitText(resolveItemUnitText(item as any));
-      const expRaw = (item.exp || '').trim();
-      const isoSingle = normalizeExpDateToIso(expRaw);
-      const isExplicitNoExp = !expRaw || expRaw === '-' || expRaw.toLowerCase() === 'no exp' || /ไม่มี/i.test(expRaw);
-      setNoExp(isExplicitNoExp || (!expRaw.includes(',') && !expRaw.includes(':') && !isoSingle));
-      if (expRaw && !expRaw.includes(',') && !expRaw.includes(':')) {
-        setSingleExp(isExplicitNoExp ? '-' : (isoSingle || expRaw));
-      }
+    if (!isOpen) return;
+    setFormError(null);
+    setConfirmDelete(false);
+
+    if (isAddMode || !item) {
+      setName('');
+      setCategory(groups[0] || 'ทั่วไป');
+      setCustomCategory('');
+      setSpec('');
+      setImg('');
+      setQty('1');
+      setUnitText('1');
+      setCheckType('single');
+      setNoExp(false);
+      setSingleExp('');
+      setSubExps(buildInitialSubExps(null));
+      return;
     }
-  }, [item, groups]);
+
+    const rawCat = item.location || item.category || (groups[0] || 'ทั่วไป');
+    const inGroups = groups.length === 0 || groups.includes(rawCat);
+    setName(item.name || '');
+    setCategory(inGroups ? rawCat : '__custom__');
+    setCustomCategory(inGroups ? '' : rawCat);
+    setSpec(item.spec || '');
+    setImg(item.img || '');
+    setQty(item.qty !== undefined && item.qty !== null ? String(item.qty) : '1');
+    setUnitText(resolveItemUnitText(item as any));
+
+    const resolvedType = resolveModalCheckType(item);
+    setCheckType(resolvedType);
+    setSubExps(buildInitialSubExps(item));
+
+    const expRaw = String(item.exp || '').trim();
+    if (!expRaw || expRaw.includes(',') || expRaw.includes(':')) {
+      setNoExp(false);
+      setSingleExp('');
+    } else {
+      const isoSingle = normalizeExpDateToIso(expRaw);
+      const isExplicitNoExp = resolveExplicitNoExpFlag(expRaw);
+      const isCustomNonDate = Boolean(!isoSingle && !isExplicitNoExp);
+      setNoExp(isExplicitNoExp || isCustomNonDate);
+      setSingleExp(isExplicitNoExp ? (expRaw || '-') : (isoSingle || expRaw));
+    }
+  }, [isOpen, item, isAddMode, groups]);
 
   // Add new sub-item / size row
   const handleAddSubExp = () => {

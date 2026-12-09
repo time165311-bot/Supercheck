@@ -212,11 +212,14 @@ function enhanceContrastAndSharpnessInPlace(
 export async function compressImageToBase64(
   file: File,
   maxWidth = 2048,
-  quality = 0.88,
-  maxCharLimit = 900000
+  quality = 0.86,
+  maxCharLimit = 3_500_000
 ): Promise<string> {
   const { drawable, width: rawW, height: rawH, cleanup } = await loadOrientedDrawable(file);
   try {
+    const effectiveMaxDim = maxWidth >= 1800 ? Math.max(2048, maxWidth) : maxWidth;
+    const effectiveQuality = quality >= 0.85 ? quality : Math.max(quality, 0.85);
+
     const renderAt = (targetMaxDim: number, q: number): string => {
       const canvas = document.createElement('canvas');
       let width = rawW;
@@ -248,14 +251,11 @@ export async function compressImageToBase64(
       return canvas.toDataURL('image/jpeg', q);
     };
 
-    let compressedBase64 = renderAt(maxWidth, quality);
+    let compressedBase64 = renderAt(effectiveMaxDim, effectiveQuality);
 
     if (compressedBase64.length > maxCharLimit) {
-      const fallbackDim = maxWidth >= 1200 ? Math.max(1200, Math.min(maxWidth, 1600)) : maxWidth;
-      for (const q of [0.76, 0.64, 0.52]) {
-        compressedBase64 = renderAt(fallbackDim, q);
-        if (compressedBase64.length <= maxCharLimit) break;
-      }
+      // Keep >=2048px and quality >=0.85 so small A4 table text remains razor-sharp
+      compressedBase64 = renderAt(effectiveMaxDim, 0.85);
     }
 
     return compressedBase64;
@@ -265,10 +265,10 @@ export async function compressImageToBase64(
 }
 
 /**
- * Pre-processes a photographed equipment registry table before Gemini OCR:
+ * Pre-processes a photographed table before Gemini OCR:
  * 1) Applies EXIF orientation + detects sideways portrait shots of landscape tables & auto-rotates upright
- * 2) Enhances contrast & edge sharpness so 12-digit SAP codes & HANA suffixes remain legible
- * 3) Preserves high resolution (1800px) while keeping payload fast
+ * 2) Enhances contrast & edge sharpness so small printed/handwritten text & dates remain legible
+ * 3) Preserves high resolution (>=2048px) and quality (>=0.85)
  */
 export async function preprocessTableImageForOcr(
   source: File | string,
@@ -279,8 +279,8 @@ export async function preprocessTableImageForOcr(
   mimeType: string;
   rotatedDegrees: number;
 }> {
-  const maxDim = options?.maxDimension ?? 1800;
-  const quality = options?.quality ?? 0.86;
+  const maxDim = Math.max(2048, options?.maxDimension ?? 2048);
+  const quality = Math.max(0.85, options?.quality ?? 0.86);
   const { drawable, width: srcW, height: srcH, cleanup } = await loadOrientedDrawable(source);
 
   try {
@@ -329,8 +329,8 @@ export async function preprocessTableImageForOcr(
     enhanceContrastAndSharpnessInPlace(ctx, canvas.width, canvas.height);
 
     let dataUrl = canvas.toDataURL('image/jpeg', quality);
-    if (dataUrl.length > 1_100_000) {
-      dataUrl = canvas.toDataURL('image/jpeg', 0.74);
+    if (dataUrl.length > 3_500_000) {
+      dataUrl = canvas.toDataURL('image/jpeg', 0.85);
     }
     const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, '');
 
@@ -350,20 +350,20 @@ export async function preprocessTableImageForOcr(
  */
 export async function compressImage(
   file: File,
-  maxWidth = 1600,
-  quality = 0.85
+  maxWidth = 2048,
+  quality = 0.86
 ): Promise<string> {
-  return compressImageToBase64(file, maxWidth, quality);
+  return compressImageToBase64(file, Math.max(2048, maxWidth), Math.max(0.85, quality), 3_500_000);
 }
 
 /**
  * Converts a File (image/jpeg, image/png, image/webp, or application/pdf) into a normalized attachment payload.
- * Images are automatically compressed via Canvas; PDFs are read directly as base64 Data URLs.
+ * High-resolution OCR mode preserves >=2048px and >=0.85 JPEG quality so A4 tables and handwriting stay sharp.
  */
 export async function prepareAttachmentForAura(
   file: File,
   maxWidth = 2048,
-  quality = 0.88
+  quality = 0.86
 ): Promise<{
   base64: string;
   dataUrl: string;
@@ -391,7 +391,9 @@ export async function prepareAttachmentForAura(
     };
   }
 
-  const dataUrl = await compressImageToBase64(file, maxWidth, quality, 1_200_000);
+  const resolvedMaxWidth = Math.max(2048, maxWidth);
+  const resolvedQuality = Math.max(0.85, quality);
+  const dataUrl = await compressImageToBase64(file, resolvedMaxWidth, resolvedQuality, 3_500_000);
   const cleanBase64 = dataUrl.replace(/^data:[^;]+;base64,/i, '');
   return {
     base64: cleanBase64,

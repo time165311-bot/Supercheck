@@ -30,7 +30,7 @@ import { WardMembersPanel } from './components/WardMembersPanel';
 import { useDataContext } from './context/DataContext';
 import { getRealTargetCheckValue, parseExpDateObj } from './utils/itemUtils';
 import { calculateOverallInventoryStats, isValidInventoryItem } from './utils/inventoryStats';
-import { diffDaysFromBangkokToday, getBangkokTodayIso } from './utils/dateUtils';
+import { diffDaysFromBangkokToday, formatAnyExpDisplayBE, getBangkokTodayIso } from './utils/dateUtils';
 import { getChannelStorageKeys } from './utils/helpers';
 import {
   DEFAULT_WARD_ID,
@@ -1034,8 +1034,7 @@ export default function App() {
     } catch {}
   }, [selectedRoomId]);
 
-  // Interactive Bottom Sheet Drag Gesture Handler (Apple Maps / iOS style)
-  const [drawerSnap, setDrawerSnap] = useState<'half' | 'full'>('half');
+  // Clean CSS translateY() Bottom Sheet Open/Close + Smooth Swipe-Down-to-Close
   const [drawerDragOffset, setDrawerDragOffset] = useState<number>(0);
   const [isDraggingDrawer, setIsDraggingDrawer] = useState<boolean>(false);
   const [shouldRenderDrawer, setShouldRenderDrawer] = useState<boolean>(false);
@@ -1043,10 +1042,11 @@ export default function App() {
   const dragStartYRef = React.useRef<number>(0);
   const dragStartTimeRef = React.useRef<number>(0);
   const dragOffsetRef = React.useRef<number>(0);
+  const lastDrawerDragEndRef = React.useRef<number>(0);
+  const drawerBodyScrollRef = React.useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (isDrawerOpen) {
-      setDrawerSnap('half');
       setDrawerDragOffset(0);
       dragOffsetRef.current = 0;
       setIsDraggingDrawer(false);
@@ -1064,41 +1064,33 @@ export default function App() {
     } else {
       setIsDrawerMounted(false);
       setIsDraggingDrawer(false);
-      setDrawerDragOffset(0);
-      dragOffsetRef.current = 0;
       const timer = window.setTimeout(() => {
         setShouldRenderDrawer(false);
+        setDrawerDragOffset(0);
+        dragOffsetRef.current = 0;
         setDrawerView('main');
-        setDrawerSnap('half');
-      }, 300);
+      }, 220);
       return () => window.clearTimeout(timer);
     }
   }, [isDrawerOpen]);
 
   const finishDrawerDrag = React.useCallback((diff: number, elapsedMs: number) => {
     const velocity = diff / Math.max(1, elapsedMs);
-    if (drawerSnap === 'half') {
-      if (diff < -45 || velocity < -0.35) {
-        setDrawerSnap('full');
-      } else if (diff > 65 || velocity > 0.45) {
-        setIsDrawerOpen(false);
-      }
-    } else {
-      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-      const halfOffsetPx = Math.round(vh * 0.34);
-      if (diff > halfOffsetPx + 110) {
-        setIsDrawerOpen(false);
-      } else if (diff > 55 || velocity > 0.35) {
-        setDrawerSnap('half');
-      }
-    }
+    lastDrawerDragEndRef.current = performance.now();
     setIsDraggingDrawer(false);
-    setDrawerDragOffset(0);
-    dragOffsetRef.current = 0;
-  }, [drawerSnap]);
+    if (diff > 80 || velocity > 0.45) {
+      setIsDrawerOpen(false);
+    } else {
+      setDrawerDragOffset(0);
+      dragOffsetRef.current = 0;
+    }
+  }, []);
 
   const handleTouchStartDrawer = (e: React.TouchEvent) => {
-    if ((e.target as HTMLElement)?.closest('button, a, input')) return;
+    if ((e.target as HTMLElement)?.closest('button, a, input, select, textarea, label, [role="button"]')) return;
+    if (drawerBodyScrollRef.current && drawerBodyScrollRef.current.contains(e.target as Node) && drawerBodyScrollRef.current.scrollTop > 2) {
+      return;
+    }
     dragStartYRef.current = e.touches[0].clientY;
     dragStartTimeRef.current = performance.now();
     dragOffsetRef.current = 0;
@@ -1107,7 +1099,8 @@ export default function App() {
 
   const handleTouchMoveDrawer = (e: React.TouchEvent) => {
     if (!isDraggingDrawer) return;
-    const diff = e.touches[0].clientY - dragStartYRef.current;
+    const rawDiff = e.touches[0].clientY - dragStartYRef.current;
+    const diff = rawDiff > 0 ? rawDiff : 0;
     dragOffsetRef.current = diff;
     setDrawerDragOffset(diff);
   };
@@ -1120,7 +1113,7 @@ export default function App() {
   // Mouse Drag Gesture Handler for PC / Responsive Preview
   const handleMouseDownDrawer = (e: React.MouseEvent) => {
     if (typeof window !== 'undefined' && window.innerWidth >= 768) return;
-    if ((e.target as HTMLElement)?.closest('button, a, input')) return;
+    if ((e.target as HTMLElement)?.closest('button, a, input, select, textarea, label, [role="button"]')) return;
     dragStartYRef.current = e.clientY;
     dragStartTimeRef.current = performance.now();
     dragOffsetRef.current = 0;
@@ -1130,7 +1123,8 @@ export default function App() {
   useEffect(() => {
     if (!isDraggingDrawer) return;
     const onWindowMouseMove = (e: MouseEvent) => {
-      const diff = e.clientY - dragStartYRef.current;
+      const rawDiff = e.clientY - dragStartYRef.current;
+      const diff = rawDiff > 0 ? rawDiff : 0;
       dragOffsetRef.current = diff;
       setDrawerDragOffset(diff);
     };
@@ -3123,15 +3117,29 @@ export default function App() {
     return rows;
   }, [equipment, globalChecks]);
 
-  // Format bag checklist for official report
+  // Format bag checklist for official report (strictly isolated to bag list)
   const formattedBagItems = useMemo<OfficialReportItemRow[]>(() => {
     const rows: OfficialReportItemRow[] = [];
     if (!lists.bag?.groups) return rows;
     const bagChecks = globalChecks['bag'] || {};
+    const seenKeys = new Set<string>();
     let count = 1;
     Object.entries(lists.bag.groups).forEach(([groupName, groupList]) => {
-      groupList.forEach((it, idx) => {
-        const itemKey = it.id || `bag_${groupName}_${idx}`;
+      (groupList || []).forEach((it, idx) => {
+        if (!isValidInventoryItem(it)) return;
+        const idUpper = String(it.id || '').trim().toUpperCase();
+        if (
+          idUpper.startsWith('DRUG-') ||
+          idUpper.startsWith('EQ-') ||
+          idUpper.startsWith('CART-') ||
+          idUpper.startsWith('AMB-')
+        ) {
+          return;
+        }
+        const itemKey = (it.id && String(it.id).trim()) || `bag_${groupName}_${idx}`;
+        if (seenKeys.has(itemKey)) return;
+        seenKeys.add(itemKey);
+
         const st = bagChecks[itemKey];
         const cleanWeekVals: { [w: number]: string } = {};
         if (st?.weekVals) {
@@ -3141,6 +3149,8 @@ export default function App() {
             }
           });
         }
+        const rawExp = (st?.exp && st.exp !== '-' && st.exp !== 'null' ? st.exp : it.exp) || '-';
+        const displayExp = formatAnyExpDisplayBE(rawExp) || rawExp;
         const hasAnyWeekVal = Object.keys(cleanWeekVals).length > 0;
         const isBad = st?.result === 'ผิดปกติ';
         const isNormal = st?.result === 'ปกติ' || (!isBad && hasAnyWeekVal);
@@ -3151,13 +3161,15 @@ export default function App() {
           name: it.name,
           qty: it.qty || 1,
           unitText: it.unitText,
-          exp: st?.exp || it.exp || '-',
+          exp: displayExp,
           group: groupName,
           location: `กระเป๋าฉุกเฉิน (${groupName})`,
           res: isBad ? 'ใช้งานไม่ได้' : isNormal ? 'ใช้งานได้' : '',
           note: st?.note || '',
           val: st?.val || (st?.result === 'ปกติ' ? getRealTargetCheckValue(it) : ''),
           weekVals: cleanWeekVals,
+          checkType: it.checkType,
+          subItems: it.subItems,
         };
         if (it.subItemQuantities && it.subItemQuantities.length > 0) {
           rowObj.subItemQuantities = it.subItemQuantities;
@@ -3176,10 +3188,24 @@ export default function App() {
     const rows: OfficialReportItemRow[] = [];
     if (!lists.cart?.groups) return rows;
     const cartChecks = globalChecks['cart'] || {};
+    const seenKeys = new Set<string>();
     let count = 1;
     Object.entries(lists.cart.groups).forEach(([groupName, groupList]) => {
-      groupList.forEach((it, idx) => {
-        const itemKey = it.id || `cart_${groupName}_${idx}`;
+      (groupList || []).forEach((it, idx) => {
+        if (!isValidInventoryItem(it)) return;
+        const idUpper = String(it.id || '').trim().toUpperCase();
+        if (
+          idUpper.startsWith('DRUG-') ||
+          idUpper.startsWith('EQ-') ||
+          idUpper.startsWith('BAG-') ||
+          idUpper.startsWith('AMB-')
+        ) {
+          return;
+        }
+        const itemKey = (it.id && String(it.id).trim()) || `cart_${groupName}_${idx}`;
+        if (seenKeys.has(itemKey)) return;
+        seenKeys.add(itemKey);
+
         const st = cartChecks[itemKey];
         const cleanWeekVals: { [w: number]: string } = {};
         if (st?.weekVals) {
@@ -3189,6 +3215,8 @@ export default function App() {
             }
           });
         }
+        const rawExp = (st?.exp && st.exp !== '-' && st.exp !== 'null' ? st.exp : it.exp) || '-';
+        const displayExp = formatAnyExpDisplayBE(rawExp) || rawExp;
         const hasAnyWeekVal = Object.keys(cleanWeekVals).length > 0;
         const isBad = st?.result === 'ผิดปกติ';
         const isNormal = st?.result === 'ปกติ' || (!isBad && hasAnyWeekVal);
@@ -3199,13 +3227,15 @@ export default function App() {
           name: it.name,
           qty: it.qty || 1,
           unitText: it.unitText,
-          exp: st?.exp || it.exp || '-',
+          exp: displayExp,
           group: groupName,
           location: `รถฉุกเฉิน (${groupName})`,
           res: isBad ? 'ใช้งานไม่ได้' : isNormal ? 'ใช้งานได้' : '',
           note: st?.note || '',
           val: st?.val || (st?.result === 'ปกติ' ? getRealTargetCheckValue(it) : ''),
           weekVals: cleanWeekVals,
+          checkType: it.checkType,
+          subItems: it.subItems,
         };
         if (it.subItemQuantities && it.subItemQuantities.length > 0) {
           rowObj.subItemQuantities = it.subItemQuantities;
@@ -3224,10 +3254,24 @@ export default function App() {
     const rows: OfficialReportItemRow[] = [];
     if (!lists.ambulance?.groups) return rows;
     const ambulanceChecks = globalChecks['ambulance'] || {};
+    const seenKeys = new Set<string>();
     let count = 1;
     Object.entries(lists.ambulance.groups).forEach(([groupName, groupList]) => {
-      groupList.forEach((it, idx) => {
-        const itemKey = it.id || `ambulance_${groupName}_${idx}`;
+      (groupList || []).forEach((it, idx) => {
+        if (!isValidInventoryItem(it)) return;
+        const idUpper = String(it.id || '').trim().toUpperCase();
+        if (
+          idUpper.startsWith('DRUG-') ||
+          idUpper.startsWith('EQ-') ||
+          idUpper.startsWith('BAG-') ||
+          idUpper.startsWith('CART-')
+        ) {
+          return;
+        }
+        const itemKey = (it.id && String(it.id).trim()) || `ambulance_${groupName}_${idx}`;
+        if (seenKeys.has(itemKey)) return;
+        seenKeys.add(itemKey);
+
         const st = ambulanceChecks[itemKey];
         const cleanWeekVals: { [w: number]: string } = {};
         if (st?.weekVals) {
@@ -3237,6 +3281,8 @@ export default function App() {
             }
           });
         }
+        const rawExp = (st?.exp && st.exp !== '-' && st.exp !== 'null' ? st.exp : it.exp) || '-';
+        const displayExp = formatAnyExpDisplayBE(rawExp) || rawExp;
         const hasAnyWeekVal = Object.keys(cleanWeekVals).length > 0;
         const isBad = st?.result === 'ผิดปกติ';
         const isNormal = st?.result === 'ปกติ' || (!isBad && hasAnyWeekVal);
@@ -3247,13 +3293,15 @@ export default function App() {
           name: it.name,
           qty: it.qty || 1,
           unitText: it.unitText,
-          exp: st?.exp || it.exp || '-',
+          exp: displayExp,
           group: groupName,
           location: `รถพยาบาลฉุกเฉิน (${groupName})`,
           res: isBad ? 'ใช้งานไม่ได้' : isNormal ? 'ใช้งานได้' : '',
           note: st?.note || '',
           val: st?.val || (st?.result === 'ปกติ' ? getRealTargetCheckValue(it) : ''),
           weekVals: cleanWeekVals,
+          checkType: it.checkType,
+          subItems: it.subItems,
         };
         if (it.subItemQuantities && it.subItemQuantities.length > 0) {
           rowObj.subItemQuantities = it.subItemQuantities;
@@ -4450,7 +4498,10 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={() => setIsDrawerOpen(true)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsDrawerOpen(true);
+                  }}
                   className="flex w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 items-center justify-center transition-colors cursor-pointer shrink-0 active:scale-95"
                   title="เปิดเมนูระบบและตั้งค่า"
                   aria-label="เปิดเมนูระบบ"
@@ -4730,79 +4781,70 @@ export default function App() {
       {/* Interactive Bottom Sheet on Mobile, Slide-in Right Drawer Panel on Tablet/Desktop */}
       {shouldRenderDrawer && (() => {
         const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 768;
-        let mobileDragStyle: React.CSSProperties | undefined;
-        if (isDrawerMounted && isMobileViewport) {
-          const vh = window.innerHeight || 800;
-          const baseOffsetY = drawerSnap === 'full' ? 0 : Math.round(vh * 0.34);
-          const rawY = baseOffsetY + (isDraggingDrawer ? drawerDragOffset : 0);
-          const clampedY = rawY < 0 ? Math.max(-16, Math.round(rawY * 0.18)) : Math.round(rawY);
-          mobileDragStyle = {
-            transform: `translate3d(0, ${clampedY}px, 0)`,
-            ...(isDraggingDrawer ? { transition: 'none' } : {}),
-          };
-        }
+        const mobileDragStyle: React.CSSProperties | undefined =
+          isDrawerMounted && isMobileViewport && (isDraggingDrawer || drawerDragOffset > 0)
+            ? {
+                transform: `translate3d(0, ${Math.max(0, Math.round(drawerDragOffset))}px, 0)`,
+                ...(isDraggingDrawer ? { transition: 'none' } : {}),
+              }
+            : undefined;
 
         return (
         <div
-          className={`fixed inset-0 z-50 flex items-end justify-center md:items-stretch md:justify-end bg-black/60 transition-opacity duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
-            isDrawerMounted
-              ? 'opacity-100 pointer-events-auto'
-              : 'opacity-0 pointer-events-none'
-          }`}
-          onClick={() => setIsDrawerOpen(false)}
+          className="fixed inset-0 z-50 flex items-end justify-center md:items-stretch md:justify-end pointer-events-none"
         >
+          {/* Separate Solid Dimming Backdrop (never shares opacity with sheet panel) */}
           <div
-            className={`w-full max-w-lg md:max-w-[400px] md:w-[380px] h-[92vh] md:h-full md:max-h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-[2rem] flex flex-col border-t border-x md:border-t-0 md:border-l md:border-y-0 shadow-2xl overflow-hidden relative transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] will-change-transform select-none ${
+            aria-hidden="true"
+            className={`fixed inset-0 bg-black/55 transition-opacity duration-200 ease-out ${
+              isDrawerMounted
+                ? 'opacity-100 pointer-events-auto'
+                : 'opacity-0 pointer-events-none'
+            }`}
+            onClick={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (performance.now() - lastDrawerDragEndRef.current < 240) return;
+              setIsDrawerOpen(false);
+            }}
+          />
+
+          <div
+            className={`relative z-10 w-full max-w-lg md:max-w-[400px] md:w-[380px] max-h-[88dvh] md:h-full md:max-h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-[2rem] flex flex-col border-t border-x md:border-t-0 md:border-l md:border-y-0 shadow-2xl overflow-hidden transition-transform duration-200 ease-out will-change-transform select-none pointer-events-auto bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 ${
               isDrawerMounted
                 ? 'translate-y-0 md:translate-x-0'
                 : 'translate-y-full md:translate-y-0 md:translate-x-full'
-            } ${
-              isDark
-                ? 'bg-[#141416] border-white/[0.06] text-zinc-100'
-                : 'bg-white border-slate-200 text-slate-900'
             }`}
             style={mobileDragStyle}
             onClick={(e) => e.stopPropagation()}
+            onTouchStart={handleTouchStartDrawer}
+            onTouchMove={handleTouchMoveDrawer}
+            onTouchEnd={handleTouchEndDrawer}
+            onMouseDown={handleMouseDownDrawer}
           >
-            {/* Interactive Drag Handle + Mobile Header Drag Zone (Apple Maps / iOS style) */}
-            <div
-              className="md:cursor-default cursor-grab active:cursor-grabbing flex-none"
-              onTouchStart={handleTouchStartDrawer}
-              onTouchMove={handleTouchMoveDrawer}
-              onTouchEnd={handleTouchEndDrawer}
-              onMouseDown={handleMouseDownDrawer}
-            >
-              <div className="md:hidden w-full pt-3 pb-1 flex justify-center touch-none select-none">
-                <div
-                  className={`w-11 h-1.5 rounded-full transition-colors ${
-                    isDark ? 'bg-white/20 hover:bg-white/30' : 'bg-slate-300 hover:bg-slate-400'
-                  }`}
-                />
+            {/* Interactive Drag Handle + Header */}
+            <div className="md:cursor-default cursor-grab active:cursor-grabbing flex-none bg-white dark:bg-slate-900">
+              <div className="md:hidden w-full pt-3 pb-1 flex justify-center touch-none select-none bg-white dark:bg-slate-900">
+                <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700 transition-colors" />
               </div>
 
               {/* Bottom Sheet Header - Fixed (flex-none) */}
-              <div
-                className={`flex justify-between items-center px-5 py-3 border-b ${
-                  isDark ? 'border-white/[0.06]' : 'border-slate-200'
-                }`}
-              >
+              <div className="flex justify-between items-center px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
                 {drawerView === 'friends' ? (
                   <div className="flex items-center gap-2.5 min-w-0">
                     <button
                       type="button"
-                      onClick={() => setDrawerView('main')}
-                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer active:scale-95 shrink-0 ${
-                        isDark
-                          ? 'bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.06]'
-                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                      }`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDrawerView('main');
+                      }}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer active:scale-95 shrink-0 bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
                     >
                       <ArrowLeft size={15} />
                       <span>ย้อนกลับ</span>
                     </button>
                     <div className="flex items-center gap-2 min-w-0">
-                      <Users size={16} className={isDark ? 'text-zinc-300 shrink-0' : 'text-slate-700 shrink-0'} />
-                      <h3 className={`text-sm font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                      <Users size={16} className="text-slate-700 dark:text-slate-300 shrink-0" />
+                      <h3 className="text-sm font-bold truncate text-slate-900 dark:text-white">
                         เพื่อนในวอร์ด ({wardMembers.length})
                       </h3>
                     </div>
@@ -4811,19 +4853,18 @@ export default function App() {
                   <div className="flex items-center gap-2.5 min-w-0">
                     <button
                       type="button"
-                      onClick={() => setDrawerView('main')}
-                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer active:scale-95 shrink-0 ${
-                        isDark
-                          ? 'bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.06]'
-                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                      }`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDrawerView('main');
+                      }}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer active:scale-95 shrink-0 bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
                     >
                       <ArrowLeft size={15} />
                       <span>ย้อนกลับ</span>
                     </button>
                     <div className="flex items-center gap-2 min-w-0">
-                      <Cloud size={16} className={isDark ? 'text-zinc-300 shrink-0' : 'text-slate-700 shrink-0'} />
-                      <h3 className={`text-sm font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                      <Cloud size={16} className="text-slate-700 dark:text-slate-300 shrink-0" />
+                      <h3 className="text-sm font-bold truncate text-slate-900 dark:text-white">
                         ระบบ Cloud & การเชื่อมต่อ
                       </h3>
                     </div>
@@ -4831,22 +4872,15 @@ export default function App() {
                 ) : (
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       setIsSettingsOpen(true);
                     }}
-                    className={`flex items-center gap-3 p-1.5 -m-1.5 rounded-2xl transition-colors cursor-pointer text-left group active:opacity-80 ${
-                      isDark ? 'hover:bg-white/[0.05]' : 'hover:bg-slate-100'
-                    }`}
+                    className="flex items-center gap-3 p-1.5 -m-1.5 rounded-2xl transition-colors cursor-pointer text-left group active:opacity-80 hover:bg-slate-100 dark:hover:bg-slate-800"
                     title="คลิกเพื่อแก้ไขรูปโปรไฟล์และข้อมูลผู้ใช้"
                   >
                     <div className="relative">
-                      <div
-                        className={`w-10 h-10 rounded-full font-bold flex items-center justify-center text-sm overflow-hidden border ${
-                          isDark
-                            ? 'bg-zinc-800 border-white/[0.1] text-white'
-                            : 'bg-zinc-900 border-zinc-800 text-white'
-                        }`}
-                      >
+                      <div className="w-10 h-10 rounded-full font-bold flex items-center justify-center text-sm overflow-hidden border bg-zinc-900 border-zinc-800 text-white dark:bg-zinc-800 dark:border-slate-700">
                         {currentUser?.avatarUrl || currentUser?.avatar ? (
                           <img
                             src={(currentUser.avatarUrl || currentUser.avatar) as string}
@@ -4858,17 +4892,13 @@ export default function App() {
                           (currentUser?.displayName || currentUser?.name)?.charAt(0) || 'A'
                         )}
                       </div>
-                      <div
-                        className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 bg-emerald-400 border-2 rounded-full ${
-                          isDark ? 'border-[#141416]' : 'border-white'
-                        }`}
-                      />
+                      <div className="absolute -bottom-0.5 -right-0.5 w-3 h-3 bg-emerald-400 border-2 rounded-full border-white dark:border-slate-900" />
                     </div>
                     <div>
-                      <h3 className={`text-sm font-bold leading-none ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                      <h3 className="text-sm font-bold leading-none text-slate-900 dark:text-white">
                         {currentUser?.displayName || currentUser?.name || 'ผู้ใช้งาน'}
                       </h3>
-                      <span className={`text-[11px] font-medium inline-block mt-1 ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
+                      <span className="text-[11px] font-medium inline-block mt-1 text-slate-500 dark:text-slate-400">
                         แก้ไขโปรไฟล์
                       </span>
                     </div>
@@ -4877,12 +4907,11 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={() => setIsDrawerOpen(false)}
-                  className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-                    isDark
-                      ? 'bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300'
-                      : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
-                  }`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsDrawerOpen(false);
+                  }}
+                  className="w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300"
                   title="ปิด"
                 >
                   <X size={16} />
@@ -4890,53 +4919,46 @@ export default function App() {
               </div>
             </div>
 
-            {/* Menu Content - Scrollable Body (flex-1 overflow-y-auto overscroll-contain) */}
+            {/* Menu Content - Solid Opaque Scrollable Body */}
             {drawerView === 'main' ? (
-              <div className="p-5 overflow-y-auto flex-1 overscroll-contain space-y-2.5 animate-in fade-in slide-in-from-left-4 duration-250">
+              <div
+                ref={drawerBodyScrollRef}
+                className="p-5 overflow-y-auto flex-1 overscroll-contain space-y-2.5 bg-white dark:bg-slate-900"
+              >
                 {/* เพื่อนในวอร์ด (Ward Members & Online Presence) */}
                 <button
                   type="button"
-                  onClick={() => setDrawerView('friends')}
-                  className={`w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] ${
-                    isDark
-                      ? 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.06] text-zinc-100'
-                      : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-900'
-                  }`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDrawerView('friends');
+                  }}
+                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
-                    <div
-                      className={`p-2 rounded-xl border shrink-0 ${
-                        isDark
-                          ? 'bg-white/[0.04] border-white/[0.06] text-zinc-200'
-                          : 'bg-slate-100 border-slate-200 text-slate-700'
-                      }`}
-                    >
+                    <div className="p-2 rounded-xl border shrink-0 bg-white border-slate-200 text-slate-700 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
                       <Users size={18} />
                     </div>
                     <div className="text-left min-w-0">
                       <div className="truncate">เพื่อนในวอร์ด</div>
-                      <div className={`text-[11px] font-normal truncate ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
+                      <div className="text-[11px] font-normal truncate text-slate-500 dark:text-slate-400">
                         ดูผู้ใช้ออนไลน์และสมาชิกห้องวอร์ด
                       </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <span
-                      className={`inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 tabular-nums ${
-                        isDark ? 'text-zinc-300' : 'text-slate-700'
-                      }`}
-                    >
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 tabular-nums text-slate-700 dark:text-slate-300">
                       <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
                       <span>ออนไลน์ {wardOnlineCount}</span>
                     </span>
-                    <ChevronRight size={18} className={isDark ? 'text-zinc-500 shrink-0' : 'text-slate-400 shrink-0'} />
+                    <ChevronRight size={18} className="text-slate-400 dark:text-slate-500 shrink-0" />
                   </div>
                 </button>
 
                 {/* 3. หัวข้อหลัก Cloud สำหรับกดเข้าไปดูรายละเอียด & เชื่อมต่อ */}
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation();
                     setDrawerView('cloud');
                     if (!firebaseTestResult) {
                       void handleTestFirebaseConnection();
@@ -4944,25 +4966,15 @@ export default function App() {
                       void fetchStorageUsage();
                     }
                   }}
-                  className={`w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] ${
-                    isDark
-                      ? 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.06] text-zinc-100'
-                      : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-900'
-                  }`}
+                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
-                    <div
-                      className={`p-2 rounded-xl border shrink-0 ${
-                        isDark
-                          ? 'bg-white/[0.04] border-white/[0.06] text-zinc-200'
-                          : 'bg-slate-100 border-slate-200 text-slate-700'
-                      }`}
-                    >
+                    <div className="p-2 rounded-xl border shrink-0 bg-white border-slate-200 text-slate-700 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
                       <Cloud size={18} />
                     </div>
                     <div className="text-left min-w-0">
                       <div className="truncate">ระบบคลาวด์ (Cloud)</div>
-                      <div className={`text-[11px] font-normal truncate ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
+                      <div className="text-[11px] font-normal truncate text-slate-500 dark:text-slate-400">
                         วอร์ดกลาง {activeChannelId} · ซิงค์ Real-time
                       </div>
                     </div>
@@ -4971,10 +4983,8 @@ export default function App() {
                     <span
                       className={`inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap ${
                         firebaseTestResult?.status === 'offline' || firebaseTestResult?.status === 'error'
-                          ? 'text-rose-400'
-                          : isDark
-                          ? 'text-zinc-300'
-                          : 'text-slate-700'
+                          ? 'text-rose-500 dark:text-rose-400'
+                          : 'text-slate-700 dark:text-slate-300'
                       }`}
                     >
                       <span
@@ -4990,45 +5000,42 @@ export default function App() {
                           : 'Online'}
                       </span>
                     </span>
-                    <ChevronRight size={18} className={isDark ? 'text-zinc-500' : 'text-slate-400'} />
+                    <ChevronRight size={18} className="text-slate-400 dark:text-slate-500 shrink-0" />
                   </div>
                 </button>
 
                 {/* 4. สลับธีม */}
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
                     toggleTheme();
                   }}
-                  className={`w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] ${
-                    isDark
-                      ? 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.06] text-zinc-100'
-                      : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-900'
-                  }`}
+                  className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
                 >
                   <div className="flex items-center gap-3.5">
-                    {isDark ? <Moon size={18} className="text-zinc-300" /> : <Sun size={18} className="text-slate-700" />}
+                    {isDark ? <Moon size={18} className="text-slate-300" /> : <Sun size={18} className="text-slate-700" />}
                     <span>สลับธีม ({isDark ? 'โหมดมืด' : 'โหมดสว่าง'})</span>
                   </div>
-                  <span className={`text-xs font-medium ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>สลับ</span>
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">สลับ</span>
                 </button>
 
                 {/* 5. ออกจากระบบ / เปลี่ยนผู้ใช้งาน */}
                 <button
                   type="button"
-                  onClick={() => void handleLogout()}
-                  className={`w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] ${
-                    isDark
-                      ? 'bg-rose-500/10 hover:bg-rose-500/15 text-rose-300 border-rose-500/20'
-                      : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
-                  }`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleLogout();
+                  }}
+                  className="w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:hover:bg-rose-900/60 dark:text-rose-300 dark:border-rose-800/60"
                 >
                   <LogOut size={18} />
                   <span>ออกจากระบบ / เปลี่ยนผู้ใช้งาน</span>
                 </button>
               </div>
             ) : drawerView === 'friends' ? (
-              <div className="flex-1 flex flex-col min-h-0 animate-in fade-in slide-in-from-right-4 duration-250">
+              <div className="flex-1 flex flex-col min-h-0 bg-white dark:bg-slate-900">
                 <WardMembersPanel
                   members={wardMembers}
                   currentUserUid={activePresenceUid}
@@ -5038,7 +5045,10 @@ export default function App() {
                 />
               </div>
             ) : (
-              <div className="p-5 overflow-y-auto flex-1 overscroll-contain space-y-3.5 animate-in fade-in slide-in-from-right-4 duration-250">
+              <div
+                ref={drawerBodyScrollRef}
+                className="p-5 overflow-y-auto flex-1 overscroll-contain space-y-3.5 bg-white dark:bg-slate-900"
+              >
                 <div className="px-1">
                   <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
                     <div className="w-1.5 h-1.5 bg-blue-500 rounded-full shrink-0" />
@@ -5047,7 +5057,7 @@ export default function App() {
                 </div>
 
                 {/* Optional Google Sign-In / Sign-Out Card */}
-                <div className={`p-4 rounded-2xl border transition-colors ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                <div className="p-4 rounded-2xl border transition-colors bg-slate-50 border-slate-200 dark:bg-slate-800 dark:border-slate-700">
                   {isAuthenticated && firebaseUser ? (
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
@@ -5079,8 +5089,11 @@ export default function App() {
                       <button
                         type="button"
                         disabled={authLoading}
-                        onClick={() => void handleLogout()}
-                        className="w-full py-2 px-3 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/20 text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleLogout();
+                        }}
+                        className="w-full py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:hover:bg-rose-900/60 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60 text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
                       >
                         {authLoading ? 'กำลังออกจากระบบ...' : 'ออกจากระบบบัญชี Google'}
                       </button>
@@ -5088,7 +5101,7 @@ export default function App() {
                   ) : (
                     <div className="space-y-2.5">
                       <div className="flex items-center gap-2.5">
-                        <div className="p-2 rounded-xl bg-emerald-500/15 text-emerald-500 shrink-0">
+                        <div className="p-2 rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400 shrink-0">
                           <Cloud size={16} />
                         </div>
                         <div>
@@ -5103,13 +5116,14 @@ export default function App() {
                       <button
                         type="button"
                         disabled={authLoading}
-                        onClick={async () => {
+                        onClick={async (e) => {
+                          e.stopPropagation();
                           const user = await signInWithGoogle();
                           if (user) {
                             await handleTestFirebaseConnection();
                           }
                         }}
-                        className="w-full py-2 px-3 rounded-xl bg-slate-200/80 hover:bg-slate-300/80 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold transition active:scale-95 cursor-pointer disabled:opacity-50"
+                        className="w-full py-2 px-3 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 text-xs font-bold transition active:scale-95 cursor-pointer disabled:opacity-50"
                       >
                         {authLoading ? 'กำลังเชื่อมต่อ...' : 'เข้าสู่ระบบด้วย Google (ไม่บังคับ)'}
                       </button>
@@ -5121,7 +5135,7 @@ export default function App() {
                 </div>
 
                 {/* สถานะคลาวด์ & การซิงค์ข้อมูล */}
-                <div className={`p-4 rounded-2xl border transition-colors ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-blue-50/40 border-blue-100'}`}>
+                <div className="p-4 rounded-2xl border transition-colors bg-slate-50 border-slate-200 dark:bg-slate-800 dark:border-slate-700">
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-2.5">
                       <div className="p-2 rounded-xl bg-blue-500/10 text-blue-500">

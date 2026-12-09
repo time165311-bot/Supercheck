@@ -3,6 +3,7 @@ import { FunctionCallingConfigMode, MediaResolution, ThinkingLevel, Type } from 
 import {
   createServerGeminiClient,
   getServerGeminiKey,
+  normalizeServerExpDateToIso,
   withAbortTimeout,
   withChildAbortTimeout,
 } from '../lib/firebaseServer.ts';
@@ -511,13 +512,28 @@ export function createAiChatRouter(): express.Router {
               userText.includes('ตารางครุภัณฑ์')) &&
               (/ครุภัณฑ์|นำเข้า|แอดเข้า/i.test(userText)))));
 
+      const isChecklistImportCommand =
+        parsedAttachmentParts.length > 0 &&
+        !isPhotoMatching &&
+        !isBulkImportMode &&
+        (resolvedContext?.modeHint === 'CHECKLIST_IMPORT' ||
+          resolvedContext?.modeHint === 'DIRECT_CATEGORY_IMPORT' ||
+          resolvedContext?.modeHint === 'AUTO_FILL_CHECKS' ||
+          parsedAttachmentParts.length >= 2 ||
+          /เอาใส่|แอด|เพิ่มเข้า|นำเข้า|อัปเดต|อัพเดท|ลงรถ|เข้ารถ|ในรถ|ใส่รถ|เข้ากระเป๋า|ในกระเป๋า|ในเป๋า|เข้าคลัง|คลังยา|รถพยาบาล|ใบตรวจ|เช็กยอด|เช็กลิส|ตาราง|สแกน|อ่าน|ทั้งหมด|ตามนี้|scan|audit|import/i.test(
+            userText
+          ) ||
+          !userText);
+
       const hasCompactInventoryArray =
         !isBulkImportMode &&
+        !isChecklistImportCommand &&
         !isPhotoMatching &&
         Array.isArray(inventoryContext) &&
         inventoryContext.length > 0;
       const hasCompactPipeTable =
         !isBulkImportMode &&
+        !isChecklistImportCommand &&
         !isPhotoMatching &&
         (hasCompactInventoryArray ||
           (typeof resolvedContext?.compactPipeTable === 'string' &&
@@ -541,7 +557,7 @@ export function createAiChatRouter(): express.Router {
         ? appContext.recentReferencedItems
         : [];
       const recentItemsSection =
-        rawRecentItems.length > 0
+        rawRecentItems.length > 0 && !isChecklistImportCommand
           ? `\n[รายการที่เพิ่งกล่าวถึงหรือดำเนินการล่าสุด (Recent Referenced Items — ใช้จับคู่คำสรรพนาม "ตัวพวกนั้น", "ตัวเมื่อกี้", "รายการที่บอกไป")]:\n` +
             rawRecentItems
               .slice(0, 30)
@@ -556,29 +572,31 @@ export function createAiChatRouter(): express.Router {
 
       const compactContextObj = isBulkImportMode
         ? { channelName: activeWard, mode: 'BULK_IMPORT_EQUIPMENT' }
+        : isChecklistImportCommand
+        ? { channelName: activeWard, mode: 'CHECKLIST_IMPORT', currentView: appContext?.currentRoute || '' }
         : compactInventoryForPrompt(resolvedContext);
       const compactLiveContextStr = JSON.stringify(compactContextObj).slice(0, 2600);
       const equipmentCatalog =
-        isBulkImportMode || hasCompactPipeTable ? [] : extractEquipmentCatalog(resolvedContext);
+        isBulkImportMode || isChecklistImportCommand || hasCompactPipeTable ? [] : extractEquipmentCatalog(resolvedContext);
       const eqLimit = parsedAttachmentParts.length > 0 || isPhotoMatching ? 24000 : 12000;
       const equipmentCatalogStr =
         equipmentCatalog.length > 0
           ? JSON.stringify(equipmentCatalog).slice(0, eqLimit)
           : '';
       const drugsCatalog =
-        isBulkImportMode || hasCompactPipeTable ? [] : extractDrugsCatalog(resolvedContext);
+        isBulkImportMode || isChecklistImportCommand || hasCompactPipeTable ? [] : extractDrugsCatalog(resolvedContext);
       const drugsCatalogStr =
         drugsCatalog.length > 0 ? JSON.stringify(drugsCatalog).slice(0, 14000) : '';
       const bagsCatalog =
-        isBulkImportMode || hasCompactPipeTable ? [] : extractEmergencyCatalog(resolvedContext, 'bags');
+        isBulkImportMode || isChecklistImportCommand || hasCompactPipeTable ? [] : extractEmergencyCatalog(resolvedContext, 'bags');
       const bagsCatalogStr =
         bagsCatalog.length > 0 ? JSON.stringify(bagsCatalog).slice(0, 10000) : '';
       const cartsCatalog =
-        isBulkImportMode || hasCompactPipeTable ? [] : extractEmergencyCatalog(resolvedContext, 'carts');
+        isBulkImportMode || isChecklistImportCommand || hasCompactPipeTable ? [] : extractEmergencyCatalog(resolvedContext, 'carts');
       const cartsCatalogStr =
         cartsCatalog.length > 0 ? JSON.stringify(cartsCatalog).slice(0, 10000) : '';
       const ambulancesCatalog =
-        isBulkImportMode || hasCompactPipeTable ? [] : extractEmergencyCatalog(resolvedContext, 'ambulances');
+        isBulkImportMode || isChecklistImportCommand || hasCompactPipeTable ? [] : extractEmergencyCatalog(resolvedContext, 'ambulances');
       const ambulancesCatalogStr =
         ambulancesCatalog.length > 0 ? JSON.stringify(ambulancesCatalog).slice(0, 8000) : '';
 
@@ -674,9 +692,37 @@ ${equipmentCatalogStr ? `[รายการครุภัณฑ์ปัจจ
    "ตรวจพบตัวเลขและจับคู่รูปภาพเครื่องมือแพทย์ได้ X จาก Y รูปเรียบร้อยแล้วค่ะ ✨🌸 พี่พยาบาลสามารถตรวจสอบและกดบันทึกได้เลยนะคะ"
 5. ฟิลด์ choices ให้แนะนำปุ่มลัด เช่น ["💾 บันทึกรูปภาพทั้งหมด", "🔍 เช็กครุภัณฑ์ที่ยังขาดรูป", "🏥 เปิดดูหน้าครุภัณฑ์"]`;
 
+      const checklistImportInstruction = `คุณคือ 'น้องออร่า (AURA)' AI ผู้เชี่ยวชาญการอ่านเอกสารและใบตรวจเช็กพยาบาลวิสัญญี (วันปัจจุบัน: ${todayBEDmy} พ.ศ. ${todayBEYear} / ค.ศ. ${todayIso} | วอร์ด: ${activeWard})${wardMemorySection}
+
+[กฎเหล็ก Orientation-Agnostic OCR (บังคับ 100%)]
+- รูปภาพที่แนบมาอาจวางตะแคงซ้าย ตะแคงขวา หรือกลับหัว ให้ประมวลผลและอ่านข้อความในตารางตามแนวตัวหนังสือจริงโดยอัตโนมัติ ห้ามปฏิเสธการอ่านหรือไล่ให้ผู้ใช้ไปหมุนภาพเองเด็ดขาด!
+
+[กฎการสกัดข้อมูลแบบ Best-Effort & Auto-Action]
+1. อ่านข้อความทุกแถวจาก **ทุกแผ่นภาพที่แนบมาทั้งหมด** (${parsedAttachmentParts.length} แผ่น) ตามลำดับบนลงล่างและซ้ายไปขวา ห้ามข้ามแผ่นหรือข้ามบรรทัด
+2. **ห้ามปฏิเสธทั้งแผ่น** หากบางช่องว่าง ไม่มีจำนวน ไม่มีวันหมดอายุ หรืออ่านไม่ชัดบางจุด — ให้สกัดทุกรายการที่พออ่านได้ออกมาทั้งหมด:
+   - \`name\`: ชื่อยา สารน้ำ เวชภัณฑ์ หรืออุปกรณ์ (รวมขนาด/เบอร์/ความแรง เช่น Adrenaline 1 mg/ml, ET tube No. 7.5)
+   - \`expected\`: จำนวนมาตรฐานตามตาราง (หากในช่องว่างหรือไม่ระบุ ให้ใส่ \`"1"\`)
+   - \`actual\` และ \`qty\`: จำนวนจริงที่ตรวจนับได้ (หากมีติ๊กถูก ✓ หรือไม่มีเลข ให้เท่ากับ \`expected\` หรือ \`"1"\`)
+   - \`unit\`: หน่วยนับถ้าเห็นในตาราง (เช่น หลอด, ขวด, ชิ้น)
+   - \`groupName\`: ชื่อหัวข้อกลุ่ม/ชั้นวางในตารางถ้ามี
+   - \`exp\`: วันหมดอายุแปลงเป็น ค.ศ. \`YYYY-MM-DD\` เสมอ! **แปลงปี พ.ศ. 2 หลักอัตโนมัติ**: \`69\` -> \`2569\` -> \`2026\`, \`70\` -> \`2570\` -> \`2027\`, \`71\` -> \`2571\` -> \`2028\`, \`72\` -> \`2572\` -> \`2029\` (เช่น 08/70 -> "2027-08-01", 15/3/71 -> "2028-03-15", ธ.ค. 69 -> "2026-12-01") หากไม่พบวันหมดอายุให้ใส่ \`"-"\`
+   - \`status\`: \`"EXPIRED"\` ถ้าหมดอายุ, \`"INCOMPLETE"\` ถ้ามีหมายเหตุขาด/ชำรุด/หมด, มิฉะนั้น \`"COMPLETE"\`
+3. **เลือก Action & หมวดเป้าหมายอัตโนมัติ (Auto-Action):**
+   - หมวดหมู่เป้าหมาย (\`targetCategory\`):
+     * คำสั่งมี รถฉุกเฉิน / ในรถ / เข้ารถ / ใส่รถ / cart (ไม่ใช่รถพยาบาล) -> \`"cart"\`
+     * คำสั่งมี รถพยาบาล / ambulance -> \`"ambulance"\`
+     * คำสั่งมี กระเป๋า / ในเป๋า / เข้ากระเป๋า / bag -> \`"bag"\`
+     * คำสั่งมี คลังยา / ยา / drug -> \`"drug"\`
+     * คำสั่งมี ครุภัณฑ์ / OR / equipment -> \`"equipment"\`
+     * หากสั่งลอยๆ เช่น "อัปเดตตามนี้" ให้วิเคราะห์จากหัวตารางหรือชื่อรายการในภาพเพื่อเลือก \`"bag"\` | \`"cart"\` | \`"ambulance"\` | \`"drug"\` | \`"equipment"\`
+   - ตั้ง \`action.type = "DIRECT_CATEGORY_IMPORT"\` และ \`action.directSave = true\` เสมอเมื่อผู้ใช้สั่งนำเข้า/แอด/เอาใส่/เพิ่มเข้า/อัปเดต (หรือใช้ \`AUTO_FILL_CHECKS\` พร้อม \`directSave: true\` หากสแกนตรวจเช็กตามใบ)
+   - ส่งรายการทั้งหมดใส่ใน \`action.checklistItems\` (ไม่จำเป็นต้องซ้ำลงใน \`action.items\` เพื่อประหยัดพื้นที่และให้สกัดได้ครบทุกแผ่น)
+4. ในฟิลด์ \`reply\`: ตอบสรุปภาษาไทยสุภาพสไตล์น้องออร่า แสดงวันที่เป็น **ปี พ.ศ. (+543)** เสมอ และห้ามแสดงปี ค.ศ. ให้ผู้ใช้เห็นเด็ดขาด!`;
+
       const systemInstruction = isBulkImportMode
         ? `คุณคือระบบ OCR วิเคราะห์เอกสารราชการ "ทะเบียนรายการครุภัณฑ์" ความแม่นยำระดับคลินิก
 หน้าที่ของคุณคือสกัดทุกแถวจากภาพตาราง "ทะเบียนรายการครุภัณฑ์" ออกมาเป็น JSON ตาม Schema ที่กำหนด (action.type = "BULK_IMPORT_EQUIPMENT")
+รูปภาพที่แนบมาอาจวางตะแคงซ้าย ตะแคงขวา หรือกลับหัว ให้ประมวลผลและอ่านข้อความในตารางตามแนวตัวหนังสือจริงโดยอัตโนมัติ ห้ามปฏิเสธการอ่านหรือไล่ให้ผู้ใช้ไปหมุนภาพเองเด็ดขาด
 
 [กฎเหล็ก 5 ข้อสำหรับการอ่านทะเบียนครุภัณฑ์ (100% Strict Table OCR)]
 1. ตรวจสอบทิศทางภาพก่อนอ่าน (Orientation Alignment):
@@ -714,6 +760,8 @@ ${equipmentCatalogStr ? `[รายการครุภัณฑ์ปัจจ
    - ส่ง action: { "type": "BULK_IMPORT_EQUIPMENT", "equipmentItems": [...] }, reply เป็นข้อความสั้น 1 บรรทัด (เช่น "อ่านสำเร็จ X รายการ") และ choices: []`
         : isPhotoMatching
         ? photoMatchingInstruction
+        : isChecklistImportCommand
+        ? checklistImportInstruction
         : `คุณคือ 'น้องออร่า (AURA)' Unified AI Agent อัจฉริยะประจำระบบ Anesthesia Care (วันปัจจุบัน: ${todayBEDmy} พ.ศ. ${todayBEYear} / ค.ศ. ${todayIso})
 คุณสามารถควบคุมและจัดการได้ **ทุกฟังก์ชันในแอปพลิเคชันอย่างแท้จริง** ครอบคลุมทั้ง 4+1 หมวดหมู่หลัก (💊 คลังยา & สารน้ำ [drug], 🎒 กระเป๋าฉุกเฉิน [bag], 🚨 รถฉุกเฉิน [cart], 🚑 รถพยาบาลฉุกเฉิน [ambulance], 🏥 ครุภัณฑ์ห้องผ่าตัด OR [equipment]) รวมถึงรายงาน PDF, Google Sheets, เพื่อนในวอร์ด, ธีม Dark/Light, ถังขยะ Recovery และระบบหลังบ้าน Admin Center!
 
@@ -745,11 +793,12 @@ ${ambulancesCatalogStr ? `\n[รถพยาบาลฉุกเฉิน (ambu
 ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจจุบันในระบบ (context.equipment — ${equipmentCatalog.length} รายการ)]\n${equipmentCatalogStr}` : ''}
 
 [โหมดประมวลผลรูปภาพ/เอกสารแนบ (Multimodal — รองรับภาพตะแคง 90/180/270° และหลายแผ่น)]
+รูปภาพที่แนบมาอาจวางตะแคงซ้าย ตะแคงขวา หรือกลับหัว ให้ประมวลผลและอ่านข้อความในตารางตามแนวตัวหนังสือจริงโดยอัตโนมัติ ห้ามปฏิเสธการอ่านหรือไล่ให้ผู้ใช้ไปหมุนภาพเองเด็ดขาด!
 ดูคำสั่งของผู้ใช้ร่วมกับภาพที่แนบมา:
 1) **นำเข้าครุภัณฑ์จากตารางทะเบียน (BULK_IMPORT_EQUIPMENT)**: เมื่อผู้ใช้สั่งนำเข้า/แอดเข้าครุภัณฑ์ -> สกัด 13 ฟิลด์ครบทุกแถวห้ามข้าม
 2) **สแกนตาราง/ใบตรวจเช็กเข้าหมวด bag / cart / drug / ambulance / equipment (DIRECT_CATEGORY_IMPORT หรือ AUTO_FILL_CHECKS)**:
-   - อ่านตารางแนวตั้ง/แนวนอน/กลับหัว/หลายหน้า สกัดทุกรายการลง \`checklistItems\` พร้อมระบุ \`targetCategory\` ("bag"|"cart"|"drug"|"ambulance"|"equipment") และ \`targetLocation\`
-   - หากผู้ใช้สั่งให้ "บันทึกเข้า...", "นำเข้าหมวด...", "อัปเดตลงกระเป๋า/รถ/คลังยาเลย", "แอดทั้งหมดนี้เข้า..." ให้ตั้ง \`action.type = "DIRECT_CATEGORY_IMPORT"\` และ \`directSave: true\` เพื่อบันทึกเข้าฐานข้อมูลจริงทันที! (หากเป็นการสแกนตรวจเช็กทั่วไปใช้ \`AUTO_FILL_CHECKS\` และ \`directSave: true\` หากสั่งให้ลงข้อมูลเลย)
+   - อ่านตารางทุกแผ่นแบบ Best-Effort สกัดทุกรายการที่พออ่านได้ลง \`checklistItems\` พร้อมระบุ \`targetCategory\` ("bag"|"cart"|"drug"|"ambulance"|"equipment") และ \`targetLocation\` (ห้ามปฏิเสธทั้งแผ่นหากบางช่องว่าง, แปลง พ.ศ. 2 หลัก 69/70/71/72 -> 2569/2570/2571/2572 -> 2026/2027/2028/2029)
+   - หากผู้ใช้สั่งให้ "เอาใส่ในรถ", "แอดเข้ารถ", "เพิ่มเข้ากระเป๋า", "อัปเดตตามนี้", "บันทึกเข้า...", "นำเข้าหมวด..." ให้ตั้ง \`action.type = "DIRECT_CATEGORY_IMPORT"\` และ \`directSave: true\` เพื่อบันทึกเข้าฐานข้อมูลจริงทันที!
 3) **จับคู่/แนบรูปภาพถ่ายเข้าครุภัณฑ์หรือยา/อุปกรณ์ (ATTACH_EQUIPMENT_PHOTOS / MATCH_EQUIPMENT_PHOTOS / ATTACH_ITEM_PHOTOS)**:
    - รูปเครื่องมือมีหมายเลข -> \`ATTACH_EQUIPMENT_PHOTOS\` / \`MATCH_EQUIPMENT_PHOTOS\`
    - รูปยา/อุปกรณ์ให้ใส่กับรายการตามชื่อหรือรายการที่ขาดรูป -> \`ATTACH_ITEM_PHOTOS\`
@@ -1338,7 +1387,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
           if (hasAttachments) {
             const primaryModel = 'gemini-2.5-flash';
             const fallbackModel = 'gemini-3.1-flash-lite';
-            const primaryAttemptMs = 55000;
+            const primaryAttemptMs = 75000;
             const fallbackAttemptMs = 45000;
 
             try {
@@ -1349,7 +1398,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
                   config: {
                     abortSignal: attemptSignal,
                     systemInstruction,
-                    maxOutputTokens: 16384,
+                    maxOutputTokens: 32768,
                     mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
                     responseMimeType: 'application/json',
                     responseSchema: chatResponseSchema,
@@ -1367,7 +1416,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
                   config: {
                     abortSignal: attemptSignal,
                     systemInstruction,
-                    maxOutputTokens: 16384,
+                    maxOutputTokens: 32768,
                     mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
                     responseMimeType: 'application/json',
                     responseSchema: chatResponseSchema,
@@ -1558,31 +1607,64 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
               ? parsed.action.items
               : [];
 
-            const normalizedChecklist = rawChecklistItems.map((it: any) => {
-              const rawStatus = String(it?.status || 'COMPLETE').toUpperCase();
-              const normStatus: 'COMPLETE' | 'INCOMPLETE' | 'EXPIRED' =
-                rawStatus.includes('EXPIRE')
-                  ? 'EXPIRED'
-                  : rawStatus.includes('INCOMPLETE') || rawStatus.includes('DEFECT') || rawStatus.includes('LOW')
-                  ? 'INCOMPLETE'
-                  : 'COMPLETE';
-              return {
-                name: String(it?.name || it?.itemName || '').trim(),
-                expected: String(it?.expected ?? it?.qty ?? '1').trim(),
-                actual: String(it?.actual ?? (normStatus === 'COMPLETE' ? it?.expected ?? it?.qty ?? '1' : '0')).trim(),
-                qty: String(it?.qty ?? it?.actual ?? it?.expected ?? '1').trim(),
-                unit: it?.unit ? String(it.unit).trim() : undefined,
-                groupName: it?.groupName ? String(it.groupName).trim() : undefined,
-                exp: String(it?.exp || '').trim(),
-                status: normStatus,
-                issue: String(it?.issue || '').trim(),
-              };
-            });
+            const normalizedChecklist = rawChecklistItems
+              .map((it: any) => {
+                const rawName = String(it?.name || it?.itemName || '').trim();
+                const rawStatus = String(it?.status || 'COMPLETE').toUpperCase();
+                const normStatus: 'COMPLETE' | 'INCOMPLETE' | 'EXPIRED' =
+                  rawStatus.includes('EXPIRE')
+                    ? 'EXPIRED'
+                    : rawStatus.includes('INCOMPLETE') || rawStatus.includes('DEFECT') || rawStatus.includes('LOW')
+                    ? 'INCOMPLETE'
+                    : 'COMPLETE';
+                const rawExp = String(it?.exp || '').trim();
+                const normalizedExp =
+                  rawExp && rawExp !== '-' ? normalizeServerExpDateToIso(rawExp) || rawExp : '-';
+                return {
+                  name: rawName,
+                  expected: String(it?.expected ?? it?.qty ?? '1').trim() || '1',
+                  actual:
+                    String(
+                      it?.actual ?? (normStatus === 'COMPLETE' ? it?.expected ?? it?.qty ?? '1' : '0')
+                    ).trim() || '1',
+                  qty: String(it?.qty ?? it?.actual ?? it?.expected ?? '1').trim() || '1',
+                  unit: it?.unit ? String(it.unit).trim() : undefined,
+                  groupName: it?.groupName ? String(it.groupName).trim() : undefined,
+                  exp: normalizedExp,
+                  status: normStatus,
+                  issue: String(it?.issue || '').trim(),
+                };
+              })
+              .filter((it: any) => it.name.length > 0);
+
+            const inferCatFromText = (txt: string, aiCat?: string): string => {
+              const qLower = `${txt} ${aiCat || ''}`.toLowerCase();
+              if (/รถพยาบาล|ambulance/.test(qLower)) return 'ambulance';
+              if (/รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/.test(txt.toLowerCase())) return 'cart';
+              if (/กระเป๋า|ในเป๋า|เข้ากระเป๋า|\bbag\b/.test(txt.toLowerCase())) return 'bag';
+              if (/คลังยา|หน้ายา|\bdrug\b/.test(txt.toLowerCase())) return 'drug';
+              if (/ครุภัณฑ์|ห้องผ่าตัด|\bequipment\b/.test(txt.toLowerCase())) return 'equipment';
+              const c = String(aiCat || '').toLowerCase();
+              if (/amb/.test(c)) return 'ambulance';
+              if (/cart|รถ/.test(c)) return 'cart';
+              if (/drug|ยา/.test(c)) return 'drug';
+              if (/eq|room|ครุ/.test(c)) return 'equipment';
+              if (/bag|เป๋า/.test(c)) return 'bag';
+              return 'bag';
+            };
+            const resolvedTargetCategory = inferCatFromText(
+              `${userText} ${String(parsed.action.targetLocation || '')}`,
+              parsed.action.targetCategory
+            );
 
             parsedAction = {
               type: actionType,
-              directSave: Boolean(parsed.action.directSave),
-              ...(parsed.action.targetCategory
+              directSave:
+                Boolean(parsed.action.directSave) ||
+                /เอาใส่|แอด|เพิ่มเข้า|นำเข้า|อัปเดต|อัพเดท|ใส่ใน|ลงระบบ/i.test(userText),
+              ...(actionType === 'DIRECT_CATEGORY_IMPORT' || actionType === 'AUTO_FILL_CHECKS'
+                ? { targetCategory: resolvedTargetCategory }
+                : parsed.action.targetCategory
                 ? { targetCategory: String(parsed.action.targetCategory).trim() }
                 : {}),
               ...(parsed.action.targetLocation
@@ -1672,6 +1754,148 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
           }
         } catch {
           // Keep cleaned plain text if not valid JSON
+        }
+      }
+
+      // Rescue Best-Effort OCR pass if attachment was a checklist/table import command and primary response returned empty items
+      const extractedChecklistCount = Array.isArray(parsedAction?.checklistItems)
+        ? parsedAction.checklistItems.length
+        : Array.isArray(parsedAction?.items)
+        ? parsedAction.items.length
+        : 0;
+      if (hasAttachments && isChecklistImportCommand && extractedChecklistCount === 0) {
+        try {
+          const rescueSchema = {
+            type: Type.OBJECT,
+            properties: {
+              targetCategory: {
+                type: Type.STRING,
+                description: 'cart, ambulance, bag, drug, หรือ equipment',
+              },
+              targetLocation: {
+                type: Type.STRING,
+                description: 'รถฉุกเฉิน, รถพยาบาลฉุกเฉิน, กระเป๋าฉุกเฉิน, คลังยา, หรือ ครุภัณฑ์',
+              },
+              items: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING },
+                    expected: { type: Type.STRING },
+                    actual: { type: Type.STRING },
+                    unit: { type: Type.STRING },
+                    groupName: { type: Type.STRING },
+                    exp: { type: Type.STRING },
+                    status: { type: Type.STRING },
+                  },
+                  required: ['name'],
+                },
+              },
+            },
+            required: ['items'],
+          };
+
+          const rescuePrompt = `รูปภาพที่แนบมาอาจวางตะแคงซ้าย ตะแคงขวา หรือกลับหัว ให้ประมวลผลและอ่านข้อความในตารางตามแนวตัวหนังสือจริงโดยอัตโนมัติ ห้ามปฏิเสธการอ่านหรือไล่ให้ผู้ใช้ไปหมุนภาพเองเด็ดขาด
+
+คำสั่งผู้ใช้: "${userText || 'สแกนตารางนำเข้าข้อมูล'}"
+ให้สกัดรายการยา/เวชภัณฑ์/อุปกรณ์ **ทุกแถวที่พออ่านได้** จากทุกแผ่นภาพแบบ Best-Effort (ห้ามเว้นแผ่นและห้ามข้ามแถวแม้บางคอลัมน์ว่าง):
+- name: ชื่อรายการ (รวมขนาด/เบอร์/ความแรง)
+- expected / actual: จำนวนในตาราง (ถ้าว่างให้ใส่ "1")
+- exp: วันหมดอายุเป็น ค.ศ. YYYY-MM-DD (แปลง พ.ศ. 2 หลัก 69=2569=2026, 70=2570=2027, 71=2571=2028, 72=2572=2029) ถ้าไม่มีใส่ "-"
+- status: COMPLETE, INCOMPLETE หรือ EXPIRED`;
+
+          const rescueResp = await withAbortTimeout(65000, (rescueSignal) =>
+            aiClient.models.generateContent({
+              model: 'gemini-2.5-flash',
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    ...parsedAttachmentParts.flatMap((p) => [
+                      { text: `[IMAGE index=${p.index}]` },
+                      { inlineData: p.inlineData },
+                    ]),
+                    { text: rescuePrompt },
+                  ],
+                },
+              ],
+              config: {
+                abortSignal: rescueSignal,
+                maxOutputTokens: 32768,
+                mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+                responseMimeType: 'application/json',
+                responseSchema: rescueSchema,
+                thinkingConfig: { thinkingBudget: 0 },
+              },
+            })
+          );
+
+          const rescueRaw = stripMarkdownFences(rescueResp?.text || '{}');
+          const rescueMatch = rescueRaw.match(/\{[\s\S]*\}/);
+          const rescueJson = JSON.parse(rescueMatch ? rescueMatch[0] : rescueRaw);
+          const rescueRows = Array.isArray(rescueJson?.items) ? rescueJson.items : [];
+          const cleanRescueRows = rescueRows
+            .map((it: any) => {
+              const nameStr = String(it?.name || '').trim();
+              if (!nameStr) return null;
+              const rawExp = String(it?.exp || '').trim();
+              const normExp =
+                rawExp && rawExp !== '-' ? normalizeServerExpDateToIso(rawExp) || rawExp : '-';
+              const rawSt = String(it?.status || 'COMPLETE').toUpperCase();
+              const st: 'COMPLETE' | 'INCOMPLETE' | 'EXPIRED' = rawSt.includes('EXPIRE')
+                ? 'EXPIRED'
+                : rawSt.includes('INCOMPLETE') || rawSt.includes('DEFECT') || rawSt.includes('LOW')
+                ? 'INCOMPLETE'
+                : 'COMPLETE';
+              const expVal = String(it?.expected || it?.qty || '1').trim() || '1';
+              const actVal = String(it?.actual || expVal).trim() || expVal;
+              return {
+                name: nameStr,
+                expected: expVal,
+                actual: actVal,
+                qty: actVal,
+                unit: it?.unit ? String(it.unit).trim() : undefined,
+                groupName: it?.groupName ? String(it.groupName).trim() : undefined,
+                exp: normExp,
+                status: st,
+                issue: '',
+              };
+            })
+            .filter(Boolean) as any[];
+
+          if (cleanRescueRows.length > 0) {
+            const qLower = `${userText} ${String(rescueJson?.targetLocation || '')} ${String(
+              rescueJson?.targetCategory || ''
+            )}`.toLowerCase();
+            const rescueCat = /รถพยาบาล|ambulance/.test(qLower)
+              ? 'ambulance'
+              : /รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/.test(userText.toLowerCase()) ||
+                /cart|รถ/.test(String(rescueJson?.targetCategory || '').toLowerCase())
+              ? 'cart'
+              : /กระเป๋า|ในเป๋า|เข้ากระเป๋า|\bbag\b/.test(userText.toLowerCase()) ||
+                /bag|เป๋า/.test(String(rescueJson?.targetCategory || '').toLowerCase())
+              ? 'bag'
+              : /คลังยา|หน้ายา|\bdrug\b/.test(userText.toLowerCase()) ||
+                /drug|ยา/.test(String(rescueJson?.targetCategory || '').toLowerCase())
+              ? 'drug'
+              : /ครุภัณฑ์|ห้องผ่าตัด|\bequipment\b/.test(userText.toLowerCase()) ||
+                /eq|room|ครุ/.test(String(rescueJson?.targetCategory || '').toLowerCase())
+              ? 'equipment'
+              : 'bag';
+
+            parsedAction = {
+              type: 'DIRECT_CATEGORY_IMPORT',
+              directSave: true,
+              targetCategory: rescueCat,
+              targetLocation: String(rescueJson?.targetLocation || '').trim() || undefined,
+              checklistItems: cleanRescueRows,
+              items: cleanRescueRows,
+            };
+            replyText = `อ่านข้อมูลจากภาพเรียบร้อยแล้วค่ะ พบทั้งหมด ${cleanRescueRows.length} รายการ กำลังนำเข้าสู่ระบบให้นะคะ ✨🌸`;
+          }
+        } catch (rescueErr: any) {
+          console.info('[AuraChat] Rescue OCR pass note:', rescueErr?.message || rescueErr);
         }
       }
 

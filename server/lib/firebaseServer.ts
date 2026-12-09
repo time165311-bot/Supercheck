@@ -145,13 +145,13 @@ export function normalizeServerExpDateToIso(raw?: string | null): string {
 
   const normalizeYear = (y: number): number => {
     if (y >= 2400) return y - 543;
-    if (y >= 65 && y < 100) return 2500 + y - 543;
+    if (y >= 55 && y < 100) return 2500 + y - 543;
     if (y < 100) return 2000 + y;
     return y;
   };
 
   // YYYY-MM-DD (handles พ.ศ. e.g. 2570-08-01 -> 2027-08-01)
-  const isoMatch = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  const isoMatch = trimmed.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
   if (isoMatch) {
     const y = normalizeYear(parseInt(isoMatch[1], 10));
     const m = Math.min(12, Math.max(1, parseInt(isoMatch[2], 10)));
@@ -182,6 +182,32 @@ export function normalizeServerExpDateToIso(raw?: string | null): string {
     const y = normalizeYear(parseInt(ymMatch[1], 10));
     const m = Math.min(12, Math.max(1, parseInt(ymMatch[2], 10)));
     return `${y}-${String(m).padStart(2, '0')}-01`;
+  }
+
+  // Thai short/full month names e.g. "15 ม.ค. 70", "ส.ค. 2571", "ต.ค. 69"
+  const thaiMonths: Array<[RegExp, number]> = [
+    [/ม\.ค\.|มกราคม/, 1],
+    [/ก\.พ\.|กุมภาพันธ์/, 2],
+    [/มี\.ค\.|มีนาคม/, 3],
+    [/เม\.ย\.|เมษายน/, 4],
+    [/พ\.ค\.|พฤษภาคม/, 5],
+    [/มิ\.ย\.|มิถุนายน/, 6],
+    [/ก\.ค\.|กรกฎาคม/, 7],
+    [/ส\.ค\.|สิงหาคม/, 8],
+    [/ก\.ย\.|กันยายน/, 9],
+    [/ต\.ค\.|ตุลาคม/, 10],
+    [/พ\.ย\.|พฤศจิกายน/, 11],
+    [/ธ\.ค\.|ธันวาคม/, 12],
+  ];
+  for (const [rx, mNum] of thaiMonths) {
+    if (rx.test(trimmed)) {
+      const dmY = trimmed.match(/(\d{1,2})?\s*(?:ม\.ค\.|ก\.พ\.|มี\.ค\.|เม\.ย\.|พ\.ค\.|มิ\.ย\.|ก\.ค\.|ส\.ค\.|ก\.ย\.|ต\.ค\.|พ\.ย\.|ธ\.ค\.|มกราคม|กุมภาพันธ์|มีนาคม|เมษายน|พฤษภาคม|มิถุนายน|กรกฎาคม|สิงหาคม|กันยายน|ตุลาคม|พฤศจิกายน|ธันวาคม)\s*[-/.]?\s*(\d{2,4})/);
+      if (dmY && dmY[2]) {
+        const dNum = dmY[1] ? Math.min(31, Math.max(1, parseInt(dmY[1], 10))) : 1;
+        const yNum = normalizeYear(parseInt(dmY[2], 10));
+        return `${yNum}-${String(mNum).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+      }
+    }
   }
 
   // English Month names e.g. "EXP AUG 2027" or "JAN 27"

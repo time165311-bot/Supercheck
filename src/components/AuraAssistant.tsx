@@ -1960,7 +1960,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
         const prep = await prepareAttachmentForAura(imageFile, 2048, 0.88);
         preparedDataUrl = prep.dataUrl;
       } else {
-        preparedDataUrl = await compressImageToBase64(imageFile, 2048, 0.88, 1_200_000);
+        preparedDataUrl = await compressImageToBase64(imageFile, 2048, 0.88, 3_500_000);
       }
     } catch (e) {
       console.error('Compression error:', e);
@@ -3287,16 +3287,36 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           query.includes('ทะเบียนครุภัณฑ์') ||
           query.includes('ตารางครุภัณฑ์')) &&
           (/ครุภัณฑ์|นำเข้า|แอดเข้า/i.test(query))));
+    const isChecklistImportIntent =
+      activeAttachments.length > 0 &&
+      !isPhotoAttachIntent &&
+      !isBulkEquipmentTable &&
+      (pendingScanMode === 'audit-paper' ||
+        pendingScanMode === 'label' ||
+        activeAttachments.length >= 2 ||
+        /เอาใส่|แอด|เพิ่มเข้า|นำเข้า|อัปเดต|อัพเดท|ลงรถ|เข้ารถ|ในรถ|ใส่รถ|เข้ากระเป๋า|ในกระเป๋า|ในเป๋า|เข้าคลัง|คลังยา|รถพยาบาล|ใบตรวจ|เช็กยอด|เช็กลิส|ตาราง|สแกน|อ่าน|ทั้งหมด|ตามนี้|scan|audit|import/i.test(
+          query
+        ) ||
+        !trimmedInput);
 
     const compactAppContext = buildCompactAppContext(isPhotoAttachIntent);
     const fullInventoryContext = isPhotoAttachIntent ? buildFullChatInventoryContext() : null;
     const minimalInventoryContext =
-      !isBulkEquipmentTable && !isPhotoAttachIntent ? buildMinimalInventoryContext() : undefined;
+      !isBulkEquipmentTable && !isChecklistImportIntent && !isPhotoAttachIntent
+        ? buildMinimalInventoryContext()
+        : undefined;
 
     const requestContext = isBulkEquipmentTable
       ? {
           channelName: activeChannel?.name || 'คลินิกวิสัญญี (Master)',
           modeHint: 'BULK_IMPORT_EQUIPMENT',
+          ...compactAppContext,
+        }
+      : isChecklistImportIntent
+      ? {
+          channelName: activeChannel?.name || 'คลินิกวิสัญญี (Master)',
+          modeHint: 'CHECKLIST_IMPORT',
+          currentView,
           ...compactAppContext,
         }
       : isPhotoAttachIntent
@@ -3594,8 +3614,9 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       return;
     }
 
-    // 🔁 Sequential Batch Processing: when >1 attachment is queued, process 1 image per request in order with progress updates
-    if (processedAttachments.length > 1) {
+    // 🔁 Sequential Batch Processing for large batches (>5 files) or multi-page 13-col OR equipment registries;
+    // for 2-5 checklist/table sheets, send all together in one full-context Vision request so headers span across pages seamlessly.
+    if (processedAttachments.length > 1 && (isBulkEquipmentTable || processedAttachments.length > 5)) {
       const totalPages = processedAttachments.length;
       const queueSnap = onCaptureSnapshot?.('ก่อนนำเข้าข้อมูลหลายรูปภาพ');
       const progressMsgId = `queue_progress_${Date.now()}`;
@@ -3830,13 +3851,15 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                   : [];
               const rawCat = String(data.action.targetCategory || 'bag').toLowerCase();
               const resolvedDirectCat: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment' =
-                /drug|ยา/.test(rawCat)
-                  ? 'drug'
-                  : /amb|พยาบาล/.test(rawCat)
+                /รถพยาบาล|ambulance/i.test(query) || /amb|พยาบาล/.test(rawCat)
                   ? 'ambulance'
-                  : /cart|รถฉุกเฉิน/.test(rawCat)
+                  : /รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/i.test(query) || /cart|รถ/.test(rawCat)
                   ? 'cart'
-                  : /eq|room|ครุ/.test(rawCat)
+                  : /กระเป๋า|ในเป๋า|เข้ากระเป๋า|\bbag\b/i.test(query) || /bag|เป๋า/.test(rawCat)
+                  ? 'bag'
+                  : /คลังยา|ยา|\bdrug\b/i.test(query) || /drug|ยา/.test(rawCat)
+                  ? 'drug'
+                  : /ครุภัณฑ์|ห้องผ่าตัด|\beq\b|equipment/i.test(query) || /eq|room|ครุ/.test(rawCat)
                   ? 'equipment'
                   : 'bag';
               if (rawImport.length > 0) {
@@ -3868,7 +3891,17 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                   issue: it?.issue ? String(it.issue).trim() : undefined,
                 }));
                 autoFillItemsTotal.push(...mappedParsedItems);
-                if (
+                if (/รถพยาบาล|ambulance/i.test(query)) {
+                  autoFillCat = 'ambulance';
+                } else if (/รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/i.test(query)) {
+                  autoFillCat = 'cart';
+                } else if (/เป๋า|กระเป๋า|\bbag\b/i.test(query)) {
+                  autoFillCat = 'bag';
+                } else if (/ยา|\bdrug\b/i.test(query)) {
+                  autoFillCat = 'drug';
+                } else if (/ครุภัณฑ์|equipment/i.test(query)) {
+                  autoFillCat = 'equipment';
+                } else if (
                   data.action.targetCategory === 'cart' ||
                   data.action.targetCategory === 'drug' ||
                   data.action.targetCategory === 'bag' ||
@@ -3876,18 +3909,12 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                   data.action.targetCategory === 'equipment'
                 ) {
                   autoFillCat = data.action.targetCategory;
-                } else if (/รถ|cart/i.test(query)) {
-                  autoFillCat = 'cart';
-                } else if (/เป๋า|กระเป๋า|bag/i.test(query)) {
-                  autoFillCat = 'bag';
-                } else if (/ยา|drug/i.test(query)) {
-                  autoFillCat = 'drug';
-                } else if (/พยาบาล|ambulance/i.test(query)) {
-                  autoFillCat = 'ambulance';
                 }
                 const isUserDirectSaveIntent =
                   data.action.directSave === true ||
-                  /แอด|บันทึก|นำเข้า|อัปเดตลง|ใส่ใน/i.test(query);
+                  /เอาใส่|แอด|บันทึก|นำเข้า|อัปเดต|อัพเดท|เพิ่มเข้า|ใส่ใน|เอาเข้า|ลงระบบ|ลงตาราง|ลงเว็บ|import|save|update/i.test(
+                    query
+                  );
                 if (isUserDirectSaveIntent) {
                   directImportRequested = true;
                   directImportCat = autoFillCat;
@@ -4185,7 +4212,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
         }
 
         updateProgressBubble(
-          `⚠️ ไม่พบข้อมูลที่สามารถนำเข้าจากภาพทั้ง ${totalPages} แผ่นได้ค่ะ\n${pageStatusLogs.join('\n')}\n\nรบกวนตรวจสอบความคมชัดหรือกดหมุนภาพให้ตั้งตรงแล้วลองใหม่อีกครั้งนะคะ ✨`,
+          `⚠️ ยังอ่านข้อมูลจากภาพทั้ง ${totalPages} แผ่นได้ไม่ครบถ้วนในรอบนี้ค่ะ\n${pageStatusLogs.join('\n')}\n\nรบกวนลองถ่ายภาพให้เห็นข้อความชัดเจนขึ้นแล้วส่งใหม่อีกครั้งนะคะ ✨`,
           {
             suggestedChoices: ['🏥 เปิดดูหน้าครุภัณฑ์', '📋 สรุปส่งเวร (Shift Handover)'],
           }
@@ -4214,6 +4241,14 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
         abortControllerRef.current.abort('TIMEOUT');
       }
     }, timeoutMs);
+
+    if (processedAttachments.length > 0) {
+      setScanProgress({
+        current: 50,
+        total: 100,
+        text: `กำลังอ่านข้อมูลจากภาพความละเอียดสูง (${processedAttachments.length} แผ่น)...`,
+      });
+    }
 
     try {
       const res = await authorizedFetch('/api/ai/chat', {
@@ -4488,7 +4523,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           addMessage(
             'ai',
             data.text ||
-              'ไม่พบรายการครุภัณฑ์จากรูปตารางที่แนบมาค่ะ รบกวนกดหมุนรูปให้ตัวหนังสือตั้งตรงแล้วส่งใหม่อีกครั้งนะคะ ✨',
+              'ยังอ่านรายการครุภัณฑ์จากภาพได้ไม่ชัดเจนในรอบนี้ รบกวนลองถ่ายภาพให้เห็นข้อความชัดขึ้นแล้วส่งใหม่อีกครั้งนะคะ ✨',
             false,
             undefined,
             undefined,
@@ -4498,7 +4533,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
         return;
       }
 
-      // 📦 Direct Multi-Category Import from Single Image/PDF
+      // 📦 Direct Multi-Category Import from Single/Multi Image or PDF
       if (data.action?.type === 'DIRECT_CATEGORY_IMPORT' && onBatchImportToCategory) {
         const rawImport =
           Array.isArray(data.action.items) && data.action.items.length > 0
@@ -4508,13 +4543,15 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             : [];
         const rawCat = String(data.action.targetCategory || 'bag').toLowerCase();
         const resolvedCat: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment' =
-          /drug|ยา/.test(rawCat)
-            ? 'drug'
-            : /amb|พยาบาล/.test(rawCat)
+          /รถพยาบาล|ambulance/i.test(query) || /amb|พยาบาล/.test(rawCat)
             ? 'ambulance'
-            : /cart|รถฉุกเฉิน/.test(rawCat)
+            : /รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/i.test(query) || /cart|รถ/.test(rawCat)
             ? 'cart'
-            : /eq|room|ครุ/.test(rawCat)
+            : /กระเป๋า|ในเป๋า|เข้ากระเป๋า|\bbag\b/i.test(query) || /bag|เป๋า/.test(rawCat)
+            ? 'bag'
+            : /คลังยา|ยา|\bdrug\b/i.test(query) || /drug|ยา/.test(rawCat)
+            ? 'drug'
+            : /ครุภัณฑ์|ห้องผ่าตัด|\beq\b|equipment/i.test(query) || /eq|room|ครุ/.test(rawCat)
             ? 'equipment'
             : 'bag';
         if (rawImport.length > 0) {
@@ -4590,29 +4627,33 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           }));
           const rawCat = String(data.action.targetCategory || 'bag').toLowerCase();
           let resolvedDirectCat: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment' =
-            /drug|ยา/.test(rawCat)
-              ? 'drug'
-              : /amb|พยาบาล/.test(rawCat)
+            /amb|พยาบาล/.test(rawCat)
               ? 'ambulance'
-              : /cart|รถฉุกเฉิน/.test(rawCat)
+              : /cart|รถ/.test(rawCat)
               ? 'cart'
+              : /drug|ยา/.test(rawCat)
+              ? 'drug'
               : /eq|room|ครุ/.test(rawCat)
               ? 'equipment'
               : 'bag';
 
-          if (/รถ|cart/i.test(query)) {
-            resolvedDirectCat = 'cart';
-          } else if (/เป๋า|กระเป๋า|bag/i.test(query)) {
-            resolvedDirectCat = 'bag';
-          } else if (/ยา|drug/i.test(query)) {
-            resolvedDirectCat = 'drug';
-          } else if (/พยาบาล|ambulance/i.test(query)) {
+          if (/รถพยาบาล|ambulance/i.test(query)) {
             resolvedDirectCat = 'ambulance';
+          } else if (/รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/i.test(query)) {
+            resolvedDirectCat = 'cart';
+          } else if (/เป๋า|กระเป๋า|\bbag\b/i.test(query)) {
+            resolvedDirectCat = 'bag';
+          } else if (/ยา|\bdrug\b/i.test(query)) {
+            resolvedDirectCat = 'drug';
+          } else if (/ครุภัณฑ์|equipment/i.test(query)) {
+            resolvedDirectCat = 'equipment';
           }
 
           const isUserDirectSaveIntent =
             data.action.directSave === true ||
-            /แอด|บันทึก|นำเข้า|อัปเดตลง|ใส่ใน/i.test(query);
+            /เอาใส่|แอด|บันทึก|นำเข้า|อัปเดต|อัพเดท|เพิ่มเข้า|ใส่ใน|เอาเข้า|ลงระบบ|ลงตาราง|ลงเว็บ|import|save|update/i.test(
+              query
+            );
 
           if (isUserDirectSaveIntent && onBatchImportToCategory) {
             setDbActionStatus('กำลังบันทึกรายการเข้าหมวดหมู่...');
@@ -6536,6 +6577,125 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
         setLiveProcessStep('done');
         notifyUnreadIfClosed();
       } else if (data.success && data.text) {
+        // Best-Effort client fallback: if attachments were checklist/table images but AI replied text without structured items, retry via readPaperChecklistOnly
+        const imageAtts = processedAttachments.filter((a) => !a.isPdf && a.dataUrl);
+        if (isChecklistImportIntent && imageAtts.length > 0) {
+          const collectedPaperRows: any[] = [];
+          let detectedPaperLocation = '';
+          for (const att of imageAtts) {
+            try {
+              const paperRes = await readPaperChecklistOnly(att.dataUrl);
+              if (Array.isArray(paperRes.parsedItems) && paperRes.parsedItems.length > 0) {
+                collectedPaperRows.push(...paperRes.parsedItems);
+                if (!detectedPaperLocation && paperRes.targetLocation) {
+                  detectedPaperLocation = paperRes.targetLocation;
+                }
+              }
+            } catch {
+              // ignore individual sheet rescue errors
+            }
+          }
+
+          if (collectedPaperRows.length > 0) {
+            const locHint = `${query} ${detectedPaperLocation}`.toLowerCase();
+            const rescuedCat: 'bag' | 'cart' | 'ambulance' | 'drug' =
+              /รถพยาบาล|ambulance/.test(locHint)
+                ? 'ambulance'
+                : /รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b|รถ/.test(query.toLowerCase()) ||
+                  /รถฉุกเฉิน/.test(detectedPaperLocation)
+                ? 'cart'
+                : /คลังยา|ยา|\bdrug\b/.test(locHint)
+                ? 'drug'
+                : 'bag';
+            const isDirectSaveCmd =
+              /เอาใส่|แอด|บันทึก|นำเข้า|อัปเดต|อัพเดท|เพิ่มเข้า|ใส่ใน|เอาเข้า|ลงระบบ|ลงตาราง|ลงเว็บ|import|save|update/i.test(
+                query
+              );
+
+            if (isDirectSaveCmd && onBatchImportToCategory) {
+              setDbActionStatus('กำลังบันทึกรายการเข้าหมวดหมู่...');
+              try {
+                const importRes = await onBatchImportToCategory({
+                  targetCategory: rescuedCat,
+                  items: collectedPaperRows,
+                });
+                if (importRes.success) {
+                  setLiveProcessStep('done');
+                  const importAllLines = collectedPaperRows.map((it: any, idx: number) => {
+                    const expBe = it?.exp && it.exp !== '-' ? formatAnyExpDisplayBE(String(it.exp)) || String(it.exp) : '';
+                    return `${idx + 1}. **${it.name}** (${it.actual || it.expected || '1'})${expBe ? ` · EXP ${expBe}` : ''}`;
+                  });
+                  const importCriticalLines = collectedPaperRows
+                    .filter((it: any) => {
+                      const days = it?.exp && it.exp !== '-' ? diffDaysFromBangkokToday(String(it.exp)) : null;
+                      return days !== null && days <= 90;
+                    })
+                    .map((it: any) => {
+                      const expBe = formatAnyExpDisplayBE(String(it.exp)) || String(it.exp);
+                      const days = diffDaysFromBangkokToday(String(it.exp)) ?? 0;
+                      return `• **${it.name}** — EXP ${expBe} (${days < 0 ? '🔴 หมดอายุแล้ว!' : `🟡 อีก ${days} วัน`})`;
+                    });
+                  const concise = formatConciseBatchSummary({
+                    header: `✅ บันทึกรายการจากภาพ (${imageAtts.length} แผ่น) เข้าหมวด **${importRes.categoryLabel}** เรียบร้อยแล้วค่ะ ✨🌸\n• เพิ่มใหม่ ${importRes.importedCount} รายการ · อัปเดต ${importRes.updatedCount} รายการ`,
+                    allLines: importAllLines,
+                    criticalLines: importCriticalLines,
+                  });
+                  addMessage(
+                    'ai',
+                    concise.text,
+                    true,
+                    undefined,
+                    undefined,
+                    currentChoices || ['สรุปความพร้อมทั้งวอร์ด', 'เปิดพรีวิวรายงาน PDF'],
+                    {
+                      undoSnapshot: importRes.snapshot,
+                      actionMeta: resolveNavigateActionMeta(importRes.targetCategory),
+                      sources: groundingSources,
+                      dbSaved: true,
+                      detailTitle: concise.detailTitle,
+                      detailLines: concise.detailLines,
+                    }
+                  );
+                  return;
+                }
+              } finally {
+                setDbActionStatus(null);
+              }
+            }
+
+            const completeCount = collectedPaperRows.filter((i: any) => i.status === 'COMPLETE').length;
+            const diffItems = collectedPaperRows.filter((i: any) => i.status !== 'COMPLETE');
+            setLiveProcessStep('done');
+            addMessage(
+              'ai',
+              `อ่านใบตรวจเช็กครบ ${imageAtts.length} แผ่นเรียบร้อยแล้วค่ะ (ทั้งหมด ${collectedPaperRows.length} รายการ) สามารถกดยืนยันลงข้อมูลเข้าเว็บด้านล่างได้เลยนะคะ ✨🌸`,
+              true,
+              undefined,
+              undefined,
+              currentChoices || ['📋 สรุปส่งเวร (Shift Handover)', '🚗 ตรวจเช็กรถฉุกเฉิน', '💼 ตรวจเช็กกระเป๋าฉุกเฉิน'],
+              {
+                parsedItems: collectedPaperRows,
+                targetCategory: rescuedCat,
+                targetLocation:
+                  detectedPaperLocation ||
+                  (rescuedCat === 'cart' ? 'รถฉุกเฉิน' : rescuedCat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : rescuedCat === 'drug' ? 'คลังยา' : 'กระเป๋าฉุกเฉิน'),
+                actionMeta: resolveNavigateActionMeta(rescuedCat),
+                diffSummary: {
+                  total: collectedPaperRows.length,
+                  completeCount,
+                  diffCount: diffItems.length,
+                  restockCount: diffItems.length,
+                },
+                diffItems,
+                restockItems: diffItems,
+                sources: groundingSources,
+              }
+            );
+            notifyUnreadIfClosed();
+            return;
+          }
+        }
+
         setLiveProcessStep('done');
         addMessage('ai', data.text, false, undefined, undefined, currentChoices, { sources: groundingSources });
         notifyUnreadIfClosed();

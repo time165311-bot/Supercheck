@@ -13,7 +13,7 @@ export const rotateImageDegrees = (input: File | string, degrees: number = 180):
         }
 
         console.log(`[RotateImage] Rotating image by ${degrees}deg. Original size: ${img.width}x${img.height}`);
-        const MAX_SIZE = 1600;
+        const MAX_SIZE = 2048;
         let width = img.width;
         let height = img.height;
 
@@ -43,7 +43,7 @@ export const rotateImageDegrees = (input: File | string, degrees: number = 180):
         ctx.rotate((normDeg * Math.PI) / 180);
         ctx.drawImage(img, -width / 2, -height / 2, width, height);
 
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
+        resolve(canvas.toDataURL('image/jpeg', 0.86));
       };
       img.onerror = () => resolve(typeof input === 'string' ? input : '');
       img.src = src;

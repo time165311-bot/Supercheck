@@ -28,7 +28,7 @@ import { CheckItemState, ListConfig, EquipmentItem } from '../types';
 import { EditItemModal, SubExpField } from './EditItemModal';
 import { MinimalExpiryDatePicker, formatDisplayDmy } from './MinimalExpiryDatePicker';
 import { getWednesdaysInfoForMonth } from '../utils/wednesdayUtils';
-import { normalizeExpDateToIso } from '../utils/dateUtils';
+import { formatAnyExpDisplayBE, normalizeExpDateToIso } from '../utils/dateUtils';
 import { compressImageForFirestore } from '../utils/helpers';
 import { useHistoryLayer } from '../hooks/useNavigationHistory';
 import { DEFAULT_LISTS } from '../constants/initialData';
@@ -44,6 +44,7 @@ import {
   sanitizeItemName,
   sortItemsNaturally,
   matchMedicalItemName,
+  findMatchingSubItemIndex,
 } from '../utils/itemUtils';
 import { isValidInventoryItem } from '../utils/inventoryStats';
 export type { SubExpItemInfo as SubExpItem } from '../utils/itemUtils';
@@ -357,7 +358,10 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
   const [itemToEdit, setItemToEdit] = useState<EquipmentItem | null>(null);
 
   const handleOpenEditModal = (item: EquipmentItem) => {
-    setItemToEdit(item);
+    const key = (item as any).itemKey || item.id;
+    const liveExp = key ? checks[key]?.exp : undefined;
+    const mergedExp = liveExp && liveExp !== '-' && liveExp !== 'null' ? liveExp : item.exp;
+    setItemToEdit(mergedExp !== item.exp ? { ...item, exp: mergedExp } : item);
     setIsEditModalOpen(true);
   };
 
@@ -524,7 +528,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
         setSelectedGroup('all');
       }
       setSearchQuery('');
-      setItemToEdit(matched as any);
+      const liveExp = checks[matched.itemKey]?.exp;
+      const mergedExp = liveExp && liveExp !== '-' && liveExp !== 'null' ? liveExp : matched.exp;
+      setItemToEdit((mergedExp !== matched.exp ? { ...matched, exp: mergedExp } : matched) as any);
       setIsEditModalOpen(true);
     }
     onFocusItemHandledRef.current?.();
@@ -574,37 +580,51 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
     setInspectorQty(activeSelItem.qty !== undefined && activeSelItem.qty !== null ? String(activeSelItem.qty) : '1');
 
     let nextType: 'single' | 'sub_items' = 'single';
-    if (activeSelItem.checkType) nextType = activeSelItem.checkType;
-    else if ((activeSelItem.subItems && activeSelItem.subItems.length > 1) || (activeSelItem.subExps && activeSelItem.subExps.length > 1) || getItemSizes(activeSelItem as any).length > 1) {
+    if (
+      (activeSelItem.subItems && activeSelItem.subItems.length > 1) ||
+      (activeSelItem.subExps && activeSelItem.subExps.length > 1) ||
+      (activeSelItem.subItemQuantities && activeSelItem.subItemQuantities.length > 1) ||
+      getItemSizes(activeSelItem as any).length > 1
+    ) {
       nextType = 'sub_items';
+    } else if (activeSelItem.checkType) {
+      nextType = activeSelItem.checkType;
     }
     setInspectorCheckType(nextType);
 
-    const rawExp = String(activeSelCheckExp || activeSelItem.exp || '').trim();
+    const rawExp = String((activeSelCheckExp && activeSelCheckExp !== '-' && activeSelCheckExp !== 'null' ? activeSelCheckExp : activeSelItem.exp) || '').trim();
     const isoSingle = normalizeExpDateToIso(rawExp);
-    const isExplicitNoExp = !rawExp || rawExp === '-' || rawExp.toLowerCase() === 'no exp' || /ไม่มี/i.test(rawExp);
-    if (rawExp.includes(',') || rawExp.includes(':')) {
+    const isExplicitNoExp = rawExp === '-' || rawExp.toLowerCase() === 'no exp' || /ไม่มี|ไม่ระบุ/i.test(rawExp);
+    if (!rawExp || rawExp.includes(',') || rawExp.includes(':')) {
       setInspectorNoExp(false);
       setInspectorSingleExp('');
     } else {
       setInspectorNoExp(isExplicitNoExp || !isoSingle);
-      setInspectorSingleExp(isExplicitNoExp ? (rawExp === '-' || !rawExp ? '-' : rawExp) : (isoSingle || rawExp));
+      setInspectorSingleExp(isExplicitNoExp ? (rawExp || '-') : (isoSingle || rawExp));
     }
 
     // Build subExps list
-    const info = getItemSubItemsInfo(activeSelItem as any);
+    const info = getItemSubItemsInfo({
+      ...activeSelItem,
+      exp: rawExp || activeSelItem.exp,
+    } as any);
     if (info.isMulti) {
       setInspectorSubExps(
         info.subItems.map((se, idx) => {
           const rDate = (se.date || '').trim();
           const isoSub = normalizeExpDateToIso(rDate);
-          const isSubNoExp = se.hasNoExp === true && !isoSub ? true : !rDate || rDate === '-' || rDate.toLowerCase() === 'no exp' || /ไม่มี/i.test(rDate) || !isoSub;
+          const isExplicitSubNoExp =
+            (se.hasNoExp === true && !isoSub && (rDate === '' || rDate === '-' || rDate.toLowerCase() === 'no exp' || /ไม่มี|ไม่ระบุ/i.test(rDate))) ||
+            rDate === '-' ||
+            rDate.toLowerCase() === 'no exp' ||
+            /ไม่มี|ไม่ระบุ/i.test(rDate);
+          const isCustomNonDate = Boolean(rDate && !isoSub && !isExplicitSubNoExp);
           return {
             id: `sub_${idx}_${activeSelItem.itemKey}`,
             label: se.label,
-            date: isSubNoExp ? (rDate || '-') : isoSub,
+            date: isExplicitSubNoExp ? (rDate || '-') : isCustomNonDate ? rDate : isoSub,
             qty: se.qty,
-            hasNoExp: isSubNoExp,
+            hasNoExp: isExplicitSubNoExp || isCustomNonDate,
           };
         })
       );
@@ -625,6 +645,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
     activeSelItem?.unitText,
     activeSelItem?.exp,
     activeSelItem?.checkType,
+    activeSelItem?.subItems,
+    activeSelItem?.subExps,
+    activeSelItem?.subItemQuantities,
     activeSelCheckExp,
     groups,
   ]);
@@ -2149,7 +2172,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                   onClick={(e) => e.stopPropagation()}
                                 >
                                   <MinimalExpiryDatePicker
-                                    value={isIsoDateExp ? cleanExp : ''}
+                                    value={normalizeExpDateToIso(cleanExp) || (isIsoDateExp ? cleanExp : '')}
                                     onChange={(val) => onUpdateNote(item.itemKey, val ? `EXP:${val}` : 'EXP:-')}
                                     onClear={() => {
                                       onUpdateNote(item.itemKey, 'EXP:-');
@@ -2190,7 +2213,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                   title="แตะเพื่อแก้ไขวันหมดอายุ (EXP)"
                                 >
                                   {hasValidExp
-                                    ? `EXP ${normalizeExpDateToIso(cleanExp) ? formatDisplayDmy(normalizeExpDateToIso(cleanExp)) : cleanExp}`
+                                    ? `EXP ${formatAnyExpDisplayBE(cleanExp) || (normalizeExpDateToIso(cleanExp) ? formatDisplayDmy(normalizeExpDateToIso(cleanExp)) : cleanExp)}`
                                     : '+ EXP'}
                                 </button>
                               )
@@ -2319,50 +2342,72 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     </div>
 
                     {/* Collapsible Sub-Items Reference List (Read-Only Spec/EXP Preview — No per-sub-item check buttons) */}
-                    {hasMultipleSubItems && isExpanded && (
-                      <div
-                        data-subitems-key={item.itemKey}
-                        className="grid grid-cols-1 gap-1 pt-1.5 border-t border-slate-100 dark:border-white/10"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {subItems.map((subLabel, sIdx) => {
-                          const subInfo = getItemSubItemsInfo(item);
-                          const subQty = subInfo.quantities[sIdx] || 1;
-                          const matchedSubExp = (
-                            subExps[sIdx]?.date ||
-                            subExps.find((s) => s.label?.includes(subLabel))?.date ||
-                            ''
-                          ).trim();
-                          const hasSubExp = Boolean(
-                            matchedSubExp &&
-                            matchedSubExp !== '-' &&
-                            !/^no\s*exp$/i.test(matchedSubExp)
-                          );
+                    {hasMultipleSubItems && isExpanded && (() => {
+                      const subInfo = getItemSubItemsInfo({
+                        ...item,
+                        exp: cleanExp || item.exp,
+                      } as any);
+                      return (
+                        <div
+                          data-subitems-key={item.itemKey}
+                          className="grid grid-cols-1 gap-1 pt-1.5 border-t border-slate-100 dark:border-white/10"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {subItems.map((subLabel, sIdx) => {
+                            const subQty = subInfo.quantities[sIdx] || 1;
+                            const matchedSubIdx =
+                              subExps.length > 0
+                                ? findMatchingSubItemIndex(subExps.map((s) => s.label), subLabel)
+                                : -1;
+                            const matchedInfoIdx =
+                              subInfo.subItems.length > 0
+                                ? findMatchingSubItemIndex(subInfo.subItems.map((s) => s.label), subLabel)
+                                : -1;
+                            const matchedSubExp = String(
+                              (matchedSubIdx >= 0 ? subExps[matchedSubIdx]?.date : undefined) ??
+                              (matchedInfoIdx >= 0 ? subInfo.subItems[matchedInfoIdx]?.date : undefined) ??
+                              subExps[sIdx]?.date ??
+                              subInfo.subItems[sIdx]?.date ??
+                              ''
+                            ).trim();
+                            const hasSubExp = Boolean(
+                              matchedSubExp &&
+                              matchedSubExp !== '-' &&
+                              !/^no\s*exp$/i.test(matchedSubExp) &&
+                              !/ไม่มี|ไม่ระบุ/i.test(matchedSubExp)
+                            );
+                            const formattedSubExp = hasSubExp
+                              ? formatAnyExpDisplayBE(matchedSubExp) ||
+                                (normalizeExpDateToIso(matchedSubExp)
+                                  ? formatDisplayDmy(normalizeExpDateToIso(matchedSubExp))
+                                  : matchedSubExp)
+                              : '';
 
-                          return (
-                            <div
-                              key={sIdx}
-                              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 flex items-center justify-between gap-2 bg-slate-50 dark:bg-[#282A2C]"
-                            >
-                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                                <span className="font-bold text-xs text-slate-800 dark:text-[#E3E3E3] truncate" title={subLabel}>
-                                  {subLabel}
-                                </span>
-                                {hasSubExp && (
-                                  <span className="text-[10px] text-rose-600 dark:text-[#F28B82] font-semibold truncate tabular-nums">
-                                    · {normalizeExpDateToIso(matchedSubExp) ? formatDisplayDmy(normalizeExpDateToIso(matchedSubExp)) : matchedSubExp}
+                            return (
+                              <div
+                                key={sIdx}
+                                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 flex items-center justify-between gap-2 bg-slate-50 dark:bg-[#282A2C]"
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                  <span className="font-bold text-xs text-slate-800 dark:text-[#E3E3E3] truncate" title={subLabel}>
+                                    {subLabel}
                                   </span>
-                                )}
-                              </div>
+                                  {formattedSubExp && (
+                                    <span className="text-[10px] text-rose-600 dark:text-[#F28B82] font-semibold truncate tabular-nums">
+                                      · {formattedSubExp}
+                                    </span>
+                                  )}
+                                </div>
 
-                              <span className="text-[10px] font-bold text-slate-500 dark:text-[#8E918F] tabular-nums shrink-0">
-                                x{subQty}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                                <span className="text-[10px] font-bold text-slate-500 dark:text-[#8E918F] tabular-nums shrink-0">
+                                  x{subQty}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
 
                     {/* O2 Tank PSI Input */}
                     {isO2Tank && (() => {
