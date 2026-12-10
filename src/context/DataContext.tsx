@@ -49,6 +49,7 @@ import {
   checkWardExistsInFirebase,
   migrateWardCodeInFirebase,
   saveWardMemberRole,
+  getIsQuotaExceeded,
 } from '../services/firebase';
 import { getChannelStorageKeys } from '../utils/helpers';
 import { logAuditEvent } from '../services/auditLogger';
@@ -98,7 +99,7 @@ export function sanitizeListsForChannel(
   const cloned: Record<'bag' | 'cart' | string, ListConfig> = JSON.parse(
     JSON.stringify(sourceLists || {})
   );
-  (['bag', 'cart', 'ambulance'] as const).forEach((catKey) => {
+  (['bag', 'cart'] as const).forEach((catKey) => {
     const cat = cloned[catKey];
     if (cat && cat.groups) {
       Object.keys(cat.groups).forEach((groupName) => {
@@ -132,13 +133,12 @@ export const DEFAULT_CHANNELS: WardChannel[] = [
 ];
 
 export interface ChannelData {
-  lists: Record<'bag' | 'cart' | 'ambulance' | string, ListConfig>;
+  lists: Record<'bag' | 'cart' | string, ListConfig>;
   globalChecks: Record<string, Record<string, CheckItemState>>;
   emergencyWeekDates: Record<string, Record<number, string>>;
   deletedItemIds?: string[];
   bagCleared?: boolean;
   cartCleared?: boolean;
-  ambulanceCleared?: boolean;
   equipmentCleared?: boolean;
   drugsCleared?: boolean;
   equipmentSeeded?: boolean;
@@ -196,18 +196,18 @@ export interface DataContextType {
   ) => Promise<{ ok: boolean; wardId: string; name?: string; error?: string }>;
   removeChannel: (id: string) => void;
   renameChannel: (id: string, newName: string) => void;
-  batchAddItems: (type: 'bag' | 'cart' | 'ambulance' | string, items: any[]) => void;
+  batchAddItems: (type: 'bag' | 'cart' | string, items: any[]) => void;
   addBatchItemsToChannel: (
     channelId: string,
     items: any[],
-    type?: 'bag' | 'cart' | 'ambulance' | string
+    type?: 'bag' | 'cart' | string
   ) => void;
   batchUpdateItemQuantities: (
     channelId: string,
     updates: Array<{ itemName: string; newQty: string }>,
-    targetType?: 'bag' | 'cart' | 'ambulance' | string
+    targetType?: 'bag' | 'cart' | string
   ) => void;
-  setItems: (type: 'bag' | 'cart' | 'ambulance' | string, items: any[]) => void;
+  setItems: (type: 'bag' | 'cart' | string, items: any[]) => void;
   reRenderData: () => void;
 
   // Real-time Shared Ward Data & PIN Guard
@@ -216,7 +216,7 @@ export interface DataContextType {
     newData: Partial<ChannelData> | ((prev: ChannelData) => Partial<ChannelData>)
   ) => void;
   applySyncedLists: (
-    nextLists: Record<'bag' | 'cart' | 'ambulance' | string, ListConfig>
+    nextLists: Record<'bag' | 'cart' | string, ListConfig>
   ) => void;
   pinConfig: PinProtectionState;
 
@@ -282,7 +282,6 @@ const normalizeUidWardList = (list: WardChannel[]): WardChannel[] => {
 function readLocalChannelClearedFlags(wardId: string): {
   bagCleared?: boolean;
   cartCleared?: boolean;
-  ambulanceCleared?: boolean;
   equipmentCleared?: boolean;
   drugsCleared?: boolean;
 } {
@@ -300,11 +299,10 @@ function readLocalChannelClearedFlags(wardId: string): {
   }
 }
 
-function buildEmptyListsSkeleton(): Record<'bag' | 'cart' | 'ambulance' | string, ListConfig> {
+function buildEmptyListsSkeleton(): Record<'bag' | 'cart' | string, ListConfig> {
   return {
     bag: { title: 'กระเป๋าฉุกเฉิน', sheet: 'กระเป๋า Emergency', groups: {} },
     cart: { title: 'รถฉุกเฉิน', sheet: 'รถ Emergency', groups: {} },
-    ambulance: { title: 'รถพยาบาลฉุกเฉิน', sheet: 'รถ Ambulance', groups: {} },
   };
 }
 
@@ -359,7 +357,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const localFlags = readLocalChannelClearedFlags(initialWardId);
     const stored = getStored<ChannelData | null>(key, null);
 
-    if (stored && stored.lists && (stored.lists.bag || stored.lists.cart || stored.lists.ambulance)) {
+    if (stored && stored.lists && (stored.lists.bag || stored.lists.cart)) {
       const mergedTombstones = Array.from(
         new Set([...localTombstones, ...(stored.deletedItemIds || [])])
       );
@@ -371,7 +369,6 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         flags: {
           bagCleared: localFlags.bagCleared ?? stored.bagCleared,
           cartCleared: localFlags.cartCleared ?? stored.cartCleared,
-          ambulanceCleared: localFlags.ambulanceCleared ?? stored.ambulanceCleared,
         },
         remoteLists: stored.lists,
         localLists: getStored<Record<string, ListConfig> | null>(
@@ -408,11 +405,11 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [isSessionUnlocked, setIsSessionUnlocked] = useState<boolean>(() =>
     isWardSessionUnlocked(getActiveWardIdFromStorage(), channelData.pinHash)
   );
-  const seededDefaultOnceRef = useRef<Set<string>>(new Set());
   const latestChannelDataRef = useRef<ChannelData>(channelData);
   latestChannelDataRef.current = channelData;
   const pendingRemotePatchRef = useRef<{ wardId: string; patch: Record<string, any> } | null>(null);
   const remotePatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSyncedRemoteFieldHashesRef = useRef<Record<string, Record<string, string>>>({});
   const pendingLocalPersistRef = useRef<{
     wardId: string;
     data: ChannelData;
@@ -458,7 +455,30 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
     const { wardId, patch } = pending;
     pendingRemotePatchRef.current = null;
-    void saveWardWorkspacePatchToFirebase(wardId, patch).catch(() => {});
+
+    // Diff-check each patch field against last synced snapshot so identical payloads skip Firestore writes
+    const wardHashes = lastSyncedRemoteFieldHashesRef.current[wardId] || {};
+    const changedPatch: Record<string, any> = {};
+    const nextHashes: Record<string, string> = { ...wardHashes };
+    for (const [k, v] of Object.entries(patch)) {
+      let serialized = '';
+      try {
+        serialized = JSON.stringify(v);
+      } catch {
+        serialized = String(v);
+      }
+      if (wardHashes[k] !== serialized) {
+        changedPatch[k] = v;
+        nextHashes[k] = serialized;
+      }
+    }
+
+    if (Object.keys(changedPatch).length === 0) {
+      return;
+    }
+
+    lastSyncedRemoteFieldHashesRef.current[wardId] = nextHashes;
+    void saveWardWorkspacePatchToFirebase(wardId, changedPatch).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -607,20 +627,50 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           });
         }
 
+        const remoteUpdatedMs = Date.parse(String(remoteDoc.updatedAt || '')) || 0;
+        let localOfflineOverrideMs = 0;
+        try {
+          localOfflineOverrideMs = Number(localStorage.getItem(`anesthesia_offline_override_ts_${wardId}`) || '0') || 0;
+        } catch {
+          localOfflineOverrideMs = 0;
+        }
+        const isQuotaOrCache = getIsQuotaExceeded() || Boolean(meta.fromCache);
+        const keepLocalOfflineSnapshot =
+          localOfflineOverrideMs > 0 && isQuotaOrCache && localOfflineOverrideMs > remoteUpdatedMs;
+
+        if (!isQuotaOrCache && localOfflineOverrideMs > 0 && remoteUpdatedMs >= localOfflineOverrideMs) {
+          try {
+            localStorage.removeItem(`anesthesia_offline_override_ts_${wardId}`);
+          } catch {}
+        }
+
+        const localStoredForWard = keepLocalOfflineSnapshot
+          ? getStored<ChannelData | null>(getChannelDbKey(wardId), null)
+          : null;
+
         const remoteTombstones = Array.isArray(remoteDoc.deletedItemIds)
           ? remoteDoc.deletedItemIds
           : [];
-        const resolvedTombstones = meta.hasPendingWrites
+        const resolvedTombstones = keepLocalOfflineSnapshot
+          ? Array.isArray(localStoredForWard?.deletedItemIds)
+            ? localStoredForWard!.deletedItemIds!
+            : getDeletedItemIds(wardId)
+          : meta.hasPendingWrites
           ? Array.from(new Set([...getDeletedItemIds(wardId), ...remoteTombstones]))
           : setDeletedItemIds(wardId, remoteTombstones);
-        if (meta.hasPendingWrites) {
+        if (meta.hasPendingWrites || keepLocalOfflineSnapshot) {
           setDeletedItemIds(wardId, resolvedTombstones);
         }
         const tombstoneSet = new Set(resolvedTombstones);
 
-        const bagCleared = Boolean(remoteDoc.bagCleared);
-        const cartCleared = Boolean(remoteDoc.cartCleared);
-        const ambulanceCleared = Boolean(remoteDoc.ambulanceCleared);
+        const bagCleared =
+          keepLocalOfflineSnapshot && typeof localStoredForWard?.bagCleared === 'boolean'
+            ? localStoredForWard.bagCleared
+            : Boolean(remoteDoc.bagCleared);
+        const cartCleared =
+          keepLocalOfflineSnapshot && typeof localStoredForWard?.cartCleared === 'boolean'
+            ? localStoredForWard.cartCleared
+            : Boolean(remoteDoc.cartCleared);
         const equipmentCleared = Boolean(remoteDoc.equipmentCleared);
         const drugsCleared = Boolean(remoteDoc.drugsCleared);
 
@@ -635,12 +685,13 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             JSON.stringify({
               bagCleared,
               cartCleared,
-              ambulanceCleared,
               equipmentCleared,
               drugsCleared,
               equipmentSeeded: Boolean(remoteDoc.equipmentSeeded),
               drugsSeeded: Boolean(remoteDoc.drugsSeeded),
-              updatedAt: remoteDoc.updatedAt || new Date().toISOString(),
+              updatedAt: keepLocalOfflineSnapshot
+                ? new Date(localOfflineOverrideMs).toISOString()
+                : remoteDoc.updatedAt || new Date().toISOString(),
             })
           );
         } catch {
@@ -648,16 +699,16 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
 
         const remoteListsRaw =
-          remoteDoc.lists && typeof remoteDoc.lists === 'object' ? remoteDoc.lists : {};
+          keepLocalOfflineSnapshot && localStoredForWard?.lists && typeof localStoredForWard.lists === 'object'
+            ? localStoredForWard.lists
+            : remoteDoc.lists && typeof remoteDoc.lists === 'object'
+            ? remoteDoc.lists
+            : {};
         const remoteHasAnyLists =
           Boolean(remoteListsRaw.bag?.groups && Object.keys(remoteListsRaw.bag.groups).length > 0) ||
-          Boolean(remoteListsRaw.cart?.groups && Object.keys(remoteListsRaw.cart.groups).length > 0) ||
-          Boolean(
-            remoteListsRaw.ambulance?.groups &&
-              Object.keys(remoteListsRaw.ambulance.groups).length > 0
-          );
+          Boolean(remoteListsRaw.cart?.groups && Object.keys(remoteListsRaw.cart.groups).length > 0);
 
-        let nextLists: Record<'bag' | 'cart' | 'ambulance' | string, ListConfig>;
+        let nextLists: Record<'bag' | 'cart' | string, ListConfig>;
         if (remoteHasAnyLists || bagCleared || cartCleared) {
           nextLists = {
             bag: {
@@ -670,35 +721,45 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               sheet: remoteListsRaw.cart?.sheet || DEFAULT_LISTS.cart.sheet,
               groups: cartCleared ? {} : remoteListsRaw.cart?.groups || {},
             },
-            ambulance: {
-              title: remoteListsRaw.ambulance?.title || DEFAULT_LISTS.ambulance.title,
-              sheet: remoteListsRaw.ambulance?.sheet || DEFAULT_LISTS.ambulance.sheet,
-              groups: ambulanceCleared ? {} : remoteListsRaw.ambulance?.groups || {},
-            },
           };
           nextLists = filterListsMapByTombstones(nextLists, tombstoneSet);
         } else if (isMaster) {
-          // Brand-new ANES-MASTER with empty lists & not cleared -> seed canonical defaults once
+          // Brand-new ANES-MASTER with empty lists & not cleared -> display canonical defaults in state only (never auto-write inside onSnapshot)
           nextLists = filterListsMapByTombstones(
             sanitizeListsForChannel(DEFAULT_LISTS as Record<string, ListConfig>),
             tombstoneSet
           );
-          if (!meta.fromCache && !seededDefaultOnceRef.current.has(wardId)) {
-            seededDefaultOnceRef.current.add(wardId);
-            void saveWardWorkspacePatchToFirebase(wardId, { lists: nextLists }).catch(() => {});
-          }
         } else {
           nextLists = buildEmptyListsSkeleton();
         }
 
         const nextGlobalChecks =
-          remoteDoc.globalChecks && typeof remoteDoc.globalChecks === 'object'
+          keepLocalOfflineSnapshot && localStoredForWard?.globalChecks && typeof localStoredForWard.globalChecks === 'object'
+            ? (localStoredForWard.globalChecks as Record<string, Record<string, CheckItemState>>)
+            : remoteDoc.globalChecks && typeof remoteDoc.globalChecks === 'object'
             ? (remoteDoc.globalChecks as Record<string, Record<string, CheckItemState>>)
             : {};
         const nextWeekDates =
           remoteDoc.emergencyWeekDates && typeof remoteDoc.emergencyWeekDates === 'object'
             ? (remoteDoc.emergencyWeekDates as Record<string, Record<number, string>>)
             : {};
+
+        // Record remote hashes so unchanged fields won't trigger duplicate writes later
+        try {
+          lastSyncedRemoteFieldHashesRef.current[wardId] = {
+            ...(lastSyncedRemoteFieldHashesRef.current[wardId] || {}),
+            lists: JSON.stringify(nextLists),
+            globalChecks: JSON.stringify(nextGlobalChecks),
+            emergencyWeekDates: JSON.stringify(nextWeekDates),
+            deletedItemIds: JSON.stringify(resolvedTombstones),
+            bagCleared: JSON.stringify(bagCleared),
+            cartCleared: JSON.stringify(cartCleared),
+            equipmentCleared: JSON.stringify(equipmentCleared),
+            drugsCleared: JSON.stringify(drugsCleared),
+          };
+        } catch {
+          // Ignore serialization errors
+        }
 
         const pendingForWard =
           pendingRemotePatchRef.current && pendingRemotePatchRef.current.wardId === wardId
@@ -722,7 +783,6 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           deletedItemIds: resolvedTombstones,
           bagCleared,
           cartCleared,
-          ambulanceCleared,
           equipmentCleared,
           drugsCleared,
           equipmentSeeded: Boolean(remoteDoc.equipmentSeeded),
@@ -733,7 +793,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         };
 
         setChannelData(nextData);
-        if (!pendingForWard) {
+        if (!pendingForWard && !keepLocalOfflineSnapshot) {
           setStored(getChannelDbKey(wardId), nextData);
           setStored(getChannelListsKey(wardId), mergedLists);
           setStored(getChannelChecksKey(wardId), mergedGlobalChecks);
@@ -788,6 +848,8 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     latestUserProfileRef.current = userProfile;
   }, [userProfile]);
 
+  const lastPresenceSentRef = useRef<string>('');
+
   useEffect(() => {
     const wardId = resolveWardId(activeChannelId);
     if (!wardId || !currentAuthUid) {
@@ -796,38 +858,22 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     let cancelled = false;
-    const sendOnlineHeartbeat = () => {
-      if (cancelled) return;
-      void upsertWardMemberPresence(wardId, latestUserProfileRef.current, { isOnline: true }).catch(() => {});
-    };
-
-    sendOnlineHeartbeat();
+    const prof = latestUserProfileRef.current;
+    const presenceKey = `${wardId}|${currentAuthUid}|${prof?.displayName || prof?.name || ''}|${prof?.position || ''}|${prof?.avatarUrl || prof?.avatar || ''}`;
+    if (lastPresenceSentRef.current !== presenceKey) {
+      lastPresenceSentRef.current = presenceKey;
+      void upsertWardMemberPresence(wardId, prof, { isOnline: true }).catch(() => {});
+    }
 
     const unsubMember = subscribeWardMemberDoc(wardId, currentAuthUid, (member) => {
       if (cancelled) return;
       setCurrentMemberRole(member?.role ?? null);
     });
 
-    const heartbeatInterval = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        return;
-      }
-      sendOnlineHeartbeat();
-    }, 45_000);
-
-    const handleVisibilityChange = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        sendOnlineHeartbeat();
-      }
-    };
-
     const handlePageHide = () => {
       void markWardMemberOffline(wardId, currentAuthUid).catch(() => {});
     };
 
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibilityChange);
-    }
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', handlePageHide);
       window.addEventListener('beforeunload', handlePageHide);
@@ -835,23 +881,12 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     return () => {
       cancelled = true;
-      window.clearInterval(heartbeatInterval);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
-      }
       if (typeof window !== 'undefined') {
         window.removeEventListener('pagehide', handlePageHide);
         window.removeEventListener('beforeunload', handlePageHide);
       }
       unsubMember();
     };
-  }, [activeChannelId, currentAuthUid]);
-
-  // Sync profile edits (displayName / position / avatar) immediately to ward member presence doc
-  useEffect(() => {
-    const wardId = resolveWardId(activeChannelId);
-    if (!wardId || !currentAuthUid || !userProfile) return;
-    void upsertWardMemberPresence(wardId, userProfile, { isOnline: true }).catch(() => {});
   }, [
     activeChannelId,
     currentAuthUid,
@@ -876,114 +911,116 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     };
   }, [activeChannelId, currentAuthUid]);
 
-  // Optimistic 0ms React state update with debounced localStorage & Firestore background sync
+  // Optimistic 0ms React state update with 2000ms debounced localStorage & Firestore background sync
   const updateChannelData = useCallback(
     (newData: Partial<ChannelData> | ((prev: ChannelData) => Partial<ChannelData>)) => {
       const wardId = resolveWardId(activeChannelId);
-      setChannelData((prev) => {
-        const patch = typeof newData === 'function' ? newData(prev) : newData;
-        const updated: ChannelData = { ...prev, ...patch };
-        latestChannelDataRef.current = updated;
-        const remotePatch: Record<string, any> = {};
+      const prevSnapshot = latestChannelDataRef.current;
+      const patch = typeof newData === 'function' ? newData(prevSnapshot) : newData;
+      const updated: ChannelData = { ...prevSnapshot, ...patch };
+      latestChannelDataRef.current = updated;
 
-        if (patch.lists !== undefined) remotePatch.lists = patch.lists;
-        if (patch.globalChecks !== undefined) remotePatch.globalChecks = patch.globalChecks;
-        if (patch.emergencyWeekDates !== undefined) {
-          remotePatch.emergencyWeekDates = patch.emergencyWeekDates;
-        }
-        let hasCriticalStructuralChange = false;
-        if (patch.deletedItemIds !== undefined) {
-          const cleanIds = setDeletedItemIds(wardId, patch.deletedItemIds || []);
-          updated.deletedItemIds = cleanIds;
-          remotePatch.deletedItemIds = cleanIds;
-          hasCriticalStructuralChange = true;
-        }
-        if (patch.bagCleared !== undefined) {
-          remotePatch.bagCleared = patch.bagCleared;
-          hasCriticalStructuralChange = true;
-        }
-        if (patch.cartCleared !== undefined) {
-          remotePatch.cartCleared = patch.cartCleared;
-          hasCriticalStructuralChange = true;
-        }
-        if (patch.ambulanceCleared !== undefined) {
-          remotePatch.ambulanceCleared = patch.ambulanceCleared;
-          hasCriticalStructuralChange = true;
-        }
-        if (patch.equipmentCleared !== undefined) {
-          remotePatch.equipmentCleared = patch.equipmentCleared;
-          hasCriticalStructuralChange = true;
-        }
-        if (patch.drugsCleared !== undefined) {
-          remotePatch.drugsCleared = patch.drugsCleared;
-          hasCriticalStructuralChange = true;
-        }
-        if (patch.equipmentSeeded !== undefined) {
-          remotePatch.equipmentSeeded = patch.equipmentSeeded;
-          hasCriticalStructuralChange = true;
-        }
-        if (patch.drugsSeeded !== undefined) {
-          remotePatch.drugsSeeded = patch.drugsSeeded;
-          hasCriticalStructuralChange = true;
-        }
+      const remotePatch: Record<string, any> = {};
+      if (patch.lists !== undefined) remotePatch.lists = patch.lists;
+      if (patch.globalChecks !== undefined) remotePatch.globalChecks = patch.globalChecks;
+      if (patch.emergencyWeekDates !== undefined) {
+        remotePatch.emergencyWeekDates = patch.emergencyWeekDates;
+      }
+      let hasCriticalStructuralChange = false;
+      if (patch.deletedItemIds !== undefined) {
+        const cleanIds = setDeletedItemIds(wardId, patch.deletedItemIds || []);
+        updated.deletedItemIds = cleanIds;
+        remotePatch.deletedItemIds = cleanIds;
+        hasCriticalStructuralChange = true;
+      }
+      if (patch.bagCleared !== undefined) {
+        remotePatch.bagCleared = patch.bagCleared;
+        hasCriticalStructuralChange = true;
+      }
+      if (patch.cartCleared !== undefined) {
+        remotePatch.cartCleared = patch.cartCleared;
+        hasCriticalStructuralChange = true;
+      }
+      if (patch.equipmentCleared !== undefined) {
+        remotePatch.equipmentCleared = patch.equipmentCleared;
+        hasCriticalStructuralChange = true;
+      }
+      if (patch.drugsCleared !== undefined) {
+        remotePatch.drugsCleared = patch.drugsCleared;
+        hasCriticalStructuralChange = true;
+      }
+      if (patch.equipmentSeeded !== undefined) {
+        remotePatch.equipmentSeeded = patch.equipmentSeeded;
+        hasCriticalStructuralChange = true;
+      }
+      if (patch.drugsSeeded !== undefined) {
+        remotePatch.drugsSeeded = patch.drugsSeeded;
+        hasCriticalStructuralChange = true;
+      }
 
-        const prevLocal = pendingLocalPersistRef.current;
-        if (prevLocal && prevLocal.wardId !== wardId) {
-          flushLocalStoragePersist();
+      const prevLocal = pendingLocalPersistRef.current;
+      if (prevLocal && prevLocal.wardId !== wardId) {
+        flushLocalStoragePersist();
+      }
+      pendingLocalPersistRef.current = {
+        wardId,
+        data: updated,
+        writeLists: Boolean(patch.lists) || Boolean(prevLocal?.wardId === wardId && prevLocal.writeLists),
+        writeChecks: Boolean(patch.globalChecks) || Boolean(prevLocal?.wardId === wardId && prevLocal.writeChecks),
+        writeWeekDates: Boolean(patch.emergencyWeekDates) || Boolean(prevLocal?.wardId === wardId && prevLocal.writeWeekDates),
+      };
+      if (localPersistTimerRef.current) clearTimeout(localPersistTimerRef.current);
+      localPersistTimerRef.current = setTimeout(
+        flushLocalStoragePersist,
+        hasCriticalStructuralChange ? 20 : 180
+      );
+
+      if (Object.keys(remotePatch).length > 0) {
+        if (pendingRemotePatchRef.current && pendingRemotePatchRef.current.wardId !== wardId) {
+          flushPendingRemotePatch();
         }
-        pendingLocalPersistRef.current = {
+        pendingRemotePatchRef.current = {
           wardId,
-          data: updated,
-          writeLists: Boolean(patch.lists) || Boolean(prevLocal?.wardId === wardId && prevLocal.writeLists),
-          writeChecks: Boolean(patch.globalChecks) || Boolean(prevLocal?.wardId === wardId && prevLocal.writeChecks),
-          writeWeekDates: Boolean(patch.emergencyWeekDates) || Boolean(prevLocal?.wardId === wardId && prevLocal.writeWeekDates),
+          patch: {
+            ...(pendingRemotePatchRef.current?.wardId === wardId
+              ? pendingRemotePatchRef.current.patch
+              : {}),
+            ...remotePatch,
+          },
         };
-        if (localPersistTimerRef.current) clearTimeout(localPersistTimerRef.current);
-        if (hasCriticalStructuralChange) {
-          localPersistTimerRef.current = setTimeout(flushLocalStoragePersist, 20);
-        } else {
-          localPersistTimerRef.current = setTimeout(flushLocalStoragePersist, 180);
-        }
+        if (remotePatchTimerRef.current) clearTimeout(remotePatchTimerRef.current);
+        remotePatchTimerRef.current = setTimeout(
+          flushPendingRemotePatch,
+          hasCriticalStructuralChange ? 150 : 2000
+        );
+      }
 
-        if (Object.keys(remotePatch).length > 0) {
-          if (pendingRemotePatchRef.current && pendingRemotePatchRef.current.wardId !== wardId) {
-            flushPendingRemotePatch();
-          }
-          pendingRemotePatchRef.current = {
-            wardId,
-            patch: {
-              ...(pendingRemotePatchRef.current?.wardId === wardId
-                ? pendingRemotePatchRef.current.patch
-                : {}),
-              ...remotePatch,
-            },
-          };
-          if (remotePatchTimerRef.current) clearTimeout(remotePatchTimerRef.current);
-          if (hasCriticalStructuralChange) {
-            remotePatchTimerRef.current = setTimeout(flushPendingRemotePatch, 40);
-          } else {
-            remotePatchTimerRef.current = setTimeout(flushPendingRemotePatch, 650);
-          }
-        }
-        return updated;
-      });
+      if (
+        (getIsQuotaExceeded() || (typeof navigator !== 'undefined' && navigator.onLine === false)) &&
+        Object.keys(remotePatch).length > 0
+      ) {
+        try {
+          localStorage.setItem(`anesthesia_offline_override_ts_${wardId}`, String(Date.now()));
+        } catch {}
+      }
+
+      setChannelData(updated);
     },
     [activeChannelId, flushLocalStoragePersist, flushPendingRemotePatch]
   );
 
   // Hydrates React state + local cache from real-time overlay without echoing back to Firestore
   const applySyncedLists = useCallback(
-    (nextLists: Record<'bag' | 'cart' | 'ambulance' | string, ListConfig>) => {
+    (nextLists: Record<'bag' | 'cart' | string, ListConfig>) => {
       const wardId = resolveWardId(activeChannelId);
-      setChannelData((prev) => {
-        const updated = { ...prev, lists: nextLists };
-        setStored(getChannelDbKey(wardId), updated);
-        setStored(getChannelListsKey(wardId), nextLists);
-        if (isDefaultWard(wardId)) {
-          setStored(STORAGE_KEYS.CUSTOM_LISTS, nextLists);
-        }
-        return updated;
-      });
+      const updated = { ...latestChannelDataRef.current, lists: nextLists };
+      latestChannelDataRef.current = updated;
+      setStored(getChannelDbKey(wardId), updated);
+      setStored(getChannelListsKey(wardId), nextLists);
+      if (isDefaultWard(wardId)) {
+        setStored(STORAGE_KEYS.CUSTOM_LISTS, nextLists);
+      }
+      setChannelData(updated);
     },
     [activeChannelId]
   );
@@ -1303,7 +1340,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             (l?.cart?.groups && Object.keys(l.cart.groups).length > 0)
         );
 
-      let seedLists: Record<'bag' | 'cart' | 'ambulance' | string, ListConfig>;
+      let seedLists: Record<'bag' | 'cart' | string, ListConfig>;
       if (input.duplicateFromMaster) {
         const masterCached = getStored<ChannelData | null>(getChannelDbKey(DEFAULT_WARD_ID), null);
         let sourceLists: Record<string, ListConfig> | undefined = hasValidGroups(masterCached?.lists)
@@ -1588,210 +1625,201 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const addBatchItemsToChannel = (
     channelId: string,
     newItems: any[],
-    targetType: 'bag' | 'cart' | 'ambulance' | string = 'bag'
+    targetType: 'bag' | 'cart' | string = 'bag'
   ) => {
     const targetWardId = resolveWardId(channelId || activeChannelId);
     const key = getChannelDbKey(targetWardId);
+    const isActiveTarget = targetWardId === resolveWardId(activeChannelId);
+    const currentData = isActiveTarget
+      ? latestChannelDataRef.current
+      : getStored<ChannelData | null>(key, null) || latestChannelDataRef.current;
 
-    setChannelData((prev) => {
-      const currentData =
-        targetWardId === resolveWardId(activeChannelId)
-          ? prev
-          : getStored<ChannelData | null>(key, null) || prev;
-      const currentList = currentData.lists?.[targetType] || {
-        title:
-          targetType === 'bag'
-            ? 'กระเป๋าฉุกเฉิน'
-            : targetType === 'ambulance'
-            ? 'รถพยาบาลฉุกเฉิน'
-            : 'รถฉุกเฉิน',
-        sheet:
-          targetType === 'bag'
-            ? 'กระเป๋า Emergency'
-            : targetType === 'ambulance'
-            ? 'รถ Ambulance'
-            : 'รถ Emergency',
-        groups: {},
-      };
+    const currentList = currentData.lists?.[targetType] || {
+      title: targetType === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน',
+      sheet: targetType === 'bag' ? 'กระเป๋า Emergency' : 'รถ Emergency',
+      groups: {},
+    };
 
-      const updatedGroups: Record<string, EquipmentItem[]> = { ...(currentList.groups || {}) };
-      const defaultGroupName = 'อุปกรณ์และเวชภัณฑ์ฉุกเฉิน';
+    const updatedGroups: Record<string, EquipmentItem[]> = { ...(currentList.groups || {}) };
+    const defaultGroupName = 'อุปกรณ์และเวชภัณฑ์ฉุกเฉิน';
 
-      const existingIds = new Set<string>();
-      Object.values(updatedGroups).forEach((arr) => {
-        (arr || []).forEach((ex) => {
-          if (ex?.id) existingIds.add(ex.id);
-        });
+    const existingIds = new Set<string>();
+    Object.values(updatedGroups).forEach((arr) => {
+      (arr || []).forEach((ex) => {
+        if (ex?.id) existingIds.add(ex.id);
       });
-
-      newItems.forEach((item, index) => {
-        const groupName = item.groupName || item.category || item.group || defaultGroupName;
-        if (!updatedGroups[groupName]) {
-          updatedGroups[groupName] = [];
-        }
-
-        let resolvedId =
-          item.id && !existingIds.has(item.id)
-            ? String(item.id)
-            : `${targetType}_${Date.now()}_${index}_${Math.random().toString(36).substring(2, 7)}`;
-        while (existingIds.has(resolvedId)) {
-          resolvedId = `${targetType}_${Date.now()}_${index}_${Math.random().toString(36).substring(2, 7)}`;
-        }
-        existingIds.add(resolvedId);
-
-        const formattedItem: EquipmentItem = {
-          id: resolvedId,
-          name: sanitizeItemName(item.name || `รายการที่ ${index + 1}`),
-          qty: String(item.unitText || item.qty || '1'),
-          unitText: String(item.unitText || item.qty || '1'),
-          groupName,
-          location: item.location || groupName,
-          category: groupName,
-          exp: item.exp || item.expDate || '-',
-          code: item.code || `OCR-${Math.floor(1000 + Math.random() * 9000)}`,
-          spec: item.spec || 'มาตรฐานทางการแพทย์',
-          subItems:
-            Array.isArray(item.subItems) && item.subItems.length > 0 ? item.subItems : undefined,
-          subItemQuantities:
-            Array.isArray(item.subItemQuantities) && item.subItemQuantities.length > 0
-              ? item.subItemQuantities
-              : Array.isArray(item.subItems) && item.subItems.length > 0
-              ? item.subItems.map(() => 1)
-              : undefined,
-          checkType:
-            Array.isArray(item.subItems) && item.subItems.length > 1 ? 'sub_items' : 'single',
-        };
-
-        updatedGroups[groupName].push(formattedItem);
-      });
-
-      Object.keys(updatedGroups).forEach((groupName) => {
-        updatedGroups[groupName] = sortItemsNaturally(updatedGroups[groupName]);
-      });
-
-      const updatedLists = {
-        ...currentData.lists,
-        [targetType]: {
-          ...currentList,
-          groups: updatedGroups,
-        },
-      };
-
-      const nextChannelData: ChannelData = {
-        ...currentData,
-        lists: updatedLists,
-      };
-
-      setStored(key, nextChannelData);
-      setStored(getChannelListsKey(targetWardId), updatedLists);
-      if (isDefaultWard(targetWardId)) {
-        setStored(STORAGE_KEYS.CUSTOM_LISTS, updatedLists);
-      }
-
-      // Sync updated lists immediately to shared Firestore ward workspace
-      void saveWardWorkspacePatchToFirebase(targetWardId, {
-        lists: updatedLists,
-        ...(targetType === 'bag' ? { bagCleared: false } : {}),
-        ...(targetType === 'cart' ? { cartCleared: false } : {}),
-      }).catch(() => {});
-
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent('channel_data_updated', {
-            detail: { channelId: targetWardId, data: nextChannelData },
-          })
-        );
-        window.dispatchEvent(
-          new CustomEvent('items_updated', {
-            detail: { type: targetType, count: newItems.length },
-          })
-        );
-      }
-
-      return targetWardId === resolveWardId(activeChannelId) ? nextChannelData : prev;
     });
+
+    newItems.forEach((item, index) => {
+      const groupName = item.groupName || item.category || item.group || defaultGroupName;
+      if (!updatedGroups[groupName]) {
+        updatedGroups[groupName] = [];
+      }
+
+      let resolvedId =
+        item.id && !existingIds.has(item.id)
+          ? String(item.id)
+          : `${targetType}_${Date.now()}_${index}_${Math.random().toString(36).substring(2, 7)}`;
+      while (existingIds.has(resolvedId)) {
+        resolvedId = `${targetType}_${Date.now()}_${index}_${Math.random().toString(36).substring(2, 7)}`;
+      }
+      existingIds.add(resolvedId);
+
+      const formattedItem: EquipmentItem = {
+        id: resolvedId,
+        name: sanitizeItemName(item.name || `รายการที่ ${index + 1}`),
+        qty: String(item.unitText || item.qty || '1'),
+        unitText: String(item.unitText || item.qty || '1'),
+        groupName,
+        location: item.location || groupName,
+        category: groupName,
+        exp: item.exp || item.expDate || '-',
+        code: item.code || `OCR-${Math.floor(1000 + Math.random() * 9000)}`,
+        spec: item.spec || 'มาตรฐานทางการแพทย์',
+        subItems:
+          Array.isArray(item.subItems) && item.subItems.length > 0 ? item.subItems : undefined,
+        subItemQuantities:
+          Array.isArray(item.subItemQuantities) && item.subItemQuantities.length > 0
+            ? item.subItemQuantities
+            : Array.isArray(item.subItems) && item.subItems.length > 0
+            ? item.subItems.map(() => 1)
+            : undefined,
+        checkType:
+          Array.isArray(item.subItems) && item.subItems.length > 1 ? 'sub_items' : 'single',
+      };
+
+      updatedGroups[groupName].push(formattedItem);
+    });
+
+    Object.keys(updatedGroups).forEach((groupName) => {
+      updatedGroups[groupName] = sortItemsNaturally(updatedGroups[groupName]);
+    });
+
+    const updatedLists = {
+      ...currentData.lists,
+      [targetType]: {
+        ...currentList,
+        groups: updatedGroups,
+      },
+    };
+
+    const nextChannelData: ChannelData = {
+      ...currentData,
+      lists: updatedLists,
+    };
+
+    if (isActiveTarget) {
+      latestChannelDataRef.current = nextChannelData;
+      setChannelData(nextChannelData);
+    }
+
+    setStored(key, nextChannelData);
+    setStored(getChannelListsKey(targetWardId), updatedLists);
+    if (isDefaultWard(targetWardId)) {
+      setStored(STORAGE_KEYS.CUSTOM_LISTS, updatedLists);
+    }
+
+    void saveWardWorkspacePatchToFirebase(targetWardId, {
+      lists: updatedLists,
+      ...(targetType === 'bag' ? { bagCleared: false } : {}),
+      ...(targetType === 'cart' ? { cartCleared: false } : {}),
+    }).catch(() => {});
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('channel_data_updated', {
+          detail: { channelId: targetWardId, data: nextChannelData },
+        })
+      );
+      window.dispatchEvent(
+        new CustomEvent('items_updated', {
+          detail: { type: targetType, count: newItems.length },
+        })
+      );
+    }
   };
 
   const batchUpdateItemQuantities = (
     channelId: string,
     updates: Array<{ itemName: string; newQty: string }>,
-    targetType: 'bag' | 'cart' | 'ambulance' | string = 'bag'
+    targetType: 'bag' | 'cart' | string = 'bag'
   ) => {
     const targetWardId = resolveWardId(channelId || activeChannelId);
     const key = getChannelDbKey(targetWardId);
+    const isActiveTarget = targetWardId === resolveWardId(activeChannelId);
+    const currentData = isActiveTarget
+      ? latestChannelDataRef.current
+      : getStored<ChannelData | null>(key, null) || latestChannelDataRef.current;
 
-    setChannelData((prev) => {
-      const currentData =
-        targetWardId === resolveWardId(activeChannelId)
-          ? prev
-          : getStored<ChannelData | null>(key, null) || prev;
-      const currentList = currentData.lists?.[targetType];
-      if (!currentList || !currentList.groups) return prev;
+    const currentList = currentData.lists?.[targetType];
+    if (!currentList || !currentList.groups) return;
 
-      const updatedGroups: Record<string, EquipmentItem[]> = {};
+    const updatedGroups: Record<string, EquipmentItem[]> = {};
 
-      Object.entries(currentList.groups).forEach(([groupName, items]) => {
-        updatedGroups[groupName] = items.map((it) => {
-          const matchingUpdate = updates.find(
-            (u) =>
-              u.itemName.toLowerCase().trim() === it.name.toLowerCase().trim() ||
-              it.name.toLowerCase().includes(u.itemName.toLowerCase().trim()) ||
-              u.itemName.toLowerCase().includes(it.name.toLowerCase().trim())
-          );
-          if (matchingUpdate) {
-            return {
-              ...it,
-              qty: matchingUpdate.newQty,
-              unitText: matchingUpdate.newQty,
-            };
-          }
-          return it;
-        });
+    Object.entries(currentList.groups).forEach(([groupName, items]) => {
+      updatedGroups[groupName] = items.map((it) => {
+        const matchingUpdate = updates.find(
+          (u) =>
+            u.itemName.toLowerCase().trim() === it.name.toLowerCase().trim() ||
+            it.name.toLowerCase().includes(u.itemName.toLowerCase().trim()) ||
+            u.itemName.toLowerCase().includes(it.name.toLowerCase().trim())
+        );
+        if (matchingUpdate) {
+          return {
+            ...it,
+            qty: matchingUpdate.newQty,
+            unitText: matchingUpdate.newQty,
+          };
+        }
+        return it;
       });
-
-      const updatedLists = {
-        ...currentData.lists,
-        [targetType]: {
-          ...currentList,
-          groups: updatedGroups,
-        },
-      };
-
-      const nextChannelData: ChannelData = {
-        ...currentData,
-        lists: updatedLists,
-      };
-
-      setStored(key, nextChannelData);
-      setStored(getChannelListsKey(targetWardId), updatedLists);
-      if (isDefaultWard(targetWardId)) {
-        setStored(STORAGE_KEYS.CUSTOM_LISTS, updatedLists);
-      }
-
-      void saveWardWorkspacePatchToFirebase(targetWardId, { lists: updatedLists }).catch(() => {});
-
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent('channel_data_updated', {
-            detail: { channelId: targetWardId, data: nextChannelData },
-          })
-        );
-        window.dispatchEvent(
-          new CustomEvent('items_updated', {
-            detail: { type: targetType, count: updates.length },
-          })
-        );
-      }
-
-      return targetWardId === resolveWardId(activeChannelId) ? nextChannelData : prev;
     });
+
+    const updatedLists = {
+      ...currentData.lists,
+      [targetType]: {
+        ...currentList,
+        groups: updatedGroups,
+      },
+    };
+
+    const nextChannelData: ChannelData = {
+      ...currentData,
+      lists: updatedLists,
+    };
+
+    if (isActiveTarget) {
+      latestChannelDataRef.current = nextChannelData;
+      setChannelData(nextChannelData);
+    }
+
+    setStored(key, nextChannelData);
+    setStored(getChannelListsKey(targetWardId), updatedLists);
+    if (isDefaultWard(targetWardId)) {
+      setStored(STORAGE_KEYS.CUSTOM_LISTS, updatedLists);
+    }
+
+    void saveWardWorkspacePatchToFirebase(targetWardId, { lists: updatedLists }).catch(() => {});
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('channel_data_updated', {
+          detail: { channelId: targetWardId, data: nextChannelData },
+        })
+      );
+      window.dispatchEvent(
+        new CustomEvent('items_updated', {
+          detail: { type: targetType, count: updates.length },
+        })
+      );
+    }
   };
 
-  const batchAddItems = (type: 'bag' | 'cart' | 'ambulance' | string, items: any[]) => {
+  const batchAddItems = (type: 'bag' | 'cart' | string, items: any[]) => {
     addBatchItemsToChannel(activeChannelId, items, type);
   };
 
-  const setItems = (type: 'bag' | 'cart' | 'ambulance' | string, items: any[]) => {
+  const setItems = (type: 'bag' | 'cart' | string, items: any[]) => {
     addBatchItemsToChannel(activeChannelId, items, type);
   };
 
@@ -2148,7 +2176,12 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             error: 'ไม่มีสิทธิ์แก้ไขกฎการทำงานของวอร์ด (ต้องเป็น Admin ของห้อง)',
           };
         }
-        return { ok: true };
+        return {
+          ok: false,
+          error:
+            res.error ||
+            'บันทึกการตั้งค่าในเครื่องนี้แล้ว แต่ยังไม่ได้ซิงค์ขึ้น Cloud (โควตาเต็มหรือออฟไลน์)',
+        };
       }
 
       void logAuditEvent({
@@ -2213,7 +2246,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         (sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0),
         0
       );
-      const listEqCount = ['bag', 'cart', 'ambulance'].reduce((sum, cat) => {
+      const listEqCount = ['bag', 'cart'].reduce((sum, cat) => {
         const groups = snap.lists?.[cat]?.groups || {};
         return (
           sum +

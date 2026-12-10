@@ -85,7 +85,7 @@ function computeEmbeddedMediaStats(
   }
   let fileCount = 0;
   let usedBytes = 0;
-  for (const field of ['img', 'avatar', 'signature']) {
+  for (const field of ['img', 'avatar', 'avatarUrl', 'signature', 'signatureDataUrl']) {
     const val = dataObj[field];
     if (typeof val === 'string') {
       const trimmed = val.trim();
@@ -96,6 +96,38 @@ function computeEmbeddedMediaStats(
     }
   }
   return { fileCount, usedBytes };
+}
+
+function validateGasWebAppUrl(rawUrl: string): { ok: true; url: URL } | { ok: false; message: string } {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) {
+    return { ok: false, message: 'เชื่อมต่อไม่สำเร็จ: ยังไม่ได้ระบุ Apps Script Web App URL' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, message: 'เชื่อมต่อไม่สำเร็จ: รูปแบบ URL ไม่ถูกต้อง (ต้องขึ้นต้นด้วย https://)' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, message: 'เชื่อมต่อไม่สำเร็จ: กรุณาใช้ URL แบบ https:// เท่านั้น' };
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '::1' ||
+    hostname.endsWith('.local') ||
+    /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|169\.254\.)/.test(hostname)
+  ) {
+    return { ok: false, message: 'เชื่อมต่อไม่สำเร็จ: ไม่อนุญาตให้เชื่อมต่อที่อยู่เครือข่ายภายใน' };
+  }
+  const isGoogleScriptHost =
+    hostname === 'script.google.com' || hostname.endsWith('.googleusercontent.com');
+  if (!isGoogleScriptHost) {
+    return { ok: false, message: 'เชื่อมต่อไม่สำเร็จ: URL ไม่ใช่ Google Apps Script Web App (script.google.com)' };
+  }
+  return { ok: true, url: parsed };
 }
 
 const DEFAULT_WARD_ID = 'ANES-MASTER';
@@ -718,45 +750,14 @@ export function createSystemRouter(): express.Router {
       });
     }
 
-    let parsed: URL;
-    try {
-      parsed = new URL(rawUrl);
-    } catch {
+    const validation = validateGasWebAppUrl(rawUrl);
+    if (!validation.ok) {
       return res.status(200).json({
         ok: false,
-        message: 'เชื่อมต่อไม่สำเร็จ: รูปแบบ URL ไม่ถูกต้อง (ต้องขึ้นต้นด้วย https://)',
+        message: validation.message,
       });
     }
-
-    if (parsed.protocol !== 'https:') {
-      return res.status(200).json({
-        ok: false,
-        message: 'เชื่อมต่อไม่สำเร็จ: กรุณาใช้ URL แบบ https:// เท่านั้น',
-      });
-    }
-
-    const hostname = parsed.hostname.toLowerCase();
-    if (
-      hostname === 'localhost' ||
-      hostname === '127.0.0.1' ||
-      hostname === '::1' ||
-      hostname.endsWith('.local') ||
-      /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|169\.254\.)/.test(hostname)
-    ) {
-      return res.status(200).json({
-        ok: false,
-        message: 'เชื่อมต่อไม่สำเร็จ: ไม่อนุญาตให้เชื่อมต่อที่อยู่เครือข่ายภายใน',
-      });
-    }
-
-    const isGoogleScriptHost =
-      hostname === 'script.google.com' || hostname.endsWith('.googleusercontent.com');
-    if (!isGoogleScriptHost) {
-      return res.status(200).json({
-        ok: false,
-        message: 'เชื่อมต่อไม่สำเร็จ: URL ไม่ใช่ Google Apps Script Web App (script.google.com)',
-      });
-    }
+    const parsed = validation.url;
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 9000);
@@ -845,6 +846,96 @@ export function createSystemRouter(): express.Router {
           ? 'เชื่อมต่อไม่สำเร็จ: หมดเวลาการเชื่อมต่อ Google Apps Script'
           : `เชื่อมต่อไม่สำเร็จ: ${err?.message || 'กรุณาตรวจสอบ URL หรือสิทธิ์การเข้าถึงของ Apps Script'}`;
       return res.status(200).json({ ok: false, message: msg });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  });
+
+  // POST /api/system/submit-gas — Verified server-side proxy for submitting reports to Google Apps Script
+  router.post('/submit-gas', async (req, res) => {
+    const rawUrl = String(req.body?.apiUrl || '').trim();
+    const payload = req.body?.payload;
+    if (!rawUrl) {
+      return res.status(400).json({
+        success: false,
+        message: 'ไม่ได้ตั้งค่า Google Apps Script Web App URL',
+      });
+    }
+
+    const validation = validateGasWebAppUrl(rawUrl);
+    if (!validation.ok) {
+      return res.status(400).json({
+        success: false,
+        message: validation.message,
+      });
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    try {
+      const gasRes = await fetch(validation.url.toString(), {
+        method: 'POST',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/plain, text/html',
+          'User-Agent': 'anesthesia-care-gas-submit/1.0',
+        },
+        body: JSON.stringify(payload || {}),
+      });
+
+      const finalUrl = String(gasRes.url || '').toLowerCase();
+      const bodyText = await gasRes.text();
+      const bodyLower = bodyText.toLowerCase();
+
+      if (
+        finalUrl.includes('accounts.google.com') ||
+        bodyLower.includes('accounts.google.com/servicelogin') ||
+        bodyLower.includes('sign in - google accounts')
+      ) {
+        return res.status(502).json({
+          success: false,
+          message: 'ส่งข้อมูลไม่สำเร็จ: กรุณาตั้งค่าสิทธิ์ Google Apps Script เป็น "Anyone"',
+        });
+      }
+
+      if (!gasRes.ok) {
+        return res.status(502).json({
+          success: false,
+          message: `ส่งข้อมูลเข้า Google Sheet ไม่สำเร็จ (HTTP ${gasRes.status})`,
+        });
+      }
+
+      const trimmed = bodyText.trim();
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        try {
+          const json = JSON.parse(trimmed);
+          if (json?.status === 'error' || json?.ok === false || json?.success === false) {
+            return res.status(502).json({
+              success: false,
+              message: json?.message || 'Google Apps Script ตอบกลับสถานะผิดพลาด',
+            });
+          }
+          return res.status(200).json({
+            success: true,
+            message: json?.message || 'ส่งข้อมูลรายงานเข้า Google Sheet เรียบร้อยแล้ว',
+          });
+        } catch {
+          // Non-JSON success response from GAS
+        }
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: 'ส่งข้อมูลรายงานเข้า Google Sheet เรียบร้อยแล้ว',
+      });
+    } catch (err: any) {
+      const msg =
+        err?.name === 'AbortError'
+          ? 'ส่งข้อมูลเข้า Google Sheet ไม่สำเร็จ: หมดเวลาการเชื่อมต่อ'
+          : `ส่งข้อมูลเข้า Google Sheet ไม่สำเร็จ: ${err?.message || 'Network error'}`;
+      return res.status(502).json({ success: false, message: msg });
     } finally {
       clearTimeout(timeoutId);
     }

@@ -112,10 +112,9 @@ export function extractDrugsCatalog(rawContext: any) {
     });
 }
 
-export function extractEmergencyCatalog(rawContext: any, key: 'bags' | 'carts' | 'ambulances') {
+export function extractEmergencyCatalog(rawContext: any, key: 'bags' | 'carts') {
   if (!rawContext || typeof rawContext !== 'object' || !Array.isArray(rawContext[key])) return [];
-  const defaultLoc =
-    key === 'bags' ? 'กระเป๋าฉุกเฉิน' : key === 'ambulances' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+  const defaultLoc = key === 'bags' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
   return rawContext[key]
     .filter((it: any) => it && typeof it === 'object' && String(it.name || '').trim())
     .map((it: any) => {
@@ -138,6 +137,32 @@ export function extractEmergencyCatalog(rawContext: any, key: 'bags' | 'carts' |
       if (note) entry.note = note;
       return entry;
     });
+}
+
+function boundedJsonArray(items: any[], maxChars: number): string {
+  if (!Array.isArray(items) || items.length === 0 || maxChars < 4) return '';
+  const selected: string[] = [];
+  let totalLen = 2; // []
+  for (const item of items) {
+    const serialized = JSON.stringify(item);
+    const addedLen = serialized.length + (selected.length > 0 ? 1 : 0);
+    if (totalLen + addedLen > maxChars) break;
+    selected.push(serialized);
+    totalLen += addedLen;
+  }
+  return selected.length > 0 ? `[${selected.join(',')}]` : '';
+}
+
+function boundedLines(lines: string[], maxChars: number): string {
+  const kept: string[] = [];
+  let totalLen = 0;
+  for (const line of lines) {
+    const addedLen = line.length + (kept.length > 0 ? 1 : 0);
+    if (totalLen + addedLen > maxChars) break;
+    kept.push(line);
+    totalLen += addedLen;
+  }
+  return kept.join('\n');
 }
 
 /**
@@ -169,7 +194,6 @@ export function compactInventoryForPrompt(rawContext: any): Record<string, any> 
   if (rawContext.totalEquipment !== undefined) compact.totalEquipment = rawContext.totalEquipment;
   if (rawContext.bagCheckedRatio) compact.bagCheckedRatio = rawContext.bagCheckedRatio;
   if (rawContext.cartCheckedRatio) compact.cartCheckedRatio = rawContext.cartCheckedRatio;
-  if (rawContext.ambulanceCheckedRatio) compact.ambulanceCheckedRatio = rawContext.ambulanceCheckedRatio;
   if (rawContext.grandTotal !== undefined) compact.grandTotal = rawContext.grandTotal;
   if (rawContext.grandDefective !== undefined) compact.grandDefective = rawContext.grandDefective;
   if (rawContext.summaryText) compact.summaryText = String(rawContext.summaryText).slice(0, 1000);
@@ -285,7 +309,7 @@ function isMemorySaveCommand(msg: string): boolean {
 function isLikelyActionCommand(msg: string): boolean {
   const q = (msg || '').toLowerCase();
   if (isExpiryUpdateCommand(q) || isMemorySaveCommand(q)) return true;
-  return /(ล้าง|เคลียร์|ลบ|สั่งลบ|เอา.*ออก|เอาออก|รีเซ็ต|reset|clear|delete|remove|wipe|empty|เริ่มใหม่|ไปหน้า|เปิดหน้า|เปิดคลัง|เปลี่ยนหน้า|เทียบใบ|ตรวจกระดาษ|สรุปส่งเวร|shift\s*handover|อัปเดต|อัพเดท|แก้ไข|แก้จำนวน|แก้ชื่อ|แก้\s*exp|ปรับสถานะ|แจ้งชำรุด|ชำรุด|ซ่อม|สร้างใบเบิก|ขอเบิก|เบิกเพิ่ม|เติมสต็อก|restock|นำทาง|navigate|เพิ่มรายการ|เพิ่ม|บันทึกข้อมูล|เช็กครบ|ติ๊กครบ|ติ๊กผ่าน|ติ๊กปกติ|ตรวจผ่าน|สัปดาห์ที่|สัปดาห์|\bw[1-5]\b|ย้าย|เปลี่ยนห้อง|ส่งออก|รายงาน|pdf|sheet|excel|รถพยาบาล|ambulance|ของซ้ำ|ตัวซ้ำ|ของหมดอายุ|ขาดรูป|ยังไม่มีรูป|สลับวอร์ด|เปลี่ยนวอร์ด|ย้ายวอร์ด|ธีม|dark|light|โหมดมืด|โหมดสว่าง|กู้คืน|ถังขยะ|trash|restore|สำรองข้อมูล|snapshot|admin|หลังบ้าน|ใส่รูป|แปะรูป|แนบรูป|ตัวพวกนั้น|รายการพวกนั้น|ตัวเมื่อกี้|รายการเมื่อกี้)/i.test(q);
+  return /(ล้าง|เคลียร์|ลบ|สั่งลบ|เอา.*ออก|เอาออก|รีเซ็ต|reset|clear|delete|remove|wipe|empty|เริ่มใหม่|ไปหน้า|เปิดหน้า|เปิดคลัง|เปลี่ยนหน้า|เทียบใบ|ตรวจกระดาษ|สรุปส่งเวร|shift\s*handover|อัปเดต|อัพเดท|แก้ไข|แก้จำนวน|แก้ชื่อ|แก้\s*exp|ปรับสถานะ|แจ้งชำรุด|ชำรุด|ซ่อม|สร้างใบเบิก|ขอเบิก|เบิกเพิ่ม|เติมสต็อก|restock|นำทาง|navigate|เพิ่มรายการ|เพิ่ม|บันทึกข้อมูล|เช็กครบ|ติ๊กครบ|ติ๊กผ่าน|ติ๊กปกติ|ตรวจผ่าน|สัปดาห์ที่|สัปดาห์|\bw[1-5]\b|ย้าย|เปลี่ยนห้อง|ส่งออก|รายงาน|pdf|sheet|excel|ของซ้ำ|ตัวซ้ำ|ของหมดอายุ|ขาดรูป|ยังไม่มีรูป|สลับวอร์ด|เปลี่ยนวอร์ด|ย้ายวอร์ด|ธีม|dark|light|โหมดมืด|โหมดสว่าง|กู้คืน|ถังขยะ|trash|restore|สำรองข้อมูล|snapshot|admin|หลังบ้าน|ใส่รูป|แปะรูป|แนบรูป|ตัวพวกนั้น|รายการพวกนั้น|ตัวเมื่อกี้|รายการเมื่อกี้)/i.test(q);
 }
 
 const textChatResponseSchema = {
@@ -309,7 +333,7 @@ const chatResponseSchema = {
   properties: {
     reply: {
       type: Type.STRING,
-      description: 'คำตอบภาษาไทยที่สุภาพ น่ารัก กระชับ และเป็นประโยชน์ต่อพยาบาลวิสัญญี (ใช้ ✨🌸 ตามความเหมาะสม)',
+      description: 'คำตอบภาษาไทยสั้นกระชับ สรุปผลชัดเจนตรงประเด็น (ไม่เกิน 2-4 บรรทัด ไม่ร่ายยาว ใช้ JSON สั้นเพื่อประหยัด Token และตอบสนองรวดเร็ว ไม่ติด Timeout)',
     },
     choices: {
       type: Type.ARRAY,
@@ -340,7 +364,7 @@ const chatResponseSchema = {
               detectedNumber: { type: Type.STRING, description: 'ตัวเลขหรือรหัสที่อ่านได้จากภาพ' },
               equipmentName: { type: Type.STRING, description: 'ชื่อรายการที่จับคู่ได้ (หรือ "" หากไม่พบ)' },
               itemName: { type: Type.STRING, description: 'ชื่ออุปกรณ์/ยาที่ผู้ใช้ระบุให้ใส่รูป (เช่น "Ambu bag", "Adrenaline")' },
-              category: { type: Type.STRING, description: 'หมวดหมู่เป้าหมาย: equipment, drug, bag, cart, ambulance' },
+              category: { type: Type.STRING, description: 'หมวดหมู่เป้าหมาย: equipment, drug, bag, cart' },
               roomId: { type: Type.STRING, description: 'รหัสห้อง OR กรณีเป็นครุภัณฑ์ เช่น or1, or2, pacu' },
               unmatched: { type: Type.BOOLEAN, description: 'true หากอ่านตัวเลขไม่ชัดหรือไม่พบในระบบ' },
               reason: { type: Type.STRING, description: 'เหตุผลกรณี unmatched' },
@@ -387,11 +411,11 @@ const chatResponseSchema = {
         },
         targetCategory: {
           type: Type.STRING,
-          description: 'หมวดหมู่ปลายทาง ได้แก่ bag, cart, ambulance, drug หรือ equipment',
+          description: 'หมวดหมู่ปลายทาง ได้แก่ bag, cart, drug หรือ equipment',
         },
         targetLocation: {
           type: Type.STRING,
-          description: 'ชื่อสถานที่หรือหมวดหมู่ที่ตรวจพบในใบตรวจเช็ก (เช่น กระเป๋าฉุกเฉิน, รถฉุกเฉิน, รถพยาบาลฉุกเฉิน, คลังยา, ครุภัณฑ์)',
+          description: 'ชื่อสถานที่หรือหมวดหมู่ที่ตรวจพบในใบตรวจเช็ก (เช่น กระเป๋าฉุกเฉิน, รถฉุกเฉิน, คลังยา, ครุภัณฑ์)',
         },
         checklistItems: {
           type: Type.ARRAY,
@@ -520,7 +544,7 @@ export function createAiChatRouter(): express.Router {
           resolvedContext?.modeHint === 'DIRECT_CATEGORY_IMPORT' ||
           resolvedContext?.modeHint === 'AUTO_FILL_CHECKS' ||
           parsedAttachmentParts.length >= 2 ||
-          /เอาใส่|แอด|เพิ่มเข้า|นำเข้า|อัปเดต|อัพเดท|ลงรถ|เข้ารถ|ในรถ|ใส่รถ|เข้ากระเป๋า|ในกระเป๋า|ในเป๋า|เข้าคลัง|คลังยา|รถพยาบาล|ใบตรวจ|เช็กยอด|เช็กลิส|ตาราง|สแกน|อ่าน|ทั้งหมด|ตามนี้|scan|audit|import/i.test(
+          /เอาใส่|แอด|เพิ่มเข้า|นำเข้า|อัปเดต|อัพเดท|ลงรถ|เข้ารถ|ในรถ|ใส่รถ|เข้ากระเป๋า|ในกระเป๋า|ในเป๋า|เข้าคลัง|คลังยา|ใบตรวจ|เช็กยอด|เช็กลิส|ตาราง|สแกน|อ่าน|ทั้งหมด|ตามนี้|scan|audit|import/i.test(
             userText
           ) ||
           !userText);
@@ -539,16 +563,17 @@ export function createAiChatRouter(): express.Router {
           (typeof resolvedContext?.compactPipeTable === 'string' &&
             resolvedContext.compactPipeTable.trim().length > 0));
       const compactPipeTableStr = hasCompactInventoryArray
-        ? [
-            'ID|ชื่อ|หมวด|EXP|สถานะ|มีรูป',
-            ...inventoryContext.map((it: any) =>
-              `${String(it?.id || '-').trim()}|${String(it?.name || '-').trim()}|${String(it?.category || '-').trim()}|${String(it?.exp || '-').trim()}|${String(it?.status || '-').trim()}|${it?.hasImage ? 'มี' : 'ไม่มี'}`
-            ),
-          ]
-            .join('\n')
-            .slice(0, 22000)
+        ? boundedLines(
+            [
+              'ID|ชื่อ|หมวด|EXP|สถานะ|มีรูป',
+              ...inventoryContext.map((it: any) =>
+                `${String(it?.id || '-').trim()}|${String(it?.name || '-').trim()}|${String(it?.category || '-').trim()}|${String(it?.exp || '-').trim()}|${String(it?.status || '-').trim()}|${it?.hasImage ? 'มี' : 'ไม่มี'}`
+              ),
+            ],
+            22000
+          )
         : hasCompactPipeTable
-        ? String(resolvedContext.compactPipeTable).slice(0, 22000)
+        ? boundedLines(String(resolvedContext.compactPipeTable).split('\n'), 22000)
         : '';
 
       const rawRecentItems = Array.isArray(resolvedContext?.recentReferencedItems)
@@ -575,30 +600,29 @@ export function createAiChatRouter(): express.Router {
         : isChecklistImportCommand
         ? { channelName: activeWard, mode: 'CHECKLIST_IMPORT', currentView: appContext?.currentRoute || '' }
         : compactInventoryForPrompt(resolvedContext);
-      const compactLiveContextStr = JSON.stringify(compactContextObj).slice(0, 2600);
+      const compactLiveContextRaw = JSON.stringify(compactContextObj);
+      const compactLiveContextStr =
+        compactLiveContextRaw.length <= 2600
+          ? compactLiveContextRaw
+          : JSON.stringify({
+              ...compactContextObj,
+              inventory: Array.isArray(compactContextObj.inventory)
+                ? compactContextObj.inventory.slice(0, 18)
+                : undefined,
+            });
       const equipmentCatalog =
         isBulkImportMode || isChecklistImportCommand || hasCompactPipeTable ? [] : extractEquipmentCatalog(resolvedContext);
       const eqLimit = parsedAttachmentParts.length > 0 || isPhotoMatching ? 24000 : 12000;
-      const equipmentCatalogStr =
-        equipmentCatalog.length > 0
-          ? JSON.stringify(equipmentCatalog).slice(0, eqLimit)
-          : '';
+      const equipmentCatalogStr = boundedJsonArray(equipmentCatalog, eqLimit);
       const drugsCatalog =
         isBulkImportMode || isChecklistImportCommand || hasCompactPipeTable ? [] : extractDrugsCatalog(resolvedContext);
-      const drugsCatalogStr =
-        drugsCatalog.length > 0 ? JSON.stringify(drugsCatalog).slice(0, 14000) : '';
+      const drugsCatalogStr = boundedJsonArray(drugsCatalog, 14000);
       const bagsCatalog =
         isBulkImportMode || isChecklistImportCommand || hasCompactPipeTable ? [] : extractEmergencyCatalog(resolvedContext, 'bags');
-      const bagsCatalogStr =
-        bagsCatalog.length > 0 ? JSON.stringify(bagsCatalog).slice(0, 10000) : '';
+      const bagsCatalogStr = boundedJsonArray(bagsCatalog, 10000);
       const cartsCatalog =
         isBulkImportMode || isChecklistImportCommand || hasCompactPipeTable ? [] : extractEmergencyCatalog(resolvedContext, 'carts');
-      const cartsCatalogStr =
-        cartsCatalog.length > 0 ? JSON.stringify(cartsCatalog).slice(0, 10000) : '';
-      const ambulancesCatalog =
-        isBulkImportMode || isChecklistImportCommand || hasCompactPipeTable ? [] : extractEmergencyCatalog(resolvedContext, 'ambulances');
-      const ambulancesCatalogStr =
-        ambulancesCatalog.length > 0 ? JSON.stringify(ambulancesCatalog).slice(0, 8000) : '';
+      const cartsCatalogStr = boundedJsonArray(cartsCatalog, 10000);
 
       const bkkNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
       const todayIso = bkkNow.toISOString().slice(0, 10);
@@ -609,9 +633,10 @@ export function createAiChatRouter(): express.Router {
       const liveScreenLabel = appContext?.currentScreenLabel ? ` (${appContext.currentScreenLabel})` : '';
       const liveScreenItemsStr =
         Array.isArray(appContext?.currentScreenItems) && appContext.currentScreenItems.length > 0
-          ? `\n[รายการที่อยู่บนหน้าจอปัจจุบัน (${appContext.currentScreenItems.length} รายการ)]: ${JSON.stringify(
-              appContext.currentScreenItems.slice(0, 45)
-            ).slice(0, 3500)}`
+          ? `\n[รายการที่อยู่บนหน้าจอปัจจุบัน (${appContext.currentScreenItems.length} รายการ)]: ${boundedJsonArray(
+              appContext.currentScreenItems.slice(0, 45),
+              3500
+            ) || '[]'}`
           : '';
       const liveScreenInfo = appContext?.currentRoute
         ? `\n[หน้าจอที่ผู้ใช้กำลังดูอยู่: ${appContext.currentRoute}${liveScreenLabel}]${liveScreenItemsStr}`
@@ -709,12 +734,11 @@ ${equipmentCatalogStr ? `[รายการครุภัณฑ์ปัจจ
    - \`status\`: \`"EXPIRED"\` ถ้าหมดอายุ, \`"INCOMPLETE"\` ถ้ามีหมายเหตุขาด/ชำรุด/หมด, มิฉะนั้น \`"COMPLETE"\`
 3. **เลือก Action & หมวดเป้าหมายอัตโนมัติ (Auto-Action):**
    - หมวดหมู่เป้าหมาย (\`targetCategory\`):
-     * คำสั่งมี รถฉุกเฉิน / ในรถ / เข้ารถ / ใส่รถ / cart (ไม่ใช่รถพยาบาล) -> \`"cart"\`
-     * คำสั่งมี รถพยาบาล / ambulance -> \`"ambulance"\`
+     * คำสั่งมี รถฉุกเฉิน / ในรถ / เข้ารถ / ใส่รถ / cart -> \`"cart"\`
      * คำสั่งมี กระเป๋า / ในเป๋า / เข้ากระเป๋า / bag -> \`"bag"\`
      * คำสั่งมี คลังยา / ยา / drug -> \`"drug"\`
      * คำสั่งมี ครุภัณฑ์ / OR / equipment -> \`"equipment"\`
-     * หากสั่งลอยๆ เช่น "อัปเดตตามนี้" ให้วิเคราะห์จากหัวตารางหรือชื่อรายการในภาพเพื่อเลือก \`"bag"\` | \`"cart"\` | \`"ambulance"\` | \`"drug"\` | \`"equipment"\`
+     * หากสั่งลอยๆ เช่น "อัปเดตตามนี้" ให้วิเคราะห์จากหัวตารางหรือชื่อรายการในภาพเพื่อเลือก \`"bag"\` | \`"cart"\` | \`"drug"\` | \`"equipment"\`
    - ตั้ง \`action.type = "DIRECT_CATEGORY_IMPORT"\` และ \`action.directSave = true\` เสมอเมื่อผู้ใช้สั่งนำเข้า/แอด/เอาใส่/เพิ่มเข้า/อัปเดต (หรือใช้ \`AUTO_FILL_CHECKS\` พร้อม \`directSave: true\` หากสแกนตรวจเช็กตามใบ)
    - ส่งรายการทั้งหมดใส่ใน \`action.checklistItems\` (ไม่จำเป็นต้องซ้ำลงใน \`action.items\` เพื่อประหยัดพื้นที่และให้สกัดได้ครบทุกแผ่น)
 4. ในฟิลด์ \`reply\`: ตอบสรุปภาษาไทยสุภาพสไตล์น้องออร่า แสดงวันที่เป็น **ปี พ.ศ. (+543)** เสมอ และห้ามแสดงปี ค.ศ. ให้ผู้ใช้เห็นเด็ดขาด!`;
@@ -763,7 +787,7 @@ ${equipmentCatalogStr ? `[รายการครุภัณฑ์ปัจจ
         : isChecklistImportCommand
         ? checklistImportInstruction
         : `คุณคือ 'น้องออร่า (AURA)' Unified AI Agent อัจฉริยะประจำระบบ Anesthesia Care (วันปัจจุบัน: ${todayBEDmy} พ.ศ. ${todayBEYear} / ค.ศ. ${todayIso})
-คุณสามารถควบคุมและจัดการได้ **ทุกฟังก์ชันในแอปพลิเคชันอย่างแท้จริง** ครอบคลุมทั้ง 4+1 หมวดหมู่หลัก (💊 คลังยา & สารน้ำ [drug], 🎒 กระเป๋าฉุกเฉิน [bag], 🚨 รถฉุกเฉิน [cart], 🚑 รถพยาบาลฉุกเฉิน [ambulance], 🏥 ครุภัณฑ์ห้องผ่าตัด OR [equipment]) รวมถึงรายงาน PDF, Google Sheets, เพื่อนในวอร์ด, ธีม Dark/Light, ถังขยะ Recovery และระบบหลังบ้าน Admin Center!
+คุณสามารถควบคุมและจัดการได้ **ทุกฟังก์ชันในแอปพลิเคชันอย่างแท้จริง** ครอบคลุมทั้ง 4 หมวดหมู่หลัก (💊 คลังยา & สารน้ำ [drug], 🎒 กระเป๋าฉุกเฉิน [bag], 🚨 รถฉุกเฉิน [cart], 🏥 ครุภัณฑ์ห้องผ่าตัด OR [equipment]) รวมถึงรายงาน PDF, Google Sheets, เพื่อนในวอร์ด, ธีม Dark/Light, ถังขยะ Recovery และระบบหลังบ้าน Admin Center!
 
 [กฎเหล็ก Full-System Execution & Thai Buddhist Era (ห้ามตอบปฏิเสธลอยๆ & ห้ามแสดงปี ค.ศ. ให้ผู้ใช้)]
 1. **ห้ามตอบปฏิเสธว่า "ยังทำไม่ได้", "ยังไม่สามารถทำอัตโนมัติได้", หรือ "ให้ไปกดทำเองหน้าเว็บ" เด็ดขาด!** งานจัดการคลัง, ติ๊กตรวจเช็ก, ยกเลิกการติ๊ก, แก้วันหมดอายุ พ.ศ.->ค.ศ., เพิ่ม/ย้าย/ลบ, จัดการรูปภาพ, เปิดทุกหน้าจอ/รายงาน/เพื่อนในวอร์ด/แอดมิน, สลับธีม, กู้คืนถังขยะ, สร้าง Snapshot และวิเคราะห์ความพร้อมทั้งวอร์ด **ทั้งหมดมี Tool รองรับ 100% และทำได้ทันทีผ่าน Function Calling!**
@@ -789,15 +813,14 @@ ${compactPipeTableStr ? `\n[ข้อมูลคลังทั้งหมด�
 ${drugsCatalogStr ? `\n[คลังยาทั้งหมด (drugs — ${drugsCatalog.length} รายการ)]\n${drugsCatalogStr}` : ''}
 ${bagsCatalogStr ? `\n[กระเป๋าฉุกเฉิน (bags — ${bagsCatalog.length} รายการ)]\n${bagsCatalogStr}` : ''}
 ${cartsCatalogStr ? `\n[รถฉุกเฉิน (carts — ${cartsCatalog.length} รายการ)]\n${cartsCatalogStr}` : ''}
-${ambulancesCatalogStr ? `\n[รถพยาบาลฉุกเฉิน (ambulances — ${ambulancesCatalog.length} รายการ)]\n${ambulancesCatalogStr}` : ''}
 ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจจุบันในระบบ (context.equipment — ${equipmentCatalog.length} รายการ)]\n${equipmentCatalogStr}` : ''}
 
 [โหมดประมวลผลรูปภาพ/เอกสารแนบ (Multimodal — รองรับภาพตะแคง 90/180/270° และหลายแผ่น)]
 รูปภาพที่แนบมาอาจวางตะแคงซ้าย ตะแคงขวา หรือกลับหัว ให้ประมวลผลและอ่านข้อความในตารางตามแนวตัวหนังสือจริงโดยอัตโนมัติ ห้ามปฏิเสธการอ่านหรือไล่ให้ผู้ใช้ไปหมุนภาพเองเด็ดขาด!
 ดูคำสั่งของผู้ใช้ร่วมกับภาพที่แนบมา:
 1) **นำเข้าครุภัณฑ์จากตารางทะเบียน (BULK_IMPORT_EQUIPMENT)**: เมื่อผู้ใช้สั่งนำเข้า/แอดเข้าครุภัณฑ์ -> สกัด 13 ฟิลด์ครบทุกแถวห้ามข้าม
-2) **สแกนตาราง/ใบตรวจเช็กเข้าหมวด bag / cart / drug / ambulance / equipment (DIRECT_CATEGORY_IMPORT หรือ AUTO_FILL_CHECKS)**:
-   - อ่านตารางทุกแผ่นแบบ Best-Effort สกัดทุกรายการที่พออ่านได้ลง \`checklistItems\` พร้อมระบุ \`targetCategory\` ("bag"|"cart"|"drug"|"ambulance"|"equipment") และ \`targetLocation\` (ห้ามปฏิเสธทั้งแผ่นหากบางช่องว่าง, แปลง พ.ศ. 2 หลัก 69/70/71/72 -> 2569/2570/2571/2572 -> 2026/2027/2028/2029)
+2) **สแกนตาราง/ใบตรวจเช็กเข้าหมวด bag / cart / drug / equipment (DIRECT_CATEGORY_IMPORT หรือ AUTO_FILL_CHECKS)**:
+   - อ่านตารางทุกแผ่นแบบ Best-Effort สกัดทุกรายการที่พออ่านได้ลง \`checklistItems\` พร้อมระบุ \`targetCategory\` ("bag"|"cart"|"drug"|"equipment") และ \`targetLocation\` (ห้ามปฏิเสธทั้งแผ่นหากบางช่องว่าง, แปลง พ.ศ. 2 หลัก 69/70/71/72 -> 2569/2570/2571/2572 -> 2026/2027/2028/2029)
    - หากผู้ใช้สั่งให้ "เอาใส่ในรถ", "แอดเข้ารถ", "เพิ่มเข้ากระเป๋า", "อัปเดตตามนี้", "บันทึกเข้า...", "นำเข้าหมวด..." ให้ตั้ง \`action.type = "DIRECT_CATEGORY_IMPORT"\` และ \`directSave: true\` เพื่อบันทึกเข้าฐานข้อมูลจริงทันที!
 3) **จับคู่/แนบรูปภาพถ่ายเข้าครุภัณฑ์หรือยา/อุปกรณ์ (ATTACH_EQUIPMENT_PHOTOS / MATCH_EQUIPMENT_PHOTOS / ATTACH_ITEM_PHOTOS)**:
    - รูปเครื่องมือมีหมายเลข -> \`ATTACH_EQUIPMENT_PHOTOS\` / \`MATCH_EQUIPMENT_PHOTOS\`
@@ -805,13 +828,18 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
 
 [เจตนาและ 6 กลุ่มเครื่องมือหลัก (Unified AI Agent Tools)]
 - หากสั่งหลายอย่างต่อเนื่องในประโยคเดียว (Multi-Action Chaining) **ให้เรียก Function Calls หลายตัวพร้อมกันตามลำดับในรอบเดียวทันที!**
-  1. **manage_inventory**: เพิ่ม/แก้ไข/ย้าย/ลบเจาะจง/ลบตามเงื่อนไข (ของหมดอายุ/ของซ้ำ/ตรงคำค้น)/เติมสต็อก/นำเข้าข้อมูลลงทั้ง 4+1 หมวด (รองรับ batch_update_items, add_new_item, delete_specific_items, delete_all_items)
+  1. **manage_inventory**: เพิ่ม/แก้ไข/ย้าย/ลบเจาะจง/ลบตามเงื่อนไข (ของหมดอายุ/ของซ้ำ/ตรงคำค้น)/เติมสต็อก/นำเข้าข้อมูลลงทั้ง 4 หมวด (รองรับ batch_update_items, add_new_item, delete_specific_items, delete_all_items)
   2. **manage_checks**: ติ๊ก \`ปกติ\`, \`ผิดปกติ\`, \`ยกเลิกการติ๊ก (untick)\` เฉพาะรายการ, ติ๊กผ่านรายสัปดาห์ W1-W5, ติ๊กผ่านเฉพาะ \`ตัวที่เหลือที่ยังไม่ตรวจ (onlyUnchecked: true)\`, ติ๊กผ่านทั้งหมวด หรืออัปเดตสถานะครุภัณฑ์รายห้อง OR
   3. **manage_images**: แนบรูปให้รายการที่ระบุชื่อ หรือจับคู่รูปเข้าตัวที่ขาดรูปอัตโนมัติ
-  4. **system_control**: เปิดหน้ากระเป๋า/รถฉุกเฉิน/รถพยาบาล/คลังยา/ครุภัณฑ์ OR รายห้อง/รายงาน PDF/Google Sheets/หลังบ้าน Admin Center/หน้าต่าง **เพื่อนในวอร์ด (open_friends)**, สลับวอร์ด, เปลี่ยนธีม Dark/Light
+  4. **system_control**: เปิดหน้ากระเป๋า/รถฉุกเฉิน/คลังยา/ครุภัณฑ์ OR รายห้อง/รายงาน PDF/Google Sheets/หลังบ้าน Admin Center/หน้าต่าง **เพื่อนในวอร์ด (open_friends)**, สลับวอร์ด, เปลี่ยนธีม Dark/Light
   5. **admin_and_recovery**: ตรวจสอบสิทธิ์ล็อกวอร์ด (wardLocks), ดู/กู้คืนรายการจากถังขยะ (Trash), และสร้างจุดสำรอง Snapshot
   6. **ward_analytics**: วิเคราะห์ความพร้อมทั้งวอร์ด (%), สรุปรายการหมดอายุ/ใกล้หมดอายุ, สต็อกต่ำ, ขาดรูป และสรุปส่งเวร (Shift Handover)
-  * กติกา/คำศัพท์เฉพาะวอร์ด -> \`save_ward_memory\`!`;
+  * กติกา/คำศัพท์เฉพาะวอร์ด -> \`save_ward_memory\`!
+
+[กติกาการตอบแบบกระชับ & ป้องกัน Timeout (JSON แบบสั้น)]
+- ตอบกลับอย่างกระชับ สั้น ตรงประเด็น สรุปผลชัดเจนใน 2-4 บรรทัด ห้ามร่ายยาว เพื่อลด Token output และเร่งความเร็วในการตอบกลับไม่ให้เกินขีดจำกัด Timeout 120 วินาที
+- หากผู้ใช้สั่งทำงาน/บันทึก/อัปเดต เมื่อเรียก Tool หรือสร้าง Action ให้สรุปผลแบบสั้น เช่น "✅ บันทึกข้อมูล X รายการเรียบร้อยค่ะ ✨🌸"
+- สกัดและจัดส่ง JSON กระชับ หลีกเลี่ยงข้อความที่ซ้ำซ้อน`;
 
       const auraFunctionDeclarations = [
         {
@@ -833,7 +861,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
                     },
                     category: {
                       type: Type.STRING,
-                      description: 'หมวดหมู่เป้าหมาย: emergency_bag (กระเป๋าฉุกเฉิน / ในเป๋า / bag), crash_cart (รถฉุกเฉิน / ในรถ / cart), ambulance (รถพยาบาลฉุกเฉิน), drugs (คลังยา), equipment (ครุภัณฑ์ / OR)',
+                      description: 'หมวดหมู่เป้าหมาย: emergency_bag (กระเป๋าฉุกเฉิน / ในเป๋า / bag), crash_cart (รถฉุกเฉิน / ในรถ / cart), drugs (คลังยา), equipment (ครุภัณฑ์ / OR)',
                     },
                     subItemLabel: {
                       type: Type.STRING,
@@ -875,7 +903,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
               },
               category: {
                 type: Type.STRING,
-                description: 'หมวดหมู่ที่เกี่ยวข้อง: bag, cart, ambulance, drug, equipment หรือ general',
+                description: 'หมวดหมู่ที่เกี่ยวข้อง: bag, cart, drug, equipment หรือ general',
               },
               ruleType: {
                 type: Type.STRING,
@@ -888,13 +916,13 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
         {
           name: 'delete_specific_items',
           description:
-            'ลบเฉพาะรายการที่ผู้ใช้ระบุชื่อหรือหมายเลข (เช่น "ลบ 11. T-piece / Tube ในเป๋า", "ลบ Ambu bag รถพยาบาล", "ลบ Monitor ห้อง OR1", "ลบยา Diazepam") ห้ามใช้ลบทั้งหมวดหมู่',
+            'ลบเฉพาะรายการที่ผู้ใช้ระบุชื่อหรือหมายเลข (เช่น "ลบ 11. T-piece / Tube ในเป๋า", "ลบ Ambu bag รถฉุกเฉิน", "ลบ Monitor ห้อง OR1", "ลบยา Diazepam") ห้ามใช้ลบทั้งหมวดหมู่',
           parameters: {
             type: Type.OBJECT,
             properties: {
               category: {
                 type: Type.STRING,
-                description: 'หมวดเป้าหมาย: equipment (ครุภัณฑ์ OR), drug (คลังยา), bag (กระเป๋าฉุกเฉิน), cart (รถฉุกเฉิน), ambulance (รถพยาบาลฉุกเฉิน) หรือ all ถ้าไม่แน่ใจ',
+                description: 'หมวดเป้าหมาย: equipment (ครุภัณฑ์ OR), drug (คลังยา), bag (กระเป๋าฉุกเฉิน), cart (รถฉุกเฉิน) หรือ all ถ้าไม่แน่ใจ',
               },
               itemQueries: {
                 type: Type.ARRAY,
@@ -903,7 +931,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
               },
               roomOrGroup: {
                 type: Type.STRING,
-                description: 'ห้อง OR หรือชื่อกลุ่มถ้ามีระบุ เช่น OR1, ห้องพักฟื้น, บนรถพยาบาล',
+                description: 'ห้อง OR หรือชื่อกลุ่มถ้ามีระบุ เช่น OR1, ห้องพักฟื้น, บนรถฉุกเฉิน',
               },
             },
             required: ['itemQueries'],
@@ -919,7 +947,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
               category: {
                 type: Type.STRING,
                 description:
-                  'หมวดหมู่เป้าหมาย: emergency_bag (กระเป๋าฉุกเฉิน / ในเป๋า), crash_cart (รถฉุกเฉิน / ในรถ), ambulance (รถพยาบาลฉุกเฉิน), drugs (คลังยา), equipment (ครุภัณฑ์ห้องผ่าตัด / OR)',
+                  'หมวดหมู่เป้าหมาย: emergency_bag (กระเป๋าฉุกเฉิน / ในเป๋า), crash_cart (รถฉุกเฉิน / ในรถ), drugs (คลังยา), equipment (ครุภัณฑ์ห้องผ่าตัด / OR)',
               },
               itemName: {
                 type: Type.STRING,
@@ -951,16 +979,16 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
         {
           name: 'update_specific_item',
           description:
-            'แก้ไข/อัปเดตรายการใน 5 หมวดหมู่ (equipment, drug, bag, cart, ambulance): เปลี่ยนจำนวน, วันหมดอายุ (EXP), Lot, สถานะ (ปกติ/ชำรุด/ผิดปกติ/ส่งคืน), หมายเหตุ, แก้ชื่อใหม่ หรือย้ายห้อง/หมวดหมู่',
+            'แก้ไข/อัปเดตรายการใน 4 หมวดหมู่ (equipment, drug, bag, cart): เปลี่ยนจำนวน, วันหมดอายุ (EXP), Lot, สถานะ (ปกติ/ชำรุด/ผิดปกติ/ส่งคืน), หมายเหตุ, แก้ชื่อใหม่ หรือย้ายห้อง/หมวดหมู่',
           parameters: {
             type: Type.OBJECT,
             properties: {
               itemName: { type: Type.STRING, description: 'ชื่อรายการเดิมหรือเลขลำดับ เช่น Adrenaline, ET tube No. 7.5, Patient Monitor' },
               targetCategory: {
                 type: Type.STRING,
-                description: 'หมวดหมู่เป้าหมายถ้าทราบ: equipment, drug, bag, cart, ambulance',
+                description: 'หมวดหมู่เป้าหมายถ้าทราบ: equipment, drug, bag, cart',
               },
-              roomOrLocation: { type: Type.STRING, description: 'ห้องหรือกลุ่มเดิม เช่น or1, or2, pacu, bag, cart, ambulance' },
+              roomOrLocation: { type: Type.STRING, description: 'ห้องหรือกลุ่มเดิม เช่น or1, or2, pacu, bag, cart' },
               sizeOrSpec: { type: Type.STRING, description: 'ขนาด เบอร์ หรือเกจ เช่น No. 7.5, 18G, 10 ml' },
               newQty: { type: Type.STRING, description: 'จำนวนใหม่ที่ต้องการตั้งค่า' },
               newExp: { type: Type.STRING, description: 'วันหมดอายุใหม่ในรูปแบบ YYYY-MM-DD หรือ -' },
@@ -976,13 +1004,13 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
         {
           name: 'add_new_item',
           description:
-            'เพิ่มรายการใหม่ หรือเพิ่มขนาด/ชิ้นย่อยใหม่เข้าไปในรายการหลักที่มีหลายขนาด (เช่น เพิ่ม ET tube เบอร์ 6.5) เข้าคลังยา, กระเป๋าฉุกเฉิน, รถฉุกเฉิน, รถพยาบาลฉุกเฉิน หรือครุภัณฑ์ห้องผ่าตัด',
+            'เพิ่มรายการใหม่ หรือเพิ่มขนาด/ชิ้นย่อยใหม่เข้าไปในรายการหลักที่มีหลายขนาด (เช่น เพิ่ม ET tube เบอร์ 6.5) เข้าคลังยา, กระเป๋าฉุกเฉิน, รถฉุกเฉิน หรือครุภัณฑ์ห้องผ่าตัด',
           parameters: {
             type: Type.OBJECT,
             properties: {
               category: {
                 type: Type.STRING,
-                description: 'หมวดเป้าหมาย: equipment, drug, bag, cart, ambulance',
+                description: 'หมวดเป้าหมาย: equipment, drug, bag, cart',
               },
               name: { type: Type.STRING, description: 'ชื่อรายการหลัก ยา/อุปกรณ์/ครุภัณฑ์ที่ต้องการเพิ่ม' },
               subItemLabel: {
@@ -1016,7 +1044,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
               },
               page: {
                 type: Type.STRING,
-                description: 'home, drug_check, room_check, bag_check, ambulance_check, cart_check, eq_overview',
+                description: 'home, drug_check, room_check, bag_check, cart_check, eq_overview',
               },
               roomId: {
                 type: Type.STRING,
@@ -1029,13 +1057,13 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
         {
           name: 'delete_all_items',
           description:
-            'ใช้เฉพาะกรณีผู้ใช้สั่งลบ/ล้างข้อมูลทั้งหมดทั้งหมวดหมู่เท่านั้น (เช่น "ลบของในครุออกให้หมด", "เคลียร์กระเป๋าทั้งหมด", "ลบคลังยาทั้งหมด", "ล้างรถพยาบาลทั้งหมด") ห้ามใช้ลบรายการเดี่ยว!',
+            'ใช้เฉพาะกรณีผู้ใช้สั่งลบ/ล้างข้อมูลทั้งหมดทั้งหมวดหมู่เท่านั้น (เช่น "ลบของในครุออกให้หมด", "เคลียร์กระเป๋าทั้งหมด", "ลบคลังยาทั้งหมด", "ล้างรถฉุกเฉินทั้งหมด") ห้ามใช้ลบรายการเดี่ยว!',
           parameters: {
             type: Type.OBJECT,
             properties: {
               targetCategory: {
                 type: Type.STRING,
-                description: 'หมวดหมู่ที่ต้องการลบทั้งหมด: equipment, drugs, bag, cart, ambulance',
+                description: 'หมวดหมู่ที่ต้องการลบทั้งหมด: equipment, drugs, bag, cart',
               },
               reason: {
                 type: Type.STRING,
@@ -1051,7 +1079,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
           parameters: {
             type: Type.OBJECT,
             properties: {
-              target: { type: Type.STRING, description: 'เป้าหมายที่ต้องการล้างผลตรวจ เช่น all, bag, cart, ambulance, drugs' },
+              target: { type: Type.STRING, description: 'เป้าหมายที่ต้องการล้างผลตรวจ เช่น all, bag, cart, drugs' },
             },
           },
         },
@@ -1061,7 +1089,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
           parameters: {
             type: Type.OBJECT,
             properties: {
-              category: { type: Type.STRING, description: 'หมวดหมู่ เช่น bag, cart, ambulance, drug' },
+              category: { type: Type.STRING, description: 'หมวดหมู่ เช่น bag, cart, drug' },
             },
           },
         },
@@ -1081,7 +1109,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
           parameters: {
             type: Type.OBJECT,
             properties: {
-              targetCategory: { type: Type.STRING, description: 'ปลายทาง: drug, bag, cart, ambulance' },
+              targetCategory: { type: Type.STRING, description: 'ปลายทาง: drug, bag, cart' },
               items: {
                 type: Type.ARRAY,
                 description: 'รายการยาหรืออุปกรณ์ที่ต้องการเบิกเพิ่ม',
@@ -1147,7 +1175,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
               },
               targetCategory: {
                 type: Type.STRING,
-                description: 'all | bag | cart | ambulance | drug | equipment',
+                description: 'all | bag | cart | drug | equipment',
               },
               items: {
                 type: Type.ARRAY,
@@ -1186,7 +1214,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
               },
               targetCategory: {
                 type: Type.STRING,
-                description: 'all | equipment | drug | bag | cart | ambulance',
+                description: 'all | equipment | drug | bag | cart',
               },
               mappings: {
                 type: Type.ARRAY,
@@ -1223,7 +1251,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
                 },
                 categories: {
                   type: Type.ARRAY,
-                  description: 'หมวดหมู่เป้าหมาย เช่น ["bag"], ["cart"], ["ambulance"], ["room"], ["all"]',
+                  description: 'หมวดหมู่เป้าหมาย เช่น ["bag"], ["cart"], ["room"], ["all"]',
                   items: { type: Type.STRING },
                 },
                 weeks: {
@@ -1267,11 +1295,11 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
                 },
                 page: {
                   type: Type.STRING,
-                  description: 'home | drug_check | room_check | bag_check | cart_check | ambulance_check | eq_overview',
+                  description: 'home | drug_check | room_check | bag_check | cart_check | eq_overview',
                 },
                 reportCategory: {
                   type: Type.STRING,
-                  description: 'bag | cart | ambulance | eq | drug',
+                  description: 'bag | cart | eq | drug',
                 },
                 roomId: { type: Type.STRING },
                 wardCode: { type: Type.STRING },
@@ -1305,7 +1333,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
           {
             name: 'ward_analytics',
             description:
-              'วิเคราะห์ข้อมูลความพร้อมทั้งวอร์ดทุกหมวดหมู่ (4+1 หมวด): เปอร์เซ็นต์ตรวจเช็ก, รายการหมดอายุ/ใกล้หมดอายุ, สต็อกต่ำกว่าเกณฑ์, รายการที่ยังขาดรูปภาพ, หรือสรุปส่งเวร',
+              'วิเคราะห์ข้อมูลความพร้อมทั้งวอร์ดทุกหมวดหมู่ (4 หมวด): เปอร์เซ็นต์ตรวจเช็ก, รายการหมดอายุ/ใกล้หมดอายุ, สต็อกต่ำกว่าเกณฑ์, รายการที่ยังขาดรูปภาพ, หรือสรุปส่งเวร',
             parameters: {
               type: Type.OBJECT,
               properties: {
@@ -1315,7 +1343,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
                 },
                 category: {
                   type: Type.STRING,
-                  description: 'all | drug | bag | cart | ambulance | equipment',
+                  description: 'all | drug | bag | cart | equipment',
                 },
               },
               required: ['scope'],
@@ -1357,15 +1385,14 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
       const hasAttachments = parsedAttachmentParts.length > 0;
       const preferWebSearch = !hasAttachments && isClinicalWebQuery(promptText);
       const preferTools = !hasAttachments && isLikelyActionCommand(promptText);
-      const isFastBulkImport = hasAttachments && isBulkImportMode;
-      const timeoutMs = isFastBulkImport ? 50000 : hasAttachments ? 120000 : 70000;
+      const timeoutMs = 120000;
 
       let response: any;
       try {
         response = await withAbortTimeout(timeoutMs, async (signal) => {
           if (preferWebSearch) {
             try {
-              return await withChildAbortTimeout(signal, 25000, (attemptSignal) =>
+              return await withChildAbortTimeout(signal, 30000, (attemptSignal) =>
                 aiClient.models.generateContent({
                   model: 'gemini-4-hydrogen',
                   contents: conversationContents,
@@ -1387,8 +1414,8 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
           if (hasAttachments) {
             const primaryModel = 'gemini-2.5-flash';
             const fallbackModel = 'gemini-3.1-flash-lite';
-            const primaryAttemptMs = 75000;
-            const fallbackAttemptMs = 45000;
+            const primaryAttemptMs = 85000;
+            const fallbackAttemptMs = 35000;
 
             try {
               return await withChildAbortTimeout(signal, primaryAttemptMs, (attemptSignal) =>
@@ -1434,7 +1461,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
 2) หากสั่งหลายอย่างต่อเนื่องในประโยคเดียว ให้เรียกใช้หลาย Function Calls พร้อมกันตามลำดับในรอบเดียวทันที!
 3) หากใช้สรรพนามต่อเนื่องจากรอบก่อน หรืออ้างถึงหน้าจอปัจจุบัน (เช่น "ตัวพวกนั้น", "ตัวเมื่อกี้", "ตัวที่เหลือ", "หน้านี้") ให้ดึงจาก [รายการที่อยู่บนหน้าจอปัจจุบัน] หรือ [Recent Referenced Items] แล้วเรียก Tool ทันที
 4) รูปแบบวันที่อินพุตคือ DD/MM/YYYY เสมอ: ส่งเข้า Tool เป็น ค.ศ. YYYY-MM-DD แต่ในคำตอบที่สื่อสารกับผู้ใช้ต้องแสดงเป็น พ.ศ. (+543) เสมอ!
-5) หากเป็นการสอบถามข้อมูลทั่วไป/ตอบคำถามคลังที่ไม่ต้องเปลี่ยนสถานะระบบ ให้ตอบเป็นภาษาไทยที่กระชับ ชัดเจน แสดง EXP เป็น พ.ศ. (+543) และลงท้ายด้วย ===CHOICES=== ตามด้วยปุ่มลัด 3 ข้อ]`;
+5) ให้ตอบภาษาไทยที่กระชับ สั้น ชัดเจน (ความยาว 2-4 บรรทัด ไม่ร่ายยาว) เพื่อลดขนาด JSON Payload ป้องกัน Timeout แสดง EXP เป็น พ.ศ. (+543) เสมอ และลงท้ายด้วย ===CHOICES=== ตามด้วยปุ่มลัด 3 ข้อ]`;
           const forcedToolConfig = forceExpiryTool
             ? {
                 toolConfig: {
@@ -1470,7 +1497,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
             : {};
 
           try {
-            return await withChildAbortTimeout(signal, 35000, (attemptSignal) =>
+            return await withChildAbortTimeout(signal, 80000, (attemptSignal) =>
               aiClient.models.generateContent({
                 model: 'gemini-4-hydrogen',
                 contents: conversationContents,
@@ -1486,7 +1513,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
           } catch (eTool1: any) {
             if (signal.aborted) throw eTool1;
             console.info('[AuraChat] gemini-4-hydrogen unified tool fallback to gemini-3.1-flash-lite:', eTool1?.message || eTool1);
-            return await withChildAbortTimeout(signal, 25000, (attemptSignal) =>
+            return await withChildAbortTimeout(signal, 40000, (attemptSignal) =>
               aiClient.models.generateContent({
                 model: 'gemini-3.1-flash-lite',
                 contents: conversationContents,
@@ -1638,14 +1665,12 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
               .filter((it: any) => it.name.length > 0);
 
             const inferCatFromText = (txt: string, aiCat?: string): string => {
-              const qLower = `${txt} ${aiCat || ''}`.toLowerCase();
-              if (/รถพยาบาล|ambulance/.test(qLower)) return 'ambulance';
-              if (/รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/.test(txt.toLowerCase())) return 'cart';
-              if (/กระเป๋า|ในเป๋า|เข้ากระเป๋า|\bbag\b/.test(txt.toLowerCase())) return 'bag';
-              if (/คลังยา|หน้ายา|\bdrug\b/.test(txt.toLowerCase())) return 'drug';
-              if (/ครุภัณฑ์|ห้องผ่าตัด|\bequipment\b/.test(txt.toLowerCase())) return 'equipment';
+              const tLower = txt.toLowerCase();
+              if (/รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/.test(tLower)) return 'cart';
+              if (/กระเป๋า|ในเป๋า|เข้ากระเป๋า|\bbag\b/.test(tLower)) return 'bag';
+              if (/คลังยา|หน้ายา|\bdrug\b/.test(tLower)) return 'drug';
+              if (/ครุภัณฑ์|ห้องผ่าตัด|\bequipment\b/.test(tLower)) return 'equipment';
               const c = String(aiCat || '').toLowerCase();
-              if (/amb/.test(c)) return 'ambulance';
               if (/cart|รถ/.test(c)) return 'cart';
               if (/drug|ยา/.test(c)) return 'drug';
               if (/eq|room|ครุ/.test(c)) return 'equipment';
@@ -1770,11 +1795,11 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
             properties: {
               targetCategory: {
                 type: Type.STRING,
-                description: 'cart, ambulance, bag, drug, หรือ equipment',
+                description: 'cart, bag, drug, หรือ equipment',
               },
               targetLocation: {
                 type: Type.STRING,
-                description: 'รถฉุกเฉิน, รถพยาบาลฉุกเฉิน, กระเป๋าฉุกเฉิน, คลังยา, หรือ ครุภัณฑ์',
+                description: 'รถฉุกเฉิน, กระเป๋าฉุกเฉิน, คลังยา, หรือ ครุภัณฑ์',
               },
               items: {
                 type: Type.ARRAY,
@@ -1805,7 +1830,7 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
 - exp: วันหมดอายุเป็น ค.ศ. YYYY-MM-DD (แปลง พ.ศ. 2 หลัก 69=2569=2026, 70=2570=2027, 71=2571=2028, 72=2572=2029) ถ้าไม่มีใส่ "-"
 - status: COMPLETE, INCOMPLETE หรือ EXPIRED`;
 
-          const rescueResp = await withAbortTimeout(65000, (rescueSignal) =>
+          const rescueResp = await withAbortTimeout(120000, (rescueSignal) =>
             aiClient.models.generateContent({
               model: 'gemini-2.5-flash',
               contents: [
@@ -1865,24 +1890,20 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
             .filter(Boolean) as any[];
 
           if (cleanRescueRows.length > 0) {
-            const qLower = `${userText} ${String(rescueJson?.targetLocation || '')} ${String(
-              rescueJson?.targetCategory || ''
-            )}`.toLowerCase();
-            const rescueCat = /รถพยาบาล|ambulance/.test(qLower)
-              ? 'ambulance'
-              : /รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/.test(userText.toLowerCase()) ||
-                /cart|รถ/.test(String(rescueJson?.targetCategory || '').toLowerCase())
-              ? 'cart'
-              : /กระเป๋า|ในเป๋า|เข้ากระเป๋า|\bbag\b/.test(userText.toLowerCase()) ||
-                /bag|เป๋า/.test(String(rescueJson?.targetCategory || '').toLowerCase())
-              ? 'bag'
-              : /คลังยา|หน้ายา|\bdrug\b/.test(userText.toLowerCase()) ||
-                /drug|ยา/.test(String(rescueJson?.targetCategory || '').toLowerCase())
-              ? 'drug'
-              : /ครุภัณฑ์|ห้องผ่าตัด|\bequipment\b/.test(userText.toLowerCase()) ||
-                /eq|room|ครุ/.test(String(rescueJson?.targetCategory || '').toLowerCase())
-              ? 'equipment'
-              : 'bag';
+            const rescueCat =
+              /รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/.test(userText.toLowerCase()) ||
+              /cart|รถ/.test(String(rescueJson?.targetCategory || '').toLowerCase())
+                ? 'cart'
+                : /กระเป๋า|ในเป๋า|เข้ากระเป๋า|\bbag\b/.test(userText.toLowerCase()) ||
+                  /bag|เป๋า/.test(String(rescueJson?.targetCategory || '').toLowerCase())
+                ? 'bag'
+                : /คลังยา|หน้ายา|\bdrug\b/.test(userText.toLowerCase()) ||
+                  /drug|ยา/.test(String(rescueJson?.targetCategory || '').toLowerCase())
+                ? 'drug'
+                : /ครุภัณฑ์|ห้องผ่าตัด|\bequipment\b/.test(userText.toLowerCase()) ||
+                  /eq|room|ครุ/.test(String(rescueJson?.targetCategory || '').toLowerCase())
+                ? 'equipment'
+                : 'bag';
 
             parsedAction = {
               type: 'DIRECT_CATEGORY_IMPORT',
@@ -1917,19 +1938,17 @@ ${equipmentCatalogStr ? `\n[รายการครุภัณฑ์ปัจ�
         const fnName = primaryCall.name;
         const fnArgs = (primaryCall.args as any) || {};
         if (fnName === 'delete_specific_items') {
-          suggestedChoices = ['📋 สรุปส่งเวร (Shift Handover)', '💼 เปิดกระเป๋าฉุกเฉิน', '🚑 เปิดรถพยาบาลฉุกเฉิน'];
+          suggestedChoices = ['📋 สรุปส่งเวร (Shift Handover)', '💼 เปิดกระเป๋าฉุกเฉิน', '🚨 เปิดรถฉุกเฉิน'];
         } else if (fnName === 'delete_all_items' || fnName === 'delete_all_equipment' || fnName === 'clear_category_items' || fnName === 'clearTargetInventory') {
           suggestedChoices = ['🏥 เปิดภาพรวมครุภัณฑ์', '📋 สรุปส่งเวร (Shift Handover)', '💊 เช็กสต็อกคลังยาวิสัญญี'];
         } else if (fnName === 'add_new_item') {
           suggestedChoices = ['📋 สรุปส่งเวร (Shift Handover)', '🏥 เปิดภาพรวมครุภัณฑ์', '💼 เปิดกระเป๋าฉุกเฉิน'];
         } else if (fnName === 'resetChecklist') {
-          suggestedChoices = ['🚨 ตรวจเช็กรถฉุกเฉิน', '💼 ตรวจเช็กกระเป๋าฉุกเฉิน', '🚑 ตรวจเช็กรถพยาบาลฉุกเฉิน'];
+          suggestedChoices = ['🚨 ตรวจเช็กรถฉุกเฉิน', '💼 ตรวจเช็กกระเป๋าฉุกเฉิน', '💊 เช็กคลังยาวิสัญญี'];
         } else if (fnName === 'navigate_or_export' || fnName === 'navigateToPage' || fnName === 'navigate_app') {
           const page = String(fnArgs.page || fnArgs.targetView || '');
           if (page.includes('cart')) {
             suggestedChoices = ['📸 สแกนใบตรวจเช็กรถ', '✅ เช็กครบทุกรายการในรถ', '💊 ตรวจยาวิสัญญี'];
-          } else if (page.includes('ambulance')) {
-            suggestedChoices = ['✅ เช็กครบรถพยาบาล', '💼 ไปหน้ากระเป๋าฉุกเฉิน', '📋 สรุปส่งเวร (Shift Handover)'];
           } else if (page.includes('bag')) {
             suggestedChoices = ['📸 สแกนใบตรวจเช็กกระเป๋า', '✅ เช็กครบทุกรายการในกระเป๋า', '🚨 ไปหน้ารถฉุกเฉิน'];
           } else if (page.includes('drug')) {

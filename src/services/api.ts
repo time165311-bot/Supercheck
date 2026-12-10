@@ -1,4 +1,5 @@
 import { auth } from './firebase';
+import { getBangkokTodayIso } from '../utils/dateUtils';
 
 interface SessionCache {
   token: string;
@@ -248,14 +249,14 @@ export function buildReportSyncKey(params: {
 }): string {
   const rawType = String(params.type || 'eq').trim().toLowerCase();
   const typeKey = rawType === 'equipment' ? 'eq' : rawType;
-  const datePart = String(params.date || new Date().toISOString().split('T')[0]).trim().slice(0, 10);
+  const datePart = String(params.date || getBangkokTodayIso()).trim().slice(0, 10);
   const monthPart = datePart.slice(0, 7) || String(params.monthYear || '').trim();
   const cleanLoc = String(params.location || 'all')
     .trim()
     .replace(/\s+/g, '')
     .toUpperCase();
 
-  if (typeKey === 'bag' || typeKey === 'cart' || typeKey === 'ambulance') {
+  if (typeKey === 'bag' || typeKey === 'cart') {
     const wk = params.week !== undefined && params.week !== '' ? `_w${params.week}` : '';
     return `${typeKey}_${monthPart}${wk}`;
   }
@@ -324,25 +325,34 @@ export async function sendInspectionToGas(
     });
 
   try {
-    await fetch(apiUrl, {
+    const res = await authorizedFetch('/api/system/submit-gas', {
       method: 'POST',
-      mode: 'no-cors',
       headers: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        a: 'log',
-        reportKey: resolvedKey,
-        ...payload,
+        apiUrl,
+        payload: {
+          a: 'log',
+          reportKey: resolvedKey,
+          ...payload,
+        },
       }),
     });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) {
+      return {
+        success: false,
+        message: data?.message || `เกิดข้อผิดพลาดในการส่งข้อมูลเข้า Google Sheet (HTTP ${res.status})`,
+      };
+    }
     markReportKeySubmitted(resolvedKey, {
       sheetName: payload.sheetName || payload.sheet || payload.title || '-',
       who: payload.who || payload.user || 'เจ้าหน้าที่',
     });
     return {
       success: true,
-      message: 'ส่งข้อมูลรายงานเข้า Google Sheet เรียบร้อยแล้ว',
+      message: data?.message || 'ส่งข้อมูลรายงานเข้า Google Sheet เรียบร้อยแล้ว',
       reportKey: resolvedKey,
     };
   } catch (err: any) {
@@ -430,15 +440,15 @@ export async function pullDataFromGoogleSheets(
   }
 
   return {
-    success: true,
-    message: 'ตรวจสอบการเชื่อมต่อกับ Google Sheet สำเร็จ ข้อมูลในเครื่องเป็นเวอร์ชันล่าสุดแล้ว',
+    success: false,
+    message: 'ไม่สามารถดึงข้อมูลจาก Google Sheet ได้ กรุณาตรวจสอบ URL หรือสิทธิ์การแชร์ (ต้องเปิดสิทธิ์เป็น Anyone / Viewer)',
   };
 }
 
 export async function comparePaperWithWeb(
   fileOrBlob: File | Blob,
   currentWebItems: any[],
-  targetType: 'bag' | 'cart' | 'ambulance' | 'drug' | string = 'bag',
+  targetType: 'bag' | 'cart' | 'drug' | string = 'bag',
   fileName?: string,
   signal?: AbortSignal
 ): Promise<{ success: boolean; result: any; message?: string; isQuotaExceeded?: boolean }> {

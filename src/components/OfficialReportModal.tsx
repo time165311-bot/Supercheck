@@ -70,7 +70,7 @@ export interface OfficialReportItemRow {
 export interface OfficialReportModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialCategory?: 'eq' | 'bag' | 'cart' | 'drug' | 'ambulance' | string;
+  initialCategory?: 'eq' | 'bag' | 'cart' | 'drug' | string;
   initialDrugSubCategory?: 'all' | 'monthly' | 'quarterly' | 'adhoc';
   title?: string;
   date?: string;
@@ -79,14 +79,13 @@ export interface OfficialReportModalProps {
   eqItems?: OfficialReportItemRow[];
   bagItems?: OfficialReportItemRow[];
   cartItems?: OfficialReportItemRow[];
-  ambulanceItems?: OfficialReportItemRow[];
   drugs?: DrugItem[];
   sheetUrl?: string;
   apiUrl?: string;
   historyRecords?: InspectionHistoryRecord[];
   currentUser?: User | null;
-  onDeleteHistoryRecord?: (recordId: string, category?: 'eq' | 'bag' | 'cart' | 'drug' | 'ambulance' | string) => Promise<void> | void;
-  onDeleteAllHistoryRecords?: (category: 'eq' | 'bag' | 'cart' | 'drug' | 'ambulance' | string, recordIds: string[]) => Promise<void> | void;
+  onDeleteHistoryRecord?: (recordId: string, category?: 'eq' | 'bag' | 'cart' | 'drug' | string) => Promise<void> | void;
+  onDeleteAllHistoryRecords?: (category: 'eq' | 'bag' | 'cart' | 'drug' | string, recordIds: string[]) => Promise<void> | void;
   initialWeek?: number;
   initialWeekDates?: { [week: number]: string };
   initialRoundId?: string;
@@ -364,7 +363,6 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   eqItems = [],
   bagItems = [],
   cartItems = [],
-  ambulanceItems = [],
   drugs: propDrugs,
   apiUrl = '',
   historyRecords = [],
@@ -377,11 +375,11 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
 }) => {
   const { activeChannel, wardAppRules } = useDataContext();
   const [isPrinting, setIsPrinting] = useState(false);
-  const [selectedCategory, setSelectedCategory] = useState<'eq' | 'bag' | 'cart' | 'drug' | 'ambulance'>('eq');
+  const [selectedCategory, setSelectedCategory] = useState<'eq' | 'bag' | 'cart' | 'drug'>('eq');
   const [selectedRoundId, setSelectedRoundId] = useState<string>('current');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
   const [recordToDelete, setRecordToDelete] = useState<InspectionHistoryRecord | null>(null);
-  const [confirmDeleteAllCategory, setConfirmDeleteAllCategory] = useState<'eq' | 'bag' | 'cart' | 'drug' | 'ambulance' | null>(null);
+  const [confirmDeleteAllCategory, setConfirmDeleteAllCategory] = useState<'eq' | 'bag' | 'cart' | 'drug' | null>(null);
   const [isDeletingAllHistory, setIsDeletingAllHistory] = useState(false);
   const [isExportingGas, setIsExportingGas] = useState<boolean>(false);
   const [duplicateConfirmRecord, setDuplicateConfirmRecord] = useState<SubmittedReportRecord | null>(null);
@@ -790,8 +788,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       const t = String(r.type || '').toLowerCase();
       if (selectedCategory === 'eq') return !t || t === 'eq' || t === 'equipment' || t.includes('ครุภัณฑ์');
       if (selectedCategory === 'bag') return t === 'bag' || t.includes('กระเป๋า');
-      if (selectedCategory === 'cart') return t === 'cart' || (t.includes('รถ') && !t.includes('พยาบาล'));
-      if (selectedCategory === 'ambulance') return t === 'ambulance' || t.includes('พยาบาล');
+      if (selectedCategory === 'cart') return t === 'cart' || t.includes('รถ');
       if (selectedCategory === 'drug') return t === 'drug' || t === 'drugs' || t.includes('ยา');
       return true;
     });
@@ -837,13 +834,13 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   }, [inspectorNameInput, currentUser, inspector]);
 
   const { activeItems, displayTitle, displayDate, displayInspector } = useMemo(() => {
-    const sanitizeCategoryRows = (rows: OfficialReportItemRow[], cat: 'bag' | 'cart' | 'ambulance') => {
+    const sanitizeCategoryRows = (rows: OfficialReportItemRow[], cat: 'bag' | 'cart') => {
       return (rows || []).filter((r) => {
         const locLower = String(r.location || '').toLowerCase();
         const codeUpper = String(r.code || '').toUpperCase();
         if (codeUpper.startsWith('DRUG-') || codeUpper.startsWith('EQ-')) return false;
         if (locLower.startsWith('or ') || locLower.includes('คลังยา')) return false;
-        if (cat === 'bag' && (locLower.includes('รถฉุกเฉิน') || locLower.includes('ambulance'))) return false;
+        if (cat === 'bag' && locLower.includes('รถฉุกเฉิน')) return false;
         return true;
       });
     };
@@ -852,7 +849,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       const recRows = selectedRecord.rows || [];
       return {
         activeItems:
-          selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance'
+          selectedCategory === 'bag' || selectedCategory === 'cart'
             ? sanitizeCategoryRows(recRows, selectedCategory)
             : recRows,
         displayTitle: selectedRecord.title || title,
@@ -884,24 +881,16 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         displayInspector: activeUserName,
       };
     }
-    if (selectedCategory === 'ambulance') {
-      return {
-        activeItems: sanitizeCategoryRows(ambulanceItems, 'ambulance'),
-        displayTitle: 'แบบฟอร์มตรวจสอบความพร้อม รถพยาบาลฉุกเฉิน (Ambulance)',
-        displayDate: surveyDate,
-        displayInspector: activeUserName,
-      };
-    }
     return {
       activeItems: drugReportItems,
       displayTitle: 'แบบฟอร์มตรวจสอบและเบิกจ่ายคลังยาและสารน้ำ',
       displayDate: surveyDate,
       displayInspector: activeUserName,
     };
-  }, [selectedRecord, selectedCategory, eqItems, bagItems, cartItems, ambulanceItems, items, drugReportItems, title, surveyDate, activeUserName]);
+  }, [selectedRecord, selectedCategory, eqItems, bagItems, cartItems, items, drugReportItems, title, surveyDate, activeUserName]);
 
   const memoizedWeekItemValues = useMemo(() => {
-    if (selectedCategory !== 'bag' && selectedCategory !== 'cart' && selectedCategory !== 'ambulance') return {};
+    if (selectedCategory !== 'bag' && selectedCategory !== 'cart') return {};
     if (selectedRecord) {
       return activeItems.reduce((acc, it) => {
         if (it.name) {
@@ -941,7 +930,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       .replace(/\s*\(ภาพรวมทุกห้อง\)/g, '')
       .replace(/^แบบฟอร์มตรวจสอบ.*$/g, '')
       .trim();
-    if (!raw || raw.includes('แบบฟอร์ม') || raw.includes('คลินิกงานบริการ') || selectedCategory === 'eq' || selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance') {
+    if (!raw || raw.includes('แบบฟอร์ม') || raw.includes('คลินิกงานบริการ') || selectedCategory === 'eq' || selectedCategory === 'bag' || selectedCategory === 'cart') {
       return customHospital || 'คลินิกงานบริการผู้ป่วยในวิสัญญี';
     }
     return raw;
@@ -951,7 +940,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     let monthVal = '';
     let yearVal = '';
     
-    if (isBlankForm && (selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance')) {
+    if (isBlankForm && (selectedCategory === 'bag' || selectedCategory === 'cart')) {
       monthVal = '....................................................';
       yearVal = '............';
     } else {
@@ -964,7 +953,6 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     if (selectedCategory === 'eq') return `ทะเบียนรายการครุภัณฑ์และอุปกรณ์${chanTag}`;
     if (selectedCategory === 'bag') return `ตารางตรวจเช็คกระเป๋า Emergency${chanTag} ประจำเดือน ${monthVal} พ.ศ. ${yearVal}`;
     if (selectedCategory === 'cart') return `ตารางตรวจเช็ครถ Emergency${chanTag} ประจำเดือน ${monthVal} พ.ศ. ${yearVal}`;
-    if (selectedCategory === 'ambulance') return `ตารางตรวจเช็ครถพยาบาลฉุกเฉิน (Ambulance)${chanTag} ประจำเดือน ${monthVal} พ.ศ. ${yearVal}`;
     if (selectedCategory === 'drug') return getDrugCategoryTitle(drugSubCategory, displayDate);
     return `ทะเบียนรายการครุภัณฑ์และอุปกรณ์${chanTag}`;
   }, [selectedCategory, drugSubCategory, displayDate, activeChannel, isBlankForm]);
@@ -1022,7 +1010,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       );
     }
 
-    if (selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance') {
+    if (selectedCategory === 'bag' || selectedCategory === 'cart') {
       return (
         <EmergencyChecklistReportPreview
           type={selectedCategory}
@@ -1091,7 +1079,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         subCategory: drugSubCategory,
         headerNote: drugHeaderNote,
       });
-    } else if (selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance') {
+    } else if (selectedCategory === 'bag' || selectedCategory === 'cart') {
       const wkVals = selectedRecord ? activeItems.reduce((acc, it) => {
         if (it.name) {
           acc[`${it.name}|${it.code || ''}`] = it.weekVals || {};
@@ -1183,7 +1171,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           formatAnyExpDisplayBE(d.expDate) || d.expDate || '-',
           d.note || '-',
         ]);
-      } else if (selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance') {
+      } else if (selectedCategory === 'bag' || selectedCategory === 'cart') {
         headers = ['ลำดับ', 'หมวด/ชั้น', 'รายการอุปกรณ์/ยา', 'จำนวน', 'วันหมดอายุ', 'ผลการตรวจ'];
         rows = activeItems.map((it, idx) => [
           idx + 1,
@@ -1267,7 +1255,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         date: displayDate,
       });
     }
-    if (selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance') {
+    if (selectedCategory === 'bag' || selectedCategory === 'cart') {
       return buildReportSyncKey({
         type: selectedCategory,
         date: displayDate,
@@ -1344,11 +1332,9 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
             note: d.note,
           })),
         });
-      } else if (selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance') {
+      } else if (selectedCategory === 'bag' || selectedCategory === 'cart') {
         const uniqueSheet = selectedCategory === 'bag'
           ? `กระเป๋า_EMER_${dateFormatted}`
-          : selectedCategory === 'ambulance'
-          ? `รถพยาบาล_EMER_${dateFormatted}`
           : `รถ_EMER_${dateFormatted}`;
         
         // Group and Sort Naturally for Sheets
@@ -1367,7 +1353,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         await sendInspectionToGas(apiUrl, {
           reportKey: currentReportKey,
           type: selectedCategory,
-          sheet: selectedCategory === 'bag' ? 'กระเป๋า Emergency' : selectedCategory === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถ Emergency',
+          sheet: selectedCategory === 'bag' ? 'กระเป๋า Emergency' : 'รถ Emergency',
           sheetName: uniqueSheet,
           title: mainDocHeading,
           date: displayDate,
@@ -1525,7 +1511,6 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
               { id: 'eq', label: 'ครุภัณฑ์', emoji: '🏫', count: eqItems.length || items.length },
               { id: 'bag', label: 'กระเป๋าฉุกเฉิน', emoji: '🎒', count: bagItems.length },
               { id: 'cart', label: 'รถฉุกเฉิน', emoji: '🛒', count: cartItems.length },
-              { id: 'ambulance', label: 'รถพยาบาล', emoji: '🚑', count: ambulanceItems.length },
               { id: 'drug', label: 'คลังยา & สารน้ำ', emoji: '💊', count: resolvedDrugs.length },
             ].map((cat) => (
               <button
@@ -1791,7 +1776,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                   <span>รีเซ็ตขนาดพอดีจอ (Fit)</span>
                 </button>
 
-                {(selectedCategory === 'bag' || selectedCategory === 'cart' || selectedCategory === 'ambulance') && (
+                {(selectedCategory === 'bag' || selectedCategory === 'cart') && (
                   <button
                     type="button"
                     onClick={() => setIsBlankForm(!isBlankForm)}

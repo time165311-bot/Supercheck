@@ -58,6 +58,7 @@ import {
 import {
   diffDaysFromBangkokToday,
   formatIsoToThaiDmyBE,
+  getBangkokTodayIso,
   normalizeExpDateToIso,
 } from '../utils/dateUtils';
 import { getWednesdaysInfoForMonth, getWednesdaysIsoDates } from '../utils/wednesdayUtils';
@@ -76,11 +77,11 @@ export interface UseAuraActionsParams {
   setDrugs: Dispatch<SetStateAction<DrugItem[]>>;
   equipment: Record<string, EquipmentItem[]>;
   setEquipment: Dispatch<SetStateAction<Record<string, EquipmentItem[]>>>;
-  lists: Record<'bag' | 'cart' | 'ambulance' | string, ListConfig>;
+  lists: Record<'bag' | 'cart' | string, ListConfig>;
   setLists: (
     newLists:
-      | Record<'bag' | 'cart' | 'ambulance' | string, ListConfig>
-      | ((prev: Record<'bag' | 'cart' | 'ambulance' | string, ListConfig>) => Record<'bag' | 'cart' | 'ambulance' | string, ListConfig>)
+      | Record<'bag' | 'cart' | string, ListConfig>
+      | ((prev: Record<'bag' | 'cart' | string, ListConfig>) => Record<'bag' | 'cart' | string, ListConfig>)
   ) => void;
   globalChecks: Record<string, Record<string, CheckItemState>>;
   setGlobalChecks: (
@@ -98,7 +99,6 @@ export interface UseAuraActionsParams {
   ) => void;
   formattedBagItems: any[];
   formattedCartItems: any[];
-  formattedAmbulanceItems?: any[];
   setHistoryRecords: Dispatch<SetStateAction<InspectionHistoryRecord[]>>;
   setPendingClearCategory: Dispatch<SetStateAction<string | null>>;
   reRenderData: () => void;
@@ -196,7 +196,6 @@ export function useAuraActions(params: UseAuraActionsParams) {
     setEmergencyWeekDates,
     formattedBagItems,
     formattedCartItems,
-    formattedAmbulanceItems = [],
     setHistoryRecords,
     setPendingClearCategory,
     reRenderData,
@@ -260,7 +259,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
         if (Array.isArray(remoteEq) && remoteEq.length > 0) {
           const roomItems = remoteEq.filter((it) => {
             const t = String(it.type || 'room').toLowerCase();
-            return t !== 'bag' && t !== 'cart' && t !== 'ambulance' && (!it.id || !tombstoneSet.has(it.id));
+            return t !== 'bag' && t !== 'cart' && (!it.id || !tombstoneSet.has(it.id));
           });
           if (roomItems.length > 0) {
             const grouped: Record<string, EquipmentItem[]> = {};
@@ -297,9 +296,9 @@ export function useAuraActions(params: UseAuraActionsParams) {
 
   // Aura Smart Bulk Auto-Check Engine (100% Pass with true sub-item quantities & auto-calculated Wednesdays)
   const handleAuraBulkAutoCheck = useCallback(
-    async (arg: { categories: ('bag' | 'cart' | 'ambulance')[]; weeks: number[]; onlyUnchecked?: boolean }) => {
-      const categories: ('bag' | 'cart' | 'ambulance')[] =
-        arg.categories.length > 0 ? arg.categories : ['bag', 'cart', 'ambulance'];
+    async (arg: { categories: ('bag' | 'cart')[]; weeks: number[]; onlyUnchecked?: boolean }) => {
+      const categories: ('bag' | 'cart')[] =
+        arg.categories.length > 0 ? arg.categories : ['bag', 'cart'];
       const wedIsoMap = getWednesdaysIsoDates(new Date());
       const wedInfo = getWednesdaysInfoForMonth(new Date());
       const weeks = arg.weeks.length > 0 ? arg.weeks : wedInfo.weeks;
@@ -363,21 +362,15 @@ export function useAuraActions(params: UseAuraActionsParams) {
       const finalWeekDates = nextWeekDates[primaryCat] || {};
 
       const itemsForSnapshot =
-        primaryCat === 'bag'
-          ? formattedBagItems
-          : primaryCat === 'ambulance'
-          ? formattedAmbulanceItems
-          : formattedCartItems;
+        primaryCat === 'bag' ? formattedBagItems : formattedCartItems;
       const catTitle =
         primaryCat === 'bag'
           ? 'แบบฟอร์มตรวจสอบความพร้อม กระเป๋า Emergency'
-          : primaryCat === 'ambulance'
-          ? 'แบบฟอร์มตรวจสอบความพร้อม รถพยาบาลฉุกเฉิน'
           : 'แบบฟอร์มตรวจสอบความพร้อม รถ Emergency';
       const newRecord: InspectionHistoryRecord = {
         id: `${primaryCat}_wk${primaryWeek}_${Date.now()}`,
         timestamp: new Date().toLocaleString('th-TH'),
-        date: now.toISOString().split('T')[0],
+        date: getBangkokTodayIso(),
         type: primaryCat,
         title: `${catTitle} (สัปดาห์ที่ ${primaryWeek})`,
         who: currentUser?.name || 'ผู้ดูแลระบบ (Admin)',
@@ -426,7 +419,6 @@ export function useAuraActions(params: UseAuraActionsParams) {
       activeChannelId,
       currentUser,
       emergencyWeekDates,
-      formattedAmbulanceItems,
       formattedBagItems,
       formattedCartItems,
       globalChecks,
@@ -487,30 +479,6 @@ export function useAuraActions(params: UseAuraActionsParams) {
           details: { category: 'equipment', channelId, note: 'ล้างข้อมูลครุภัณฑ์ทุกห้อง (ยืนยันโดยผู้ใช้)' },
           currentUser,
         });
-      } else if (q.includes('พยาบาล') || q.includes('ambulance') || q.includes('รถพยาบาล')) {
-        const { clearedCount } = clearChannelCategory(channelId, 'ambulance');
-        const nextLists = {
-          ...lists,
-          ambulance: {
-            ...(lists.ambulance || { title: 'รถพยาบาลฉุกเฉิน', sheet: 'รถ Ambulance', groups: {} }),
-            groups: {},
-          },
-        };
-        setLists(nextLists);
-        setStored(getChannelListsKey(channelId), nextLists);
-        if (isMaster) {
-          setStored(STORAGE_KEYS.CUSTOM_LISTS, nextLists);
-        }
-        await clearChannelEquipmentInFirebase(channelId, 'ambulance').catch(() => {});
-        await persistClearedFlags({ ambulanceCleared: true }, channelId);
-        reRenderData();
-        logAuditEvent({
-          action: 'CLEAR_AMBULANCE',
-          targetCollection: 'ambulance',
-          targetId: channelId,
-          details: { clearedCount, note: 'ล้างข้อมูลรถพยาบาลฉุกเฉิน (ยืนยันโดยผู้ใช้)' },
-          currentUser,
-        });
       } else if (q.includes('รถ') || q.includes('cart')) {
         const { clearedCount } = clearChannelCategory(channelId, 'cart');
         reRenderData();
@@ -559,7 +527,6 @@ export function useAuraActions(params: UseAuraActionsParams) {
           equipmentCleared: currentFlags.equipmentCleared,
           bagCleared: currentFlags.bagCleared,
           cartCleared: currentFlags.cartCleared,
-          ambulanceCleared: currentFlags.ambulanceCleared,
         },
       };
     },
@@ -763,7 +730,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
 
   const handleAuraUpdateItem = useCallback(
     async (arg: {
-      targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+      targetType: 'drug' | 'bag' | 'cart' | 'room';
       itemId: string;
       roomId?: string;
       newExp?: string;
@@ -879,7 +846,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
         };
       }
 
-      if (arg.targetType === 'bag' || arg.targetType === 'cart' || arg.targetType === 'ambulance') {
+      if (arg.targetType === 'bag' || arg.targetType === 'cart') {
         const cat = arg.targetType;
         const currentList = freshLists[cat];
         if (!currentList?.groups) return { success: false, updatedName: '', dbSaved: false };
@@ -995,7 +962,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
           targetCollection: cat,
           targetId: matchedItemKey,
           itemName: updatedName,
-          category: cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน',
+          category: cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน',
           oldValue: prevSummary,
           newValue: normalizedStatus ? `${nextSummary}, สถานะ ${normalizedStatus}` : nextSummary,
           details: {
@@ -1160,11 +1127,11 @@ export function useAuraActions(params: UseAuraActionsParams) {
     ]
   );
 
-  // ⚡ Atomic Multi-Item Batch Update across drugs, bag/cart/ambulance, and OR equipment
+  // ⚡ Atomic Multi-Item Batch Update across drugs, bag/cart, and OR equipment
   const handleAuraBatchUpdateItems = useCallback(
     async (
       items: Array<{
-        targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+        targetType: 'drug' | 'bag' | 'cart' | 'room';
         itemId: string;
         itemName?: string;
         locationLabel?: string;
@@ -1183,7 +1150,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
       dbSaved: boolean;
       error?: string;
       updatedResults: Array<{
-        targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+        targetType: 'drug' | 'bag' | 'cart' | 'room';
         itemId: string;
         updatedName: string;
         locationLabel: string;
@@ -1227,7 +1194,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
       const equipmentToSaveMap = new Map<string, EquipmentItem>();
 
       const updatedResults: Array<{
-        targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+        targetType: 'drug' | 'bag' | 'cart' | 'room';
         itemId: string;
         updatedName: string;
         locationLabel: string;
@@ -1330,7 +1297,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
           continue;
         }
 
-        if (arg.targetType === 'bag' || arg.targetType === 'cart' || arg.targetType === 'ambulance') {
+        if (arg.targetType === 'bag' || arg.targetType === 'cart') {
           const cat = arg.targetType;
           const currentList = nextLists[cat];
           if (!currentList?.groups) {
@@ -1448,7 +1415,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
           if (arg.note) changesSummary.push(`หมายเหตุ: ${arg.note}`);
 
           const fallbackCatLabel =
-            cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+            cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
           updatedResults.push({
             targetType: cat,
             itemId: matchedItemKey,
@@ -1725,7 +1692,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
   const handleAuraDeleteSpecificItems = useCallback(
     async (
       targets: Array<{
-        targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+        targetType: 'drug' | 'bag' | 'cart' | 'room';
         itemId: string;
         roomId?: string;
         name?: string;
@@ -1750,7 +1717,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
       const newTombstones: string[] = [];
       const firebaseDeletes: Array<Promise<any>> = [];
       const trashArchives: Array<{
-        targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+        targetType: 'drug' | 'bag' | 'cart' | 'room';
         category: string;
         groupOrRoomId: string;
         itemName: string;
@@ -1792,7 +1759,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
           continue;
         }
 
-        if (target.targetType === 'bag' || target.targetType === 'cart' || target.targetType === 'ambulance') {
+        if (target.targetType === 'bag' || target.targetType === 'cart') {
           const cat = target.targetType;
           const cfg = nextLists[cat];
           if (!cfg?.groups) continue;
@@ -1821,7 +1788,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
           if (matchedInCat) {
             listsChanged = true;
             nextLists[cat] = { ...cfg, groups: updatedGroups };
-            const catLabel = cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+            const catLabel = cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
             const removedObj = matchedInCat as EquipmentItem;
             deletedLabels.push(`${removedObj.name} (${catLabel})`);
             const tokens = makeItemTombstoneTokens(
@@ -1993,7 +1960,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
   // ➕ Universal Add New Item across all 5 categories (with live Firestore state + smart sub-item insertion)
   const handleAuraAddNewItem = useCallback(
     async (arg: {
-      category: 'equipment' | 'drug' | 'bag' | 'cart' | 'ambulance';
+      category: 'equipment' | 'drug' | 'bag' | 'cart';
       name: string;
       subItemLabel?: string;
       groupOrRoom?: string;
@@ -2044,7 +2011,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
             : groupText.includes('ครั้งคราว') || groupText.includes('adhoc')
             ? 'adhoc'
             : 'monthly';
-        const todayStr = new Date().toISOString().split('T')[0];
+        const todayStr = getBangkokTodayIso();
         const newDrug: DrugItem = {
           id: `drug_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
           name: cleanName,
@@ -2094,13 +2061,13 @@ export function useAuraActions(params: UseAuraActionsParams) {
         return { success: true, addedLabel: cleanName, categoryLabel: 'คลังยา & สารน้ำ', snapshot };
       }
 
-      if (arg.category === 'bag' || arg.category === 'cart' || arg.category === 'ambulance') {
+      if (arg.category === 'bag' || arg.category === 'cart') {
         const cat = arg.category;
         const catLabel =
-          cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+          cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
         const currentList = freshLists[cat] || {
           title: catLabel,
-          sheet: cat === 'bag' ? 'กระเป๋า Emergency' : cat === 'ambulance' ? 'รถ Ambulance' : 'รถ Emergency',
+          sheet: cat === 'bag' ? 'กระเป๋า Emergency' : 'รถ Emergency',
           groups: {},
         };
 
@@ -2191,15 +2158,11 @@ export function useAuraActions(params: UseAuraActionsParams) {
             globalChecks: nextGlobal,
             emergencyWeekDates,
             deletedItemIds: nextTombstones,
-            ...(cat === 'bag'
-              ? { bagCleared: false }
-              : cat === 'ambulance'
-              ? { ambulanceCleared: false }
-              : { cartCleared: false }),
+            ...(cat === 'bag' ? { bagCleared: false } : { cartCleared: false }),
           };
           setStored(getChannelDbKey(channelId), payload);
           await persistClearedFlags(
-            cat === 'bag' ? { bagCleared: false } : cat === 'ambulance' ? { ambulanceCleared: false } : { cartCleared: false },
+            cat === 'bag' ? { bagCleared: false } : { cartCleared: false },
             channelId
           ).catch(() => {});
           await saveBatchWardUpdatesToFirebase(channelId, {
@@ -2249,7 +2212,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
         setStored(getChannelListsKey(channelId), nextLists);
         if (isMaster) setStored(STORAGE_KEYS.CUSTOM_LISTS, nextLists);
         await persistClearedFlags(
-          cat === 'bag' ? { bagCleared: false } : cat === 'ambulance' ? { ambulanceCleared: false } : { cartCleared: false },
+          cat === 'bag' ? { bagCleared: false } : { cartCleared: false },
           channelId
         ).catch(() => {});
         const payload = {
@@ -2257,11 +2220,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
           globalChecks: freshGlobal,
           emergencyWeekDates,
           deletedItemIds: nextTombstones,
-          ...(cat === 'bag'
-            ? { bagCleared: false }
-            : cat === 'ambulance'
-            ? { ambulanceCleared: false }
-            : { cartCleared: false }),
+          ...(cat === 'bag' ? { bagCleared: false } : { cartCleared: false }),
         };
         setStored(getChannelDbKey(channelId), payload);
         await saveBatchWardUpdatesToFirebase(channelId, {
@@ -2350,18 +2309,14 @@ export function useAuraActions(params: UseAuraActionsParams) {
   const handleAutoFillChecks = useCallback(
     async (arg: {
       items: any[];
-      targetCategory?: 'bag' | 'cart' | 'ambulance' | 'drug';
+      targetCategory?: 'bag' | 'cart' | 'drug';
       week?: number;
       onlyDiffs?: boolean;
       syncSheets?: boolean;
     }) => {
       const targetCat =
         arg.targetCategory ||
-        (currentView === 'cart_check'
-          ? 'cart'
-          : currentView === 'ambulance_check'
-          ? 'ambulance'
-          : 'bag');
+        (currentView === 'cart_check' ? 'cart' : 'bag');
       const week = arg.week || 1;
       const onlyDiffs = arg.onlyDiffs ?? false;
       const items = arg.items || [];
@@ -2376,8 +2331,8 @@ export function useAuraActions(params: UseAuraActionsParams) {
       let lowStockCount = 0;
 
       const nextGlobal = { ...globalChecks };
-      const actualCat: 'bag' | 'cart' | 'ambulance' =
-        targetCat === 'cart' ? 'cart' : targetCat === 'ambulance' ? 'ambulance' : 'bag';
+      const actualCat: 'bag' | 'cart' =
+        targetCat === 'cart' ? 'cart' : 'bag';
       const currentCatChecks = { ...(nextGlobal[actualCat] || {}) };
       const groups = (lists as any)[actualCat]?.groups || {};
 
@@ -2495,19 +2450,13 @@ export function useAuraActions(params: UseAuraActionsParams) {
       const catTitle =
         actualCat === 'bag'
           ? 'ตรวจเช็กกระเป๋าฉุกเฉิน (Auto-Fill)'
-          : actualCat === 'ambulance'
-          ? 'ตรวจเช็กรถพยาบาลฉุกเฉิน (Auto-Fill)'
           : 'ตรวจเช็กรถฉุกเฉิน (Auto-Fill)';
       const targetItemsList =
-        actualCat === 'bag'
-          ? formattedBagItems
-          : actualCat === 'ambulance'
-          ? formattedAmbulanceItems
-          : formattedCartItems;
+        actualCat === 'bag' ? formattedBagItems : formattedCartItems;
       const newRecord: InspectionHistoryRecord = {
         id: `${actualCat}_autofill_${Date.now()}`,
         timestamp: new Date().toLocaleString('th-TH'),
-        date: now.toISOString().split('T')[0],
+        date: getBangkokTodayIso(),
         type: actualCat,
         title: `${catTitle} สัปดาห์ที่ ${week}`,
         who: currentUser?.name || 'น้องออร่า (Aura Auto-Fill)',
@@ -2529,9 +2478,8 @@ export function useAuraActions(params: UseAuraActionsParams) {
 
       if (arg.syncSheets !== false && apiUrl && apiUrl.trim()) {
         try {
-          const sheetPrefix =
-            actualCat === 'bag' ? 'กระเป๋า' : actualCat === 'ambulance' ? 'รถพยาบาล' : 'รถ';
-          const isoDate = now.toISOString().split('T')[0];
+          const sheetPrefix = actualCat === 'bag' ? 'กระเป๋า' : 'รถ';
+          const isoDate = getBangkokTodayIso();
           const uniqueSheet = `${sheetPrefix}_สัปดาห์${week}_${isoDate}`;
           await sendInspectionToGas(apiUrl, {
             reportKey: buildReportSyncKey({
@@ -2609,7 +2557,6 @@ export function useAuraActions(params: UseAuraActionsParams) {
       currentView,
       drugs,
       emergencyWeekDates,
-      formattedAmbulanceItems,
       formattedBagItems,
       formattedCartItems,
       globalChecks,
@@ -2654,7 +2601,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
 
       if (apiUrl && apiUrl.trim()) {
         try {
-          const isoDate = now.toISOString().split('T')[0];
+          const isoDate = getBangkokTodayIso();
           await sendInspectionToGas(apiUrl, {
             reportKey: buildReportSyncKey({
               type: 'restock',
@@ -3145,7 +3092,6 @@ export function useAuraActions(params: UseAuraActionsParams) {
       const includeDrugs = checkAll || /drug|ยา/.test(catLower);
       const includeBag = checkAll || /bag|เป๋า/.test(catLower);
       const includeCart = checkAll || /cart|รถฉุกเฉิน/.test(catLower);
-      const includeAmb = checkAll || /amb|พยาบาล/.test(catLower);
       const includeRoom = checkAll || /eq|room|ครุ/.test(catLower);
 
       const removedLabels: string[] = [];
@@ -3190,11 +3136,11 @@ export function useAuraActions(params: UseAuraActionsParams) {
         }
       }
 
-      // 2. Emergency Lists (bag, cart, ambulance) deduplication
+      // 2. Emergency Lists (bag, cart) deduplication
       const nextLists = { ...lists };
       let listsChanged = false;
-      (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
-        if ((cat === 'bag' && !includeBag) || (cat === 'cart' && !includeCart) || (cat === 'ambulance' && !includeAmb)) {
+      (['bag', 'cart'] as const).forEach((cat) => {
+        if ((cat === 'bag' && !includeBag) || (cat === 'cart' && !includeCart)) {
           return;
         }
         const cfg = nextLists[cat];
@@ -3221,13 +3167,13 @@ export function useAuraActions(params: UseAuraActionsParams) {
                 if (existing.id) {
                   firebaseDeletes.push(deleteChannelEquipmentItemInFirebase(channelId, existing.id).catch(() => false));
                 }
-                removedLabels.push(`${cat === 'bag' ? 'กระเป๋า' : cat === 'ambulance' ? 'รถพยาบาล' : 'รถฉุกเฉิน'}: ${existing.name}`);
+                removedLabels.push(`${cat === 'bag' ? 'กระเป๋า' : 'รถฉุกเฉิน'}: ${existing.name}`);
               } else {
                 tombstoneTokens.push(...makeItemTombstoneTokens(cat, it, it.id));
                 if (it.id) {
                   firebaseDeletes.push(deleteChannelEquipmentItemInFirebase(channelId, it.id).catch(() => false));
                 }
-                removedLabels.push(`${cat === 'bag' ? 'กระเป๋า' : cat === 'ambulance' ? 'รถพยาบาล' : 'รถฉุกเฉิน'}: ${it.name}`);
+                removedLabels.push(`${cat === 'bag' ? 'กระเป๋า' : 'รถฉุกเฉิน'}: ${it.name}`);
               }
               catChanged = true;
             }
@@ -3369,10 +3315,9 @@ export function useAuraActions(params: UseAuraActionsParams) {
       const includeDrugs = checkAll || /drug|ยา/.test(catLower);
       const includeBag = checkAll || /bag|เป๋า/.test(catLower);
       const includeCart = checkAll || /cart|รถฉุกเฉิน/.test(catLower);
-      const includeAmb = checkAll || /amb|พยาบาล/.test(catLower);
 
       const targets: Array<{
-        targetType: 'drug' | 'bag' | 'cart' | 'ambulance';
+        targetType: 'drug' | 'bag' | 'cart';
         itemId: string;
         name: string;
         groupName?: string;
@@ -3388,8 +3333,8 @@ export function useAuraActions(params: UseAuraActionsParams) {
         });
       }
 
-      (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
-        if ((cat === 'bag' && !includeBag) || (cat === 'cart' && !includeCart) || (cat === 'ambulance' && !includeAmb)) {
+      (['bag', 'cart'] as const).forEach((cat) => {
+        if ((cat === 'bag' && !includeBag) || (cat === 'cart' && !includeCart)) {
           return;
         }
         const groups = lists[cat]?.groups || {};
@@ -3470,7 +3415,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
             remaining: nextRem,
             totalQty: Math.max(Number(existing.totalQty || 0), nextRem),
             receivedQty: addQtyNum,
-            receivedDate: new Date().toISOString().split('T')[0],
+            receivedDate: getBangkokTodayIso(),
             ...(nextExp ? { expDate: nextExp, exp: nextExp } : {}),
             ...(reqItem.lotNumber ? { lotNumber: reqItem.lotNumber } : {}),
           };
@@ -3561,10 +3506,9 @@ export function useAuraActions(params: UseAuraActionsParams) {
 
       const rawCats = (arg.categories || []).map((c) => String(c || '').toLowerCase());
       const wantAll = rawCats.length === 0 || rawCats.includes('all');
-      const emergencyCats: ('bag' | 'cart' | 'ambulance')[] = [];
+      const emergencyCats: ('bag' | 'cart')[] = [];
       if (wantAll || rawCats.some((c) => /bag|เป๋า/.test(c))) emergencyCats.push('bag');
       if (wantAll || rawCats.some((c) => /cart|รถฉุกเฉิน/.test(c))) emergencyCats.push('cart');
-      if (wantAll || rawCats.some((c) => /amb|พยาบาล/.test(c))) emergencyCats.push('ambulance');
       const wantRoom = wantAll || rawCats.some((c) => /room|eq|ครุ|^or/.test(c));
       const onlyUnchecked = Boolean(arg.onlyUnchecked);
 
@@ -3578,7 +3522,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
           });
           totalUpdated += res.totalItemsChecked;
           summaryLines.push(
-            `• ${emergencyCats.map((c) => (c === 'bag' ? 'กระเป๋าฉุกเฉิน' : c === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน')).join(', ')}: ติ๊กผ่าน${onlyUnchecked ? 'รายการที่ยังไม่ตรวจ' : ''} ${res.totalItemsChecked} รายการ (W${resolvedWeeks.join(', W')})`
+            `• ${emergencyCats.map((c) => (c === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน')).join(', ')}: ติ๊กผ่าน${onlyUnchecked ? 'รายการที่ยังไม่ตรวจ' : ''} ${res.totalItemsChecked} รายการ (W${resolvedWeeks.join(', W')})`
           );
         }
         if (wantRoom) {
@@ -3660,7 +3604,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
         return { success: true, updatedCount: clearedCount, summaryLines, failedNames, snapshot };
       }
 
-      // mark_items OR untick (specific items in bag, cart, ambulance, or OR room)
+      // mark_items OR untick (specific items in bag, cart, or OR room)
       const isUntickStatus = (raw?: string): boolean => {
         if (arg.operation === 'untick') return true;
         const s = String(raw || '').trim().toLowerCase();
@@ -3682,13 +3626,11 @@ export function useAuraActions(params: UseAuraActionsParams) {
         let matched = false;
 
         // Try emergency categories first if hinted or unspecified
-        const catOrder: ('bag' | 'cart' | 'ambulance')[] = targetCatRaw.includes('amb')
-          ? ['ambulance']
-          : targetCatRaw.includes('cart')
+        const catOrder: ('bag' | 'cart')[] = targetCatRaw.includes('cart')
           ? ['cart']
           : targetCatRaw.includes('bag')
           ? ['bag']
-          : ['bag', 'cart', 'ambulance'];
+          : ['bag', 'cart'];
 
         if (!targetCatRaw.includes('room') && !targetCatRaw.includes('eq') && !targetRoomHint) {
           for (const cat of catOrder) {
@@ -3728,7 +3670,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
                 }
                 updatedCount++;
                 summaryLines.push(
-                  `• ${it.name} (${cat === 'bag' ? 'กระเป๋า' : cat === 'ambulance' ? 'รถพยาบาล' : 'รถฉุกเฉิน'} · W${resolvedWeeks.join(', W')}) ➔ **${doUntick ? 'ยกเลิกการติ๊กแล้ว' : normalizedResult}**`
+                  `• ${it.name} (${cat === 'bag' ? 'กระเป๋า' : 'รถฉุกเฉิน'} · W${resolvedWeeks.join(', W')}) ➔ **${doUntick ? 'ยกเลิกการติ๊กแล้ว' : normalizedResult}**`
                 );
                 matched = true;
                 break;
@@ -3811,7 +3753,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
     ]
   );
 
-  // 🖼️ Attach Uploaded Photos to ANY Item (Drugs, Bag, Cart, Ambulance, or OR Equipment) OR Auto-match missing photos
+  // 🖼️ Attach Uploaded Photos to ANY Item (Drugs, Bag, Cart, or OR Equipment) OR Auto-match missing photos
   const handleAuraAssignPhotoToItems = useCallback(
     async (arg: {
       mappings: Array<{
@@ -3879,7 +3821,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
 
         let resolvedTarget:
           | { kind: 'drug'; idx: number }
-          | { kind: 'list'; cat: 'bag' | 'cart' | 'ambulance'; group: string; idx: number }
+          | { kind: 'list'; cat: 'bag' | 'cart'; group: string; idx: number }
           | { kind: 'room'; roomId: string; idx: number }
           | null = null;
 
@@ -3900,15 +3842,13 @@ export function useAuraActions(params: UseAuraActionsParams) {
           }
         }
 
-        // 2. Try Emergency bag / cart / ambulance
-        if (!resolvedTarget && (catHint === 'all' || /bag|cart|amb|เป๋า|รถ/.test(catHint))) {
-          const listCats: ('bag' | 'cart' | 'ambulance')[] = catHint.includes('amb')
-            ? ['ambulance']
-            : catHint.includes('cart')
+        // 2. Try Emergency bag / cart
+        if (!resolvedTarget && (catHint === 'all' || /bag|cart|เป๋า|รถ/.test(catHint))) {
+          const listCats: ('bag' | 'cart')[] = catHint.includes('cart')
             ? ['cart']
             : catHint.includes('bag')
             ? ['bag']
-            : ['bag', 'cart', 'ambulance'];
+            : ['bag', 'cart'];
           for (const cat of listCats) {
             const groups = nextLists[cat]?.groups || {};
             for (const [gName, gItems] of Object.entries(groups)) {
@@ -3979,7 +3919,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
           listsChanged = true;
           updatedItems.push({
             label: updated.name,
-            categoryLabel: cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน',
+            categoryLabel: cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน',
           });
         } else if (resolvedTarget.kind === 'room') {
           const { roomId, idx } = resolvedTarget;
@@ -4064,10 +4004,10 @@ export function useAuraActions(params: UseAuraActionsParams) {
     ]
   );
 
-  // 📦 Universal Multi-Category Batch Import & Update (Bag, Cart, Ambulance, Drugs, Equipment) with BE->CE normalization + Undo Snapshot
+  // 📦 Universal Multi-Category Batch Import & Update (Bag, Cart, Drugs, Equipment) with BE->CE normalization + Undo Snapshot
   const handleAuraBatchImportToCategory = useCallback(
     async (arg: {
-      targetCategory: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment';
+      targetCategory: 'bag' | 'cart' | 'drug' | 'equipment';
       items: Array<{
         name: string;
         expected?: string | number;
@@ -4088,7 +4028,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
       importedCount: number;
       updatedCount: number;
       categoryLabel: string;
-      targetCategory: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment';
+      targetCategory: 'bag' | 'cart' | 'drug' | 'equipment';
       snapshot: AuraDataSnapshot;
       error?: string;
     }> => {
@@ -4100,8 +4040,6 @@ export function useAuraActions(params: UseAuraActionsParams) {
           ? 'กระเป๋าฉุกเฉิน'
           : cat === 'cart'
           ? 'รถฉุกเฉิน'
-          : cat === 'ambulance'
-          ? 'รถพยาบาลฉุกเฉิน'
           : 'ครุภัณฑ์ห้องผ่าตัด OR';
       const snapshot = createAuraSnapshot(`ก่อนนำเข้าข้อมูลเข้า${categoryLabel}`);
 
@@ -4166,7 +4104,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
               name: cleanName,
               spec: String(r.spec || unitStr).trim(),
               category: 'monthly',
-              receivedDate: new Date().toISOString().split('T')[0],
+              receivedDate: getBangkokTodayIso(),
               receivedQty: qtyNum,
               remaining: qtyNum,
               totalQty: qtyNum,
@@ -4236,9 +4174,8 @@ export function useAuraActions(params: UseAuraActionsParams) {
         await persistClearedFlags({ equipmentCleared: false }, channelId).catch(() => {});
         await saveChannelBatchEquipmentToFirebase(channelId, syncedEq).catch(() => {});
       } else {
-        // bag | cart | ambulance
-        const defaultTitle =
-          cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+        // bag | cart
+        const defaultTitle = cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
         const curConfig = lists[cat] || { title: defaultTitle, sheet: defaultTitle, groups: {} };
         const nextGroups: Record<string, EquipmentItem[]> = {};
         Object.entries(curConfig.groups || {}).forEach(([g, arr]) => {
@@ -4325,7 +4262,7 @@ export function useAuraActions(params: UseAuraActionsParams) {
         setGlobalChecks(nextGlobal);
         setStored(getChannelChecksKey(channelId), nextGlobal);
         await persistClearedFlags(
-          cat === 'bag' ? { bagCleared: false } : cat === 'cart' ? { cartCleared: false } : { ambulanceCleared: false },
+          cat === 'bag' ? { bagCleared: false } : { cartCleared: false },
           channelId
         ).catch(() => {});
         await saveChannelDataToFirebase(channelId, {

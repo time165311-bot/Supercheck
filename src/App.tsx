@@ -77,7 +77,12 @@ import {
   getAllExpiryAlerts,
 } from './services/storage';
 import { sendInspectionToGas, testGasConnection, authorizedFetch, buildReportSyncKey } from './services/api';
-import { GAS_SCRIPT_V5, ROOMS, buildStandard22BagListConfig } from './constants/initialData';
+import {
+  GAS_SCRIPT_V5,
+  ROOMS,
+  buildStandard22BagListConfig,
+  buildStandard44CrashCartListConfig,
+} from './constants/initialData';
 import {
   CheckItemState,
   DrugItem,
@@ -141,6 +146,11 @@ import {
   testCloudConnectivity,
   uploadOptimizedImageToFirebaseStorage,
   resetWardEmergencyBagWithWriteBatch,
+  resetWardCrashCartWithWriteBatch,
+  subscribeQuotaStatus,
+  clearQuotaExceededFlag,
+  getQuotaExceededInfo,
+  type FirestoreQuotaStatus,
   type CloudConnectivityResult,
 } from './services/firebase';
 
@@ -188,7 +198,7 @@ export default function App() {
   );
 
   const [pendingFocusAlertItem, setPendingFocusAlertItem] = useState<{
-    category: 'bag' | 'cart' | 'ambulance';
+    category: 'bag' | 'cart';
     itemKey?: string;
     itemName: string;
     groupName?: string;
@@ -197,7 +207,7 @@ export default function App() {
 
   // Navigation & Theme (Persisted across reloads/reopens)
   const [currentView, setCurrentView] = useState<
-    'home' | 'drug_check' | 'room_check' | 'bag_check' | 'cart_check' | 'ambulance_check' | 'eq_overview'
+    'home' | 'drug_check' | 'room_check' | 'bag_check' | 'cart_check' | 'eq_overview'
   >(() => {
     try {
       const saved = sessionStorage.getItem('anesthesia_active_view');
@@ -216,14 +226,13 @@ export default function App() {
   });
 
   // Remember Active Selected Category ('bag' by default or last inspected)
-  const CATEGORY_INDEX_MAP: Record<'medicine' | 'equipment' | 'bag' | 'ambulance' | 'cart', number> = {
+  const CATEGORY_INDEX_MAP: Record<'medicine' | 'equipment' | 'bag' | 'cart', number> = {
     medicine: 0,
     equipment: 1,
     bag: 2,
-    ambulance: 2,
     cart: 3,
   };
-  const [activeCategory, setActiveCategory] = useState<'medicine' | 'equipment' | 'bag' | 'ambulance' | 'cart'>(() => {
+  const [activeCategory, setActiveCategory] = useState<'medicine' | 'equipment' | 'bag' | 'cart'>(() => {
     try {
       const saved = sessionStorage.getItem('anesthesia_active_category');
       if (saved === 'medicine' || saved === 'equipment' || saved === 'bag' || saved === 'cart') {
@@ -249,10 +258,9 @@ export default function App() {
   });
 
   const setCategoryAndIndex = useCallback(
-    (cat: 'medicine' | 'equipment' | 'bag' | 'ambulance' | 'cart', idx?: number) => {
-      const safeCat = cat === 'ambulance' ? 'bag' : cat;
-      setActiveCategory(safeCat);
-      setActiveCategoryIndex(typeof idx === 'number' && idx >= 0 && idx < 4 ? idx : CATEGORY_INDEX_MAP[safeCat]);
+    (cat: 'medicine' | 'equipment' | 'bag' | 'cart', idx?: number) => {
+      setActiveCategory(cat);
+      setActiveCategoryIndex(typeof idx === 'number' && idx >= 0 && idx < 4 ? idx : CATEGORY_INDEX_MAP[cat]);
     },
     []
   );
@@ -469,7 +477,7 @@ export default function App() {
   const { lists, globalChecks, emergencyWeekDates } = channelData;
   
   // Helper to update specific parts of channelData (functional updater prevents stale closures in loops)
-  const setLists = (newLists: Record<'bag' | 'cart' | 'ambulance' | string, ListConfig> | ((prev: Record<'bag' | 'cart' | 'ambulance' | string, ListConfig>) => Record<'bag' | 'cart' | 'ambulance' | string, ListConfig>)) => {
+  const setLists = (newLists: Record<'bag' | 'cart' | string, ListConfig> | ((prev: Record<'bag' | 'cart' | string, ListConfig>) => Record<'bag' | 'cart' | string, ListConfig>)) => {
     updateChannelData((prev) => ({
       lists: typeof newLists === 'function' ? newLists(prev.lists) : newLists,
     }));
@@ -509,8 +517,10 @@ export default function App() {
   // Confirmation for AI Bulk Clear Inventory
   const [pendingClearCategory, setPendingClearCategory] = useState<string | null>(null);
 
-  // Guest Mode Notice Banner
+  // Guest Mode Notice Banner & Firestore Quota Fallback Banner
   const [isGuestBannerVisible, setIsGuestBannerVisible] = useState<boolean>(true);
+  const [quotaStatus, setQuotaStatus] = useState<FirestoreQuotaStatus>(() => getQuotaExceededInfo());
+  useEffect(() => subscribeQuotaStatus(setQuotaStatus), []);
   
   // Firebase Connectivity Test & Drawer Navigation View
   const [drawerView, setDrawerView] = useState<'main' | 'cloud' | 'friends'>('main');
@@ -849,7 +859,7 @@ export default function App() {
   );
 
   // 🧭 SPA Router & Multi-step History Back Handler
-  const changeView = (newView: 'home' | 'drug_check' | 'room_check' | 'bag_check' | 'cart_check' | 'ambulance_check' | 'eq_overview') => {
+  const changeView = (newView: 'home' | 'drug_check' | 'room_check' | 'bag_check' | 'cart_check' | 'eq_overview') => {
     clearLingeringSubModals();
     setSelectedRoomId(null);
     if (newView !== currentView) {
@@ -1188,8 +1198,6 @@ export default function App() {
               ? 'กระเป๋าฉุกเฉิน'
               : ev.categoryOrRoomId === 'cart'
               ? 'รถฉุกเฉิน'
-              : ev.categoryOrRoomId === 'ambulance'
-              ? 'รถพยาบาลฉุกเฉิน'
               : `ครุภัณฑ์ · ${ev.categoryOrRoomId.toUpperCase()}`;
           void logAuditEvent({
             action: 'CHECK',
@@ -1214,8 +1222,6 @@ export default function App() {
               ? 'กระเป๋าฉุกเฉิน'
               : cat === 'cart'
               ? 'รถฉุกเฉิน'
-              : cat === 'ambulance'
-              ? 'รถพยาบาลฉุกเฉิน'
               : `ครุภัณฑ์ · ${cat.toUpperCase()}`;
           const lastVal = batch[batch.length - 1].newVal || 'ล้างผลตรวจ';
           void logAuditEvent({
@@ -1619,8 +1625,8 @@ export default function App() {
     });
   };
 
-  // Atomic Clear All Checks for a specific week in Emergency Bag, Crash Cart, or Ambulance
-  const handleClearEmergencyWeek = (type: 'bag' | 'cart' | 'ambulance' | string, week: number) => {
+  // Atomic Clear All Checks for a specific week in Emergency Bag or Crash Cart
+  const handleClearEmergencyWeek = (type: 'bag' | 'cart' | string, week: number) => {
     guardWithPin(`ล้างผลตรวจสัปดาห์ที่ ${week}`, () => {
       setGlobalChecks((prev) => {
         const currentCategory = prev[type] || {};
@@ -1661,7 +1667,7 @@ export default function App() {
   };
   // Atomic Instant Pass All Checks for a specific week in 0.05 seconds (Batch Update)
   const handlePassAllEmergencyWeek = (
-    type: 'bag' | 'cart' | 'ambulance' | 'drug' | string,
+    type: 'bag' | 'cart' | 'drug' | string,
     week: number,
     itemTargets: Array<{ itemKey: string; passVal: string }>
   ) => {
@@ -1723,9 +1729,9 @@ export default function App() {
     });
   };
 
-  // Add New Item to Emergency Bag, Crash Cart, or Ambulance Checklist
+  // Add New Item to Emergency Bag or Crash Cart Checklist
   const executeAddItem = async (
-    type: 'bag' | 'cart' | 'ambulance' | string,
+    type: 'bag' | 'cart' | string,
     newItem: {
       name: string;
       groupName: string;
@@ -1745,8 +1751,7 @@ export default function App() {
     }
     const channelId = resolveWardId(activeChannelId);
     const isMaster = isDefaultWard(channelId);
-    const typeLabel =
-      type === 'bag' ? 'กระเป๋าฉุกเฉิน' : type === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+    const typeLabel = type === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
     const itemKey = `${type}_${newItem.groupName}_${Date.now()}`;
     let resolvedImg = newItem.img || '';
     if (resolvedImg.trim().startsWith('data:image/')) {
@@ -1783,11 +1788,7 @@ export default function App() {
     const saved = await saveChannelEquipmentItemToFirebase(channelId, itemObject).catch(() => null);
     const persistedItem = saved || itemObject;
     const clearPatch =
-      type === 'bag'
-        ? { bagCleared: false }
-        : type === 'ambulance'
-        ? { ambulanceCleared: false }
-        : { cartCleared: false };
+      type === 'bag' ? { bagCleared: false } : { cartCleared: false };
     persistClearedFlags(clearPatch, channelId).catch(() => {});
 
     void logAuditEvent({
@@ -1830,7 +1831,7 @@ export default function App() {
   };
 
   const handleAddItem = (
-    type: 'bag' | 'cart' | 'ambulance' | string,
+    type: 'bag' | 'cart' | string,
     newItem: {
       name: string;
       groupName: string;
@@ -1853,16 +1854,15 @@ export default function App() {
     });
   };
 
-  // Delete Item from Emergency Bag, Crash Cart, or Ambulance Checklist (Guaranteed state + localStorage + tombstone + Trash + cloud)
-  const executeDeleteItem = async (type: 'bag' | 'cart' | 'ambulance' | string, itemKey: string) => {
+  // Delete Item from Emergency Bag or Crash Cart Checklist (Guaranteed state + localStorage + tombstone + Trash + cloud)
+  const executeDeleteItem = async (type: 'bag' | 'cart' | string, itemKey: string) => {
     if (!canDelete) {
       triggerGameToast('ผู้ดูแลระบบล็อกสิทธิ์การลบรายการไว้');
       return;
     }
     const channelId = resolveWardId(activeChannelId);
     const isMaster = isDefaultWard(channelId);
-    const typeLabel =
-      type === 'bag' ? 'กระเป๋าฉุกเฉิน' : type === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+    const typeLabel = type === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
 
     let matchedItem: EquipmentItem | undefined;
     let matchedGroup = '';
@@ -1891,7 +1891,7 @@ export default function App() {
     const persistedTombstones = addDeletedItemIds(channelId, tombstoneTokens);
 
     const trashTargetType: TrashItemRecord['targetType'] =
-      type === 'bag' ? 'bag' : type === 'ambulance' ? 'ambulance' : 'cart';
+      type === 'bag' ? 'bag' : 'cart';
     const trashPayload = matchedItem
       ? {
           ...matchedItem,
@@ -1986,7 +1986,7 @@ export default function App() {
     triggerGameToast('ลบรายการเรียบร้อยแล้ว');
   };
 
-  const handleDeleteItem = (type: 'bag' | 'cart' | 'ambulance' | string, itemKey: string) => {
+  const handleDeleteItem = (type: 'bag' | 'cart' | string, itemKey: string) => {
     if (!canDelete) {
       triggerGameToast('ผู้ดูแลระบบล็อกสิทธิ์การลบรายการไว้');
       return;
@@ -1997,11 +1997,10 @@ export default function App() {
   };
 
   // Edit Item in Emergency Bag or Crash Cart Checklist (Instant Optimistic Sync to Lists & PDF)
-  const executeEditItem = (type: 'bag' | 'cart' | 'ambulance' | string, updatedItem: EquipmentItem) => {
+  const executeEditItem = (type: 'bag' | 'cart' | string, updatedItem: EquipmentItem) => {
     const channelId = resolveWardId(activeChannelId);
     const isMaster = isDefaultWard(channelId);
-    const typeLabel =
-      type === 'bag' ? 'กระเป๋าฉุกเฉิน' : type === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+    const typeLabel = type === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
     const itemId = updatedItem.id || (updatedItem.code ? `${type}_${updatedItem.code}` : `eq_${Date.now()}`);
 
     // Find existing item snapshot before update for audit diff & structure lock guard
@@ -2162,7 +2161,7 @@ export default function App() {
     })();
   };
 
-  const handleEditItem = (type: 'bag' | 'cart' | 'ambulance' | string, updatedItem: EquipmentItem) => {
+  const handleEditItem = (type: 'bag' | 'cart' | string, updatedItem: EquipmentItem) => {
     guardWithPin(`แก้ไขรายการ ${updatedItem.name}`, () => {
       executeEditItem(type, updatedItem);
     });
@@ -2348,8 +2347,8 @@ export default function App() {
       return;
     }
 
-    // 2. Check lists (bag, cart, ambulance)
-    for (const type of ['bag', 'cart', 'ambulance'] as const) {
+    // 2. Check lists (bag, cart)
+    for (const type of ['bag', 'cart'] as const) {
       const currentList = lists[type];
       if (currentList?.groups) {
         for (const [, items] of Object.entries(currentList.groups)) {
@@ -2584,9 +2583,7 @@ export default function App() {
           });
         } else {
           const catType =
-            trashItem.targetType === 'bag' ||
-            trashItem.targetType === 'ambulance' ||
-            trashItem.targetType === 'cart'
+            trashItem.targetType === 'bag' || trashItem.targetType === 'cart'
               ? trashItem.targetType
               : 'bag';
           const groupName = String(
@@ -2608,21 +2605,12 @@ export default function App() {
           restoredId = eqItem.id || '';
 
           const clearPatch =
-            catType === 'bag'
-              ? { bagCleared: false }
-              : catType === 'ambulance'
-              ? { ambulanceCleared: false }
-              : { cartCleared: false };
+            catType === 'bag' ? { bagCleared: false } : { cartCleared: false };
           await persistClearedFlags(clearPatch, channelId);
           await saveChannelEquipmentItemToFirebase(channelId, eqItem);
 
           updateChannelData((prev) => {
-            const defaultTitle =
-              catType === 'bag'
-                ? 'กระเป๋าฉุกเฉิน'
-                : catType === 'ambulance'
-                ? 'รถพยาบาลฉุกเฉิน'
-                : 'รถฉุกเฉิน';
+            const defaultTitle = catType === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
             const currentList = prev.lists[catType] || { title: defaultTitle, groups: {} };
             const groups = { ...(currentList.groups || {}) };
             const existingArr = Array.isArray(groups[groupName]) ? [...groups[groupName]] : [];
@@ -2753,7 +2741,7 @@ export default function App() {
             flatEq.push({ ...it, type: 'room', roomId });
           });
         });
-        (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
+        (['bag', 'cart'] as const).forEach((cat) => {
           const groups = nextLists?.[cat]?.groups || {};
           Object.entries(groups).forEach(([groupName, items]) => {
             (items || []).forEach((it) => {
@@ -2771,7 +2759,6 @@ export default function App() {
             equipmentCleared: Object.values(nextEquipment).every((arr) => (arr || []).length === 0),
             bagCleared: false,
             cartCleared: false,
-            ambulanceCleared: false,
           },
           channelId
         );
@@ -2800,20 +2787,22 @@ export default function App() {
     [activeChannelId, currentUser, lists, updateChannelData]
   );
 
-  // 🔄 Atomic Reset Emergency Bag to Standard 22 Items (Firestore writeBatch + Local Sync)
+  // 🔄 Atomic Reset Emergency Bag to Standard 22 Items (Firestore writeBatch + Offline Cache Fallback)
   const handleResetBagToStandard22 = useCallback(async (): Promise<{
     ok: boolean;
     error?: string;
     deletedCount?: number;
     writtenCount?: number;
+    offlineFallback?: boolean;
   }> => {
-    if (!canEditStructure) {
+    if (!canEditStructure && !hasAdminAccess) {
       triggerGameToast('ผู้ดูแลระบบล็อกสิทธิ์การแก้ไขโครงสร้างรายการไว้');
       return { ok: false, error: 'ผู้ดูแลระบบล็อกสิทธิ์การแก้ไขโครงสร้างรายการไว้' };
     }
     const channelId = resolveWardId(activeChannelId);
     const isMaster = isDefaultWard(channelId);
     const standardBagList = buildStandard22BagListConfig();
+    const expectedCount = Object.values(standardBagList.groups || {}).flat().length;
 
     // Capture recovery snapshot before resetting bag
     try {
@@ -2836,14 +2825,35 @@ export default function App() {
     }
 
     const res = await resetWardEmergencyBagWithWriteBatch(channelId, standardBagList);
-    if (!res.ok) {
-      return {
-        ok: false,
-        error: res.error || 'ไม่สามารถรีเซ็ตกระเป๋าฉุกเฉินบน Firestore ได้',
-      };
+    const isOfflineFallback = !res.ok;
+
+    const cleanedTombstones = res.ok
+      ? res.cleanedTombstones
+      : getDeletedItemIds(channelId).filter((tok) => {
+          const s = String(tok || '').trim();
+          if (!s) return false;
+          if (
+            s.startsWith('sig:bag|') ||
+            s.startsWith('name:bag|') ||
+            s.startsWith('code:bag|') ||
+            s.startsWith('key:bag_') ||
+            s.startsWith('id:BAG-') ||
+            s.startsWith('id:bag_') ||
+            s.startsWith('BAG-') ||
+            s.startsWith('bag_')
+          ) {
+            return false;
+          }
+          return true;
+        });
+
+    if (isOfflineFallback) {
+      try {
+        localStorage.setItem(`anesthesia_offline_override_ts_${channelId}`, String(Date.now()));
+      } catch {}
     }
 
-    setDeletedItemIds(channelId, res.cleanedTombstones);
+    setDeletedItemIds(channelId, cleanedTombstones);
     updateChannelData((prev) => {
       const updatedLists = { ...prev.lists, bag: standardBagList };
       const updatedChecks = { ...(prev.globalChecks || {}), bag: {} };
@@ -2854,12 +2864,14 @@ export default function App() {
         lists: updatedLists,
         globalChecks: updatedChecks,
         emergencyWeekDates: prev.emergencyWeekDates || {},
-        deletedItemIds: res.cleanedTombstones,
+        deletedItemIds: cleanedTombstones,
+        bagCleared: false,
       });
       return {
         lists: updatedLists,
         globalChecks: updatedChecks,
-        deletedItemIds: res.cleanedTombstones,
+        deletedItemIds: cleanedTombstones,
+        bagCleared: false,
       };
     });
 
@@ -2872,21 +2884,29 @@ export default function App() {
       targetId: channelId,
       itemName: 'รีเซ็ตกระเป๋าฉุกเฉินมาตรฐาน 22 รายการ',
       category: 'กระเป๋าฉุกเฉิน',
-      oldValue: `ลบรายการเดิม ${res.deletedCount} รายการ`,
-      newValue: `เขียนทับข้อมูลจริง ${res.writtenCount} รายการ`,
+      oldValue: `ลบรายการเดิม ${res.deletedCount || 0} รายการ`,
+      newValue: isOfflineFallback
+        ? `บันทึกข้อมูลมาตรฐาน ${expectedCount} รายการลง Offline Cache`
+        : `เขียนทับข้อมูลจริง ${res.writtenCount} รายการ`,
       details: {
         channelId,
-        deletedCount: res.deletedCount,
-        writtenCount: res.writtenCount,
+        deletedCount: res.deletedCount || 0,
+        writtenCount: res.writtenCount || expectedCount,
+        offlineFallback: isOfflineFallback,
       },
       currentUser,
     });
 
-    triggerGameToast('รีเซ็ตกระเป๋าฉุกเฉิน 22 รายการตรงตามตารางจริงแล้ว');
+    triggerGameToast(
+      isOfflineFallback
+        ? 'รีเซ็ตกระเป๋าฉุกเฉิน 22 รายการลง Offline Cache ในเครื่องแล้ว'
+        : 'รีเซ็ตกระเป๋าฉุกเฉิน 22 รายการตรงตามตารางจริงแล้ว'
+    );
     return {
       ok: true,
-      deletedCount: res.deletedCount,
-      writtenCount: res.writtenCount,
+      deletedCount: res.deletedCount || 0,
+      writtenCount: res.writtenCount || expectedCount,
+      offlineFallback: isOfflineFallback,
     };
   }, [
     activeChannelId,
@@ -2896,6 +2916,145 @@ export default function App() {
     emergencyWeekDates,
     equipment,
     globalChecks,
+    hasAdminAccess,
+    lists,
+    reRenderData,
+    recordWardSnapshot,
+    triggerGameToast,
+    updateChannelData,
+  ]);
+
+  // 🔄 Atomic Reset/Import Crash Cart to Standard 44 Items (Firestore writeBatch + Offline Cache Fallback)
+  const handleResetCartToStandard44 = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+    deletedCount?: number;
+    writtenCount?: number;
+    offlineFallback?: boolean;
+  }> => {
+    const currentCartItemsCount = Object.values(lists.cart?.groups || {}).flat().length;
+    if (!canEditStructure && !hasAdminAccess && currentCartItemsCount > 0) {
+      triggerGameToast('ผู้ดูแลระบบล็อกสิทธิ์การแก้ไขโครงสร้างรายการไว้');
+      return { ok: false, error: 'ผู้ดูแลระบบล็อกสิทธิ์การแก้ไขโครงสร้างรายการไว้' };
+    }
+    const channelId = resolveWardId(activeChannelId);
+    const isMaster = isDefaultWard(channelId);
+    const standardCartList = buildStandard44CrashCartListConfig();
+    const expectedCount = Object.values(standardCartList.groups || {}).flat().length;
+
+    // Capture recovery snapshot before resetting cart
+    try {
+      await recordWardSnapshot(
+        {
+          id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          label: 'ก่อนโหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการ',
+          createdAt: new Date().toISOString(),
+          channelId,
+          drugs: JSON.parse(JSON.stringify(drugs)),
+          equipment: JSON.parse(JSON.stringify(equipment)),
+          lists: JSON.parse(JSON.stringify(lists)),
+          globalChecks: JSON.parse(JSON.stringify(globalChecks)),
+          emergencyWeekDates: JSON.parse(JSON.stringify(emergencyWeekDates)),
+        },
+        currentUser?.displayName || currentUser?.name || 'Admin'
+      );
+    } catch {
+      // non-blocking
+    }
+
+    const res = await resetWardCrashCartWithWriteBatch(channelId, standardCartList);
+    const isOfflineFallback = !res.ok;
+
+    const cleanedTombstones = res.ok
+      ? res.cleanedTombstones
+      : getDeletedItemIds(channelId).filter((tok) => {
+          const s = String(tok || '').trim();
+          if (!s) return false;
+          if (
+            s.startsWith('sig:cart|') ||
+            s.startsWith('name:cart|') ||
+            s.startsWith('code:cart|') ||
+            s.startsWith('key:cart_') ||
+            s.startsWith('id:CART-') ||
+            s.startsWith('id:cart_') ||
+            s.startsWith('CART-') ||
+            s.startsWith('cart_')
+          ) {
+            return false;
+          }
+          return true;
+        });
+
+    if (isOfflineFallback) {
+      try {
+        localStorage.setItem(`anesthesia_offline_override_ts_${channelId}`, String(Date.now()));
+      } catch {}
+    }
+
+    setDeletedItemIds(channelId, cleanedTombstones);
+    updateChannelData((prev) => {
+      const updatedLists = { ...prev.lists, cart: standardCartList };
+      const updatedChecks = { ...(prev.globalChecks || {}), cart: {} };
+      setStored(getChannelListsKey(channelId), updatedLists);
+      if (isMaster) setStored(STORAGE_KEYS.CUSTOM_LISTS, updatedLists);
+      setStored(getChannelChecksKey(channelId), updatedChecks);
+      setStored(getChannelDbKey(channelId), {
+        lists: updatedLists,
+        globalChecks: updatedChecks,
+        emergencyWeekDates: prev.emergencyWeekDates || {},
+        deletedItemIds: cleanedTombstones,
+        cartCleared: false,
+      });
+      return {
+        lists: updatedLists,
+        globalChecks: updatedChecks,
+        deletedItemIds: cleanedTombstones,
+        cartCleared: false,
+      };
+    });
+
+    await persistClearedFlags({ cartCleared: false }, channelId).catch(() => {});
+    reRenderData();
+
+    void logAuditEvent({
+      action: 'RESTORE',
+      targetCollection: 'cart',
+      targetId: channelId,
+      itemName: 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการ',
+      category: 'รถฉุกเฉิน',
+      oldValue: `ลบรายการเดิม ${res.deletedCount || 0} รายการ`,
+      newValue: isOfflineFallback
+        ? `บันทึกข้อมูลมาตรฐาน ${expectedCount} รายการลง Offline Cache`
+        : `บันทึกข้อมูลมาตรฐาน ${res.writtenCount} รายการ`,
+      details: {
+        channelId,
+        deletedCount: res.deletedCount || 0,
+        writtenCount: res.writtenCount || expectedCount,
+        offlineFallback: isOfflineFallback,
+      },
+      currentUser,
+    });
+
+    triggerGameToast(
+      isOfflineFallback
+        ? 'โหลดข้อมูลรถฉุกเฉิน 44 รายการลง Offline Cache ในเครื่องแล้ว'
+        : 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการลงฐานข้อมูลแล้ว'
+    );
+    return {
+      ok: true,
+      deletedCount: res.deletedCount || 0,
+      writtenCount: res.writtenCount || expectedCount,
+      offlineFallback: isOfflineFallback,
+    };
+  }, [
+    activeChannelId,
+    canEditStructure,
+    currentUser,
+    drugs,
+    emergencyWeekDates,
+    equipment,
+    globalChecks,
+    hasAdminAccess,
     lists,
     reRenderData,
     recordWardSnapshot,
@@ -3070,7 +3229,7 @@ export default function App() {
   }, [globalChecks]);
 
   // Report Initial Category
-  const [reportCategory, setReportCategory] = useState<'eq' | 'bag' | 'cart' | 'drug' | 'ambulance'>('eq');
+  const [reportCategory, setReportCategory] = useState<'eq' | 'bag' | 'cart' | 'drug'>('eq');
 
   // Format all equipment from all rooms for official report
   const formattedEqItems = useMemo<OfficialReportItemRow[]>(() => {
@@ -3248,72 +3407,6 @@ export default function App() {
     });
     return rows;
   }, [lists.cart, globalChecks]);
-
-  // Format ambulance checklist for official report
-  const formattedAmbulanceItems = useMemo<OfficialReportItemRow[]>(() => {
-    const rows: OfficialReportItemRow[] = [];
-    if (!lists.ambulance?.groups) return rows;
-    const ambulanceChecks = globalChecks['ambulance'] || {};
-    const seenKeys = new Set<string>();
-    let count = 1;
-    Object.entries(lists.ambulance.groups).forEach(([groupName, groupList]) => {
-      (groupList || []).forEach((it, idx) => {
-        if (!isValidInventoryItem(it)) return;
-        const idUpper = String(it.id || '').trim().toUpperCase();
-        if (
-          idUpper.startsWith('DRUG-') ||
-          idUpper.startsWith('EQ-') ||
-          idUpper.startsWith('BAG-') ||
-          idUpper.startsWith('CART-')
-        ) {
-          return;
-        }
-        const itemKey = (it.id && String(it.id).trim()) || `ambulance_${groupName}_${idx}`;
-        if (seenKeys.has(itemKey)) return;
-        seenKeys.add(itemKey);
-
-        const st = ambulanceChecks[itemKey];
-        const cleanWeekVals: { [w: number]: string } = {};
-        if (st?.weekVals) {
-          Object.entries(st.weekVals).forEach(([wk, v]) => {
-            if (v !== undefined && String(v).trim() !== '') {
-              cleanWeekVals[Number(wk)] = String(v);
-            }
-          });
-        }
-        const rawExp = (st?.exp && st.exp !== '-' && st.exp !== 'null' ? st.exp : it.exp) || '-';
-        const displayExp = formatAnyExpDisplayBE(rawExp) || rawExp;
-        const hasAnyWeekVal = Object.keys(cleanWeekVals).length > 0;
-        const isBad = st?.result === 'ผิดปกติ';
-        const isNormal = st?.result === 'ปกติ' || (!isBad && hasAnyWeekVal);
-        const rowObj: OfficialReportItemRow = {
-          no: count++,
-          code: it.code || '',
-          spec: it.spec || '',
-          name: it.name,
-          qty: it.qty || 1,
-          unitText: it.unitText,
-          exp: displayExp,
-          group: groupName,
-          location: `รถพยาบาลฉุกเฉิน (${groupName})`,
-          res: isBad ? 'ใช้งานไม่ได้' : isNormal ? 'ใช้งานได้' : '',
-          note: st?.note || '',
-          val: st?.val || (st?.result === 'ปกติ' ? getRealTargetCheckValue(it) : ''),
-          weekVals: cleanWeekVals,
-          checkType: it.checkType,
-          subItems: it.subItems,
-        };
-        if (it.subItemQuantities && it.subItemQuantities.length > 0) {
-          rowObj.subItemQuantities = it.subItemQuantities;
-        }
-        if (it.subExps && it.subExps.length > 0) {
-          rowObj.subExps = it.subExps;
-        }
-        rows.push(rowObj);
-      });
-    });
-    return rows;
-  }, [lists.ambulance, globalChecks]);
 
   // Automatic Monthly Rollover (Bag & Cart: YYYY-MM) and Annual Rollover (OR Equipment: YYYY) locked to Asia/Bangkok
   const cycleRolloverProcessedRef = useRef<string>('');
@@ -3511,7 +3604,6 @@ export default function App() {
     setEmergencyWeekDates,
     formattedBagItems,
     formattedCartItems,
-    formattedAmbulanceItems,
     setHistoryRecords,
     setPendingClearCategory,
     reRenderData,
@@ -3972,7 +4064,7 @@ export default function App() {
     };
 
     const handleSaveEmergencyAndPreview = async (
-      type: 'bag' | 'cart' | 'ambulance' | string,
+      type: 'bag' | 'cart' | string,
       week: number,
       weekDatesFromComponent: Record<number, string>
     ) => {
@@ -3989,15 +4081,9 @@ export default function App() {
             finalWeekDates[w] = String(rawWeekDates[w]).trim();
           }
         });
-        const items = type === 'bag'
-          ? formattedBagItems
-          : type === 'ambulance'
-          ? formattedAmbulanceItems
-          : formattedCartItems;
+        const items = type === 'bag' ? formattedBagItems : formattedCartItems;
         const title = type === 'bag'
           ? 'แบบฟอร์มตรวจสอบความพร้อม กระเป๋า Emergency'
-          : type === 'ambulance'
-          ? 'แบบฟอร์มตรวจสอบความพร้อม รถพยาบาลฉุกเฉิน (Ambulance)'
           : 'แบบฟอร์มตรวจสอบความพร้อม รถ Emergency';
 
         // 1. Save to History (strictly once per click, deduplicated)
@@ -4366,19 +4452,6 @@ export default function App() {
         rel="stylesheet"
       />
 
-      <style>{`
-        * { word-break: keep-all !important; letter-spacing: -0.2px; }
-        .nowrap-unit { white-space: nowrap !important; }
-        .font-valorant {
-          font-family: 'Teko', sans-serif !important;
-          text-transform: uppercase;
-          line-height: 1 !important;
-          letter-spacing: 1px !important;
-        }
-        .no-scrollbar::-webkit-scrollbar { display: none; }
-        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
-      `}</style>
-
       {/* Background Video (Soft Ambient Layer) */}
       <div className="fixed inset-0 z-0 overflow-hidden pointer-events-none">
         <video
@@ -4406,13 +4479,46 @@ export default function App() {
 
       {/* MAIN VIEW CONTENT CONTAINER (Native Document Scroll + overflow-x-clip so sticky sidebars & headers work cleanly across all viewports) */}
       <main className="relative w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-6 xl:px-8 py-4 lg:py-6 flex-1 overflow-x-clip pb-28 md:pb-32">
+        {quotaStatus.quotaExceeded && (
+          <div className="mb-4 rounded-2xl border border-amber-300 dark:border-amber-500/35 bg-amber-50/95 dark:bg-amber-950/40 px-4 py-3 text-xs sm:text-sm text-amber-900 dark:text-amber-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertTriangle className="w-4 h-4 sm:w-5 sm:h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="font-bold">
+                  โควตาการเขียนข้อมูล Cloud Firestore ประจำวันเต็มชั่วคราว — ระบบสลับมาบันทึกใน Offline Cache ในเครื่องให้อัตโนมัติแล้ว
+                </p>
+                <p className="text-[11px] sm:text-xs opacity-90 mt-0.5">
+                  ข้อมูลทั้งหมดที่คุณแก้ไขยังคงปลอดภัยในเครื่อง และโควตาฟรีจะรีเซ็ตอัตโนมัติเวลา 15:00 น. (เวลาไทย)
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <button
+                type="button"
+                onClick={() => clearQuotaExceededFlag()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>ลองซิงค์อีกครั้ง</span>
+              </button>
+              <a
+                href="https://console.firebase.google.com/project/galvanic-crow-v83d0/firestore/databases/ai-studio-anesthesiacare-980ed80f-6020-4ed3-a9ce-1f56075434f1/data?openUpgradeDialog=true"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white dark:bg-[#282A2C] border border-amber-300 dark:border-amber-500/40 text-amber-900 dark:text-amber-200 font-bold text-xs hover:bg-amber-100/70 dark:hover:bg-[#333537] transition-colors"
+              >
+                <span>ตรวจสอบ/อัปเกรดแผน</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+          </div>
+        )}
         {/* Clean Single Sticky Sub-view Header (< หน้าหลัก | Title | Search + Filter Dropdown | W1-W5 + Actions | ≡ Menu Button) */}
         {currentView !== 'home' && (() => {
           const isSearchableSubView =
             currentView === 'drug_check' ||
             currentView === 'bag_check' ||
-            currentView === 'cart_check' ||
-            currentView === 'ambulance_check';
+            currentView === 'cart_check';
           const searchPlaceholder =
             currentView === 'drug_check'
               ? 'ค้นหาชื่อยา, สารน้ำ, รหัสบาร์โค้ด...'
@@ -4444,7 +4550,6 @@ export default function App() {
                 {currentView === 'drug_check' && '💊 คลังยา & สารน้ำ'}
                 {currentView === 'room_check' && '🩺 ครุภัณฑ์ประจำห้องผ่าตัด'}
                 {currentView === 'bag_check' && '🎒 กระเป๋าฉุกเฉิน'}
-                {currentView === 'ambulance_check' && '🚑 รถพยาบาลฉุกเฉิน'}
                 {currentView === 'cart_check' && '🛒 รถฉุกเฉิน'}
                 {currentView === 'eq_overview' && '📋 ภาพรวมครุภัณฑ์วิสัญญี'}
               </h1>
@@ -4502,7 +4607,7 @@ export default function App() {
                     e.stopPropagation();
                     setIsDrawerOpen(true);
                   }}
-                  className="flex w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 items-center justify-center transition-colors cursor-pointer shrink-0 active:scale-95"
+                  className="hidden md:flex w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 items-center justify-center transition-colors cursor-pointer shrink-0 active:scale-95"
                   title="เปิดเมนูระบบและตั้งค่า"
                   aria-label="เปิดเมนูระบบ"
                 >
@@ -4537,10 +4642,8 @@ export default function App() {
                 setCategoryAndIndex('equipment', 1);
               } else if (view === 'bag_check') {
                 setCategoryAndIndex('bag', 2);
-              } else if (view === 'ambulance_check') {
-                setCategoryAndIndex('ambulance', 3);
               } else if (view === 'cart_check') {
-                setCategoryAndIndex('cart', 4);
+                setCategoryAndIndex('cart', 3);
               }
               changeView(view as any);
             }}
@@ -4697,49 +4800,7 @@ export default function App() {
             onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('cart', week, itemTargets)}
             isSavingReport={isSavingReport}
             onClearAll={handleAuraClearInventory}
-            isVisible={isBottomBarVisible}
-            canDelete={canDelete}
-            canEditStructure={canEditStructure}
-            focusItemRequest={pendingFocusAlertItem}
-            onFocusItemHandled={() => setPendingFocusAlertItem(null)}
-            searchQuery={subViewSearchQuery}
-            onSearchQueryChange={setSubViewSearchQuery}
-            filterHost={subViewFilterHost}
-            actionsHost={subViewActionsHost}
-          />
-        )}
-
-        {/* 4.5. AMBULANCE CHECK (รถพยาบาลฉุกเฉิน Checklist View) */}
-        {currentView === 'ambulance_check' && (
-          <EmergencyChecklistView
-            type="ambulance"
-            title="ตรวจเช็กรถพยาบาลฉุกเฉิน (Ambulance)"
-            subtitle="ตรวจสอบอุปกรณ์ช่วยหายใจ ออกซิเจน และเวชภัณฑ์บนรถพยาบาล"
-            listConfig={lists.ambulance || lists.cart}
-            checks={globalChecks['ambulance'] || {}}
-            onToggleCheck={(itemKey, result, itemName, week, isMass, custom) =>
-              handleToggleCheck('ambulance', itemKey, result, itemName, week, isMass, custom)
-            }
-            onUpdateNote={(itemKey, note) => handleUpdateNote('ambulance', itemKey, note)}
-            onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
-            onZoomImage={(imgUrl) => setZoomedImgUrl(imgUrl)}
-            onBack={handleUiBackToHome}
-            onAddItem={(newItem) => handleAddItem('ambulance', newItem)}
-            onDeleteItem={handleDeleteItem}
-            onEditItem={(item) => handleEditItem('ambulance', item)}
-            weekDates={emergencyWeekDates.ambulance}
-            onWeekDatesChange={(dates) => {
-              setEmergencyWeekDates((prev) => {
-                const updated = { ...prev, ambulance: dates };
-                setStored(getChannelWeekDatesKey(activeChannelId), updated);
-                return updated;
-              });
-            }}
-            onSaveByWeek={(week, dates) => handleSaveEmergencyAndPreview('ambulance', week, dates)}
-            onClearWeekChecks={(week) => handleClearEmergencyWeek('ambulance', week)}
-            onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('ambulance', week, itemTargets)}
-            isSavingReport={isSavingReport}
-            onClearAll={handleAuraClearInventory}
+            onResetCartToStandard44={handleResetCartToStandard44}
             isVisible={isBottomBarVisible}
             canDelete={canDelete}
             canEditStructure={canEditStructure}
@@ -5567,7 +5628,6 @@ export default function App() {
           eqItems={formattedEqItems}
           bagItems={formattedBagItems}
           cartItems={formattedCartItems}
-          ambulanceItems={formattedAmbulanceItems}
           items={formattedEqItems}
           drugs={drugs}
           apiUrl={apiUrl}
@@ -5585,11 +5645,8 @@ export default function App() {
             if (targetCat === 'bag') {
               setCategoryAndIndex('bag', 2);
               changeView('bag_check');
-            } else if (targetCat === 'ambulance') {
-              setCategoryAndIndex('ambulance', 3);
-              changeView('ambulance_check');
             } else if (targetCat === 'cart') {
-              setCategoryAndIndex('cart', 4);
+              setCategoryAndIndex('cart', 3);
               changeView('cart_check');
             } else if (targetCat === 'drug') {
               setCategoryAndIndex('medicine', 0);
@@ -5612,11 +5669,8 @@ export default function App() {
             if (category === 'bag') {
               setCategoryAndIndex('bag', 2);
               changeView('bag_check');
-            } else if (category === 'ambulance') {
-              setCategoryAndIndex('ambulance', 3);
-              changeView('ambulance_check');
             } else if (category === 'cart') {
-              setCategoryAndIndex('cart', 4);
+              setCategoryAndIndex('cart', 3);
               changeView('cart_check');
             } else if (category === 'drug') {
               setCategoryAndIndex('medicine', 0);
@@ -5905,11 +5959,7 @@ export default function App() {
         onSelectAlert={(alert) => {
           setIsNotificationOpen(false);
           const targetView =
-            alert.category === 'bag'
-              ? 'bag_check'
-              : alert.category === 'cart'
-              ? 'cart_check'
-              : 'ambulance_check';
+            alert.category === 'bag' ? 'bag_check' : 'cart_check';
           setPendingFocusAlertItem({
             category: alert.category,
             itemKey: alert.item.id || alert.item.name,
@@ -5921,13 +5971,7 @@ export default function App() {
         }}
         onNavigateToCategory={(cat) => {
           setIsNotificationOpen(false);
-          changeView(
-            cat === 'bag'
-              ? 'bag_check'
-              : cat === 'cart'
-              ? 'cart_check'
-              : 'ambulance_check'
-          );
+          changeView(cat === 'bag' ? 'bag_check' : 'cart_check');
         }}
         onMarkAllAsRead={handleMarkAllAsRead}
         onOpenReport={() => {
@@ -6156,7 +6200,8 @@ export default function App() {
         globalChecks={globalChecks}
         emergencyWeekDates={emergencyWeekDates}
         onImportBackupJson={handleImportBackupJson}
-        onResetBagToStandard22={canEditStructure ? handleResetBagToStandard22 : undefined}
+        onResetBagToStandard22={canEditStructure || hasAdminAccess ? handleResetBagToStandard22 : undefined}
+        onResetCartToStandard44={canEditStructure || hasAdminAccess ? handleResetCartToStandard44 : undefined}
         onUsersChange={(updatedUsers) => {
           setAllUsers(updatedUsers);
         }}
@@ -6336,10 +6381,8 @@ export default function App() {
             setCategoryAndIndex('equipment', 1);
           } else if (view === 'bag_check') {
             setCategoryAndIndex('bag', 2);
-          } else if (view === 'ambulance_check') {
-            setCategoryAndIndex('ambulance', 3);
           } else if (view === 'cart_check') {
-            setCategoryAndIndex('cart', 4);
+            setCategoryAndIndex('cart', 3);
           } else if (view === 'drug_check') {
             setCategoryAndIndex('medicine', 0);
           } else if (category) {

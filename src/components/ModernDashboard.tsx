@@ -56,10 +56,10 @@ interface ModernDashboardProps {
   expiryAlerts: ExpiryAlertItem[];
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
-  onNavigate: (view: 'home' | 'eq_overview' | 'room_check' | 'bag_check' | 'cart_check' | 'ambulance_check' | 'users' | 'drug_check') => void;
-  activeCategory?: 'equipment' | 'bag' | 'ambulance' | 'cart' | 'medicine';
+  onNavigate: (view: 'home' | 'eq_overview' | 'room_check' | 'bag_check' | 'cart_check' | 'users' | 'drug_check') => void;
+  activeCategory?: 'equipment' | 'bag' | 'cart' | 'medicine';
   activeCategoryIndex?: number;
-  onSelectCategory?: (category: 'equipment' | 'bag' | 'ambulance' | 'cart' | 'medicine', index?: number) => void;
+  onSelectCategory?: (category: 'equipment' | 'bag' | 'cart' | 'medicine', index?: number) => void;
   onSelectRoom?: (roomId: string) => void;
   onLogout?: () => void;
   onOpenNotifications?: () => void;
@@ -232,7 +232,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
   };
 
   const handleCategorySelect = (
-    targetView: 'home' | 'eq_overview' | 'room_check' | 'bag_check' | 'cart_check' | 'ambulance_check' | 'users' | 'drug_check'
+    targetView: 'home' | 'eq_overview' | 'room_check' | 'bag_check' | 'cart_check' | 'users' | 'drug_check'
   ) => {
     if (Date.now() < dragSuppressionUntilRef.current || isDragActionRef.current) {
       return;
@@ -325,14 +325,14 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
     name: string;
     location: string;
     note?: string;
-    targetView: 'eq_overview' | 'bag_check' | 'ambulance_check' | 'cart_check' | 'drug_check';
+    targetView: 'eq_overview' | 'bag_check' | 'cart_check' | 'drug_check';
   }>>(() => {
     const list: Array<{
       category: string;
       name: string;
       location: string;
       note?: string;
-      targetView: 'eq_overview' | 'bag_check' | 'ambulance_check' | 'cart_check' | 'drug_check';
+      targetView: 'eq_overview' | 'bag_check' | 'cart_check' | 'drug_check';
     }> = [];
 
     // 1. Equipment (validate against actual equipment items in each room)
@@ -406,7 +406,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
       name: string;
       subtitle?: string;
       location: string;
-      targetView: 'home' | 'eq_overview' | 'room_check' | 'bag_check' | 'cart_check' | 'ambulance_check' | 'users' | 'drug_check';
+      targetView: 'home' | 'eq_overview' | 'room_check' | 'bag_check' | 'cart_check' | 'users' | 'drug_check';
       roomId?: string;
     }> = [];
 
@@ -868,7 +868,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                 <button
                   type="button"
                   onClick={onOpenMenu || onOpenDrawer}
-                  className={`flex w-9 h-9 rounded-full border items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                  className={`hidden md:flex w-9 h-9 rounded-full border items-center justify-center transition-colors cursor-pointer shrink-0 ${
                     isDarkMode
                       ? 'bg-[#282A2C] hover:bg-[#333537] border-white/10 text-[#E3E3E3]'
                       : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
@@ -1335,8 +1335,6 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                         onNavigate(
                           alertItem.category === 'bag'
                             ? 'bag_check'
-                            : alertItem.category === 'ambulance'
-                            ? 'ambulance_check'
                             : 'cart_check'
                         )
                       }

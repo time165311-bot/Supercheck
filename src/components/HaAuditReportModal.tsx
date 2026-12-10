@@ -564,7 +564,7 @@ export const HaAuditReportModal: React.FC<HaAuditReportModalProps> = ({
             <div className="space-y-4">
               <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-500/10 border border-blue-100 dark:border-blue-500/20 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div>
-                  <h4 className="font-bold text-blue-900 dark:text-cyan-300">แบบฟอร์มตรวจสอบรถพยาบาล / รถตู้ยาฉุกเฉินประจำวัน (HA/JCI Daily Crash Cart)</h4>
+                  <h4 className="font-bold text-blue-900 dark:text-cyan-300">แบบฟอร์มตรวจสอบรถฉุกเฉิน / ตู้ยาฉุกเฉินประจำวัน (HA/JCI Daily Crash Cart)</h4>
                   <p className="text-slate-600 dark:text-slate-400 mt-0.5">
                     ตรวจสอบความพร้อมใช้ทุกผลัดเวรเพื่อรับรองมาตรฐานความปลอดภัยของผู้ป่วย (Patient Safety Goals: CPR Ready)
                   </p>
@@ -1062,7 +1062,7 @@ function generateHaPrintHtml(params: {
   let subTitle = '';
 
   if (tab === 'daily_cart') {
-    reportTitle = 'รายงานการตรวจสอบรถพยาบาลและรถตู้ยาฉุกเฉินประจำวัน (Daily Emergency Crash Cart Check Sheet)';
+    reportTitle = 'รายงานการตรวจสอบรถฉุกเฉินและตู้ยาฉุกเฉินประจำวัน (Daily Emergency Crash Cart Check Sheet)';
     subTitle = `หน่วยงาน/หอผู้ป่วย: ${wardName} • ประจำวันที่: ${selectedDate} • ผลัดเวร: ${shiftLabel} • หมายเลขซีล: ${cartSealNo}`;
     tableContent = `
       <table class="report-table">

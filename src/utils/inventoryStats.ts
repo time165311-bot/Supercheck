@@ -128,7 +128,7 @@ export function getEquipmentTotalCount(
 }
 
 /**
- * Counts valid items in a ListConfig (bag, cart, ambulance), matching EmergencyChecklistView.
+ * Counts valid items in a ListConfig (bag, cart), matching EmergencyChecklistView.
  */
 export function getListCategoryCount(listConfig: ListConfig | null | undefined): number {
   if (!listConfig || !listConfig.groups || typeof listConfig.groups !== 'object') return 0;
@@ -150,7 +150,6 @@ export interface OverallInventoryStats {
   drugsCount: number;
   equipmentCount: number;
   bagCount: number;
-  ambulanceCount: number;
   cartCount: number;
 }
 
@@ -174,7 +173,6 @@ export function calculateOverallInventoryStats(params: {
   let drugsCount = 0;
   let equipmentCount = 0;
   let bagCount = 0;
-  let ambulanceCount = 0;
   let cartCount = 0;
 
   // 1. Drugs & Fluids
@@ -274,7 +272,6 @@ export function calculateOverallInventoryStats(params: {
     drugsCount,
     equipmentCount,
     bagCount,
-    ambulanceCount,
     cartCount,
   };
 }
@@ -305,13 +302,13 @@ function doesItemMatch(a: EquipmentItem, b: EquipmentItem): boolean {
 
 /**
  * Safely merges remote channel groups, local cached groups, default master groups,
- * and individual Firestore `equipment` documents (`type: 'bag' | 'cart' | 'ambulance'`).
+ * and individual Firestore `equipment` documents (`type: 'bag' | 'cart'`).
  *
  * Prevents partial edits/additions in Firestore's `equipment` collection from wiping out
  * the full checklist, while strictly honoring `isCleared` flags and `tombstoneSet`.
  */
 export function mergeEmergencyListGroups(params: {
-  catKey: 'bag' | 'cart' | 'ambulance' | string;
+  catKey: 'bag' | 'cart' | string;
   isMaster: boolean;
   isCleared?: boolean;
   remoteGroups?: Record<string, EquipmentItem[]>;
@@ -501,11 +498,11 @@ export function mergeEmergencyListGroups(params: {
 }
 
 /**
- * Repairs/hydrates a full lists map (`bag`, `cart`, `ambulance`) safely.
+ * Repairs/hydrates a full lists map (`bag`, `cart`) safely.
  */
 export function buildResolvedListsMap(params: {
   isMaster: boolean;
-  flags?: { bagCleared?: boolean; cartCleared?: boolean; ambulanceCleared?: boolean };
+  flags?: { bagCleared?: boolean; cartCleared?: boolean };
   remoteLists?: Record<string, ListConfig> | null;
   localLists?: Record<string, ListConfig> | null;
   defaultLists: Record<string, ListConfig>;
@@ -546,17 +543,6 @@ export function buildResolvedListsMap(params: {
     tombstoneSet,
   });
 
-  const ambulanceGroups = mergeEmergencyListGroups({
-    catKey: 'ambulance',
-    isMaster,
-    isCleared: Boolean(flags.ambulanceCleared),
-    remoteGroups: remoteLists?.ambulance?.groups,
-    localGroups: localLists?.ambulance?.groups,
-    defaultGroups: defaultLists.ambulance?.groups,
-    fbOverlayItems: fbByType('ambulance'),
-    tombstoneSet,
-  });
-
   const rawMap: Record<string, ListConfig> = {
     bag: {
       title: remoteLists?.bag?.title || localLists?.bag?.title || defaultLists.bag?.title || 'กระเป๋าฉุกเฉิน',
@@ -567,11 +553,6 @@ export function buildResolvedListsMap(params: {
       title: remoteLists?.cart?.title || localLists?.cart?.title || defaultLists.cart?.title || 'รถฉุกเฉิน',
       sheet: remoteLists?.cart?.sheet || localLists?.cart?.sheet || defaultLists.cart?.sheet || 'รถ Emergency',
       groups: cartGroups,
-    },
-    ambulance: {
-      title: remoteLists?.ambulance?.title || localLists?.ambulance?.title || defaultLists.ambulance?.title || 'รถพยาบาลฉุกเฉิน',
-      sheet: remoteLists?.ambulance?.sheet || localLists?.ambulance?.sheet || defaultLists.ambulance?.sheet || 'รถ Ambulance',
-      groups: ambulanceGroups,
     },
   };
 

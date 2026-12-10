@@ -165,7 +165,8 @@ interface AdminCenterModalProps {
   globalChecks: Record<string, Record<string, CheckItemState>>;
   emergencyWeekDates: Record<string, Record<number, string>>;
   onImportBackupJson: (payload: WardBackupPayload) => Promise<{ ok: boolean; message: string }>;
-  onResetBagToStandard22?: () => Promise<{ ok: boolean; error?: string; deletedCount?: number; writtenCount?: number }>;
+  onResetBagToStandard22?: () => Promise<{ ok: boolean; error?: string; deletedCount?: number; writtenCount?: number; offlineFallback?: boolean }>;
+  onResetCartToStandard44?: () => Promise<{ ok: boolean; error?: string; deletedCount?: number; writtenCount?: number; offlineFallback?: boolean }>;
   onUsersChange?: (updatedUsers: User[]) => void;
   onUpdateRole?: (userId: string, role: Role, targetUser?: User) => void;
   wardMembers?: WardMemberRecord[];
@@ -255,6 +256,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   globalChecks,
   emergencyWeekDates,
   onResetBagToStandard22,
+  onResetCartToStandard44,
   onUsersChange,
   onUpdateRole,
   wardMembers = [],
@@ -364,6 +366,10 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   const [gasScriptCopied, setGasScriptCopied] = useState(false);
   const [confirmResetBag, setConfirmResetBag] = useState(false);
   const [resettingBag, setResettingBag] = useState(false);
+  const [bagResetFeedback, setBagResetFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [confirmResetCart, setConfirmResetCart] = useState(false);
+  const [resettingCart, setResettingCart] = useState(false);
+  const [cartResetFeedback, setCartResetFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [systemBanner, setSystemBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
@@ -1423,20 +1429,20 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
 
             {/* Unified Master Table */}
             <div className={`border rounded-xl overflow-hidden ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
+              <div className="overflow-x-auto table-horizontal-scrollbar">
+                <table className="w-full min-w-[780px] text-left border-collapse text-xs">
                   <thead>
                     <tr
-                      className={`border-b text-[11px] font-semibold uppercase tracking-wide ${
+                      className={`border-b text-[11px] font-semibold tracking-normal ${
                         isDark ? 'bg-white/5 border-white/10 text-slate-400' : 'bg-slate-50 border-slate-200 text-slate-500'
                       }`}
                     >
-                      <th className="py-2.5 px-3 w-12 text-center">รูป</th>
-                      <th className="py-2.5 px-3 min-w-[180px]">ชื่อรายการ</th>
-                      <th className="py-2.5 px-3 min-w-[120px]">หมวด / ตำแหน่ง</th>
-                      <th className="py-2.5 px-3 w-28">จำนวน</th>
-                      <th className="py-2.5 px-3 w-36">วันหมดอายุ (EXP)</th>
-                      <th className="py-2.5 px-3 w-16 text-right">ลบ</th>
+                      <th className="py-2.5 px-2.5 w-14 min-w-[56px] text-center whitespace-nowrap">รูป</th>
+                      <th className="py-2.5 px-2.5 min-w-[210px] whitespace-nowrap">ชื่อรายการ</th>
+                      <th className="py-2.5 px-2.5 min-w-[170px] whitespace-nowrap">หมวด / ตำแหน่ง</th>
+                      <th className="py-2.5 px-2.5 w-28 min-w-[100px] whitespace-nowrap">จำนวน</th>
+                      <th className="py-2.5 px-2.5 w-36 min-w-[144px] whitespace-nowrap">วันหมดอายุ (EXP)</th>
+                      <th className="py-2.5 px-2.5 w-16 min-w-[68px] text-right whitespace-nowrap">ลบ</th>
                     </tr>
                   </thead>
                   <tbody className={`divide-y ${isDark ? 'divide-white/5' : 'divide-slate-100'}`}>
@@ -1475,7 +1481,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           }`}
                         >
                           {/* Image upload cell */}
-                          <td className="py-1.5 px-2 text-center">
+                          <td className="py-1.5 px-2 text-center whitespace-nowrap">
                             <label
                               className={`relative inline-flex items-center justify-center w-8 h-8 rounded-lg border overflow-hidden cursor-pointer ${
                                 isDark
@@ -1515,7 +1521,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                               disabled={!canEditMasterStructure}
                               value={curName}
                               onChange={(e) => stageRowEdit(row, { name: e.target.value })}
-                              className={`w-full px-2 py-1 rounded border text-xs outline-none disabled:opacity-70 disabled:cursor-not-allowed ${
+                              className={`w-full min-w-[180px] px-2 py-1 rounded border text-xs outline-none disabled:opacity-70 disabled:cursor-not-allowed ${
                                 isDark
                                   ? 'bg-transparent border-transparent focus:border-blue-500 focus:bg-black/40 text-white'
                                   : 'bg-transparent border-transparent focus:border-blue-500 focus:bg-white text-slate-900'
@@ -1524,16 +1530,16 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           </td>
 
                           {/* Category & Group badge */}
-                          <td className="py-1.5 px-2">
+                          <td className="py-1.5 px-2 whitespace-nowrap">
                             <div className="flex items-center gap-1.5">
                               <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 whitespace-nowrap ${
                                   isDark ? 'bg-white/10 text-slate-300' : 'bg-slate-100 text-slate-700'
                                 }`}
                               >
                                 {catBadge}
                               </span>
-                              <span className={`truncate max-w-[110px] text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                              <span className={`truncate max-w-[120px] text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                                 {groupLabel}
                               </span>
                             </div>
@@ -1546,7 +1552,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                               disabled={!canEditMasterStructure}
                               value={curQty}
                               onChange={(e) => stageRowEdit(row, { qtyText: e.target.value })}
-                              className={`w-full px-2 py-1 rounded border text-xs tabular-nums outline-none disabled:opacity-70 disabled:cursor-not-allowed ${
+                              className={`w-full min-w-[80px] px-2 py-1 rounded border text-xs tabular-nums outline-none disabled:opacity-70 disabled:cursor-not-allowed ${
                                 isDark
                                   ? 'bg-black/20 border-white/10 focus:border-blue-500 text-white'
                                   : 'bg-white border-slate-200 focus:border-blue-500 text-slate-900'
@@ -1561,7 +1567,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                               value={curExp}
                               placeholder="YYYY-MM-DD"
                               onChange={(e) => stageRowEdit(row, { expText: e.target.value })}
-                              className={`w-full px-2 py-1 rounded border text-xs tabular-nums outline-none ${
+                              className={`w-full min-w-[122px] px-2 py-1 rounded border text-xs tabular-nums outline-none ${
                                 isDark
                                   ? 'bg-black/20 border-white/10 focus:border-blue-500 text-white'
                                   : 'bg-white border-slate-200 focus:border-blue-500 text-slate-900'
@@ -1570,7 +1576,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           </td>
 
                           {/* Quick Delete */}
-                          <td className="py-1.5 px-2 text-right">
+                          <td className="py-1.5 px-2 text-right whitespace-nowrap">
                             {!canDeleteMaster ? (
                               <span className="text-[10px] text-slate-400 dark:text-zinc-600 select-none" title="ถูกล็อกการลบ">
                                 ล็อก
@@ -2865,59 +2871,163 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {/* Reset Emergency Bag 22 items */}
               <div
-                className={`border rounded-xl p-4 flex items-center justify-between gap-3 ${
+                className={`border rounded-xl p-4 space-y-2.5 ${
                   isDark ? 'border-white/10 bg-white/5' : 'border-slate-200 bg-slate-50'
                 }`}
               >
-                <div>
-                  <p className="text-xs font-bold">รีเซ็ตกระเป๋าฉุกเฉินมาตรฐาน 22 รายการ</p>
-                  <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    บันทึก Snapshot ให้อัตโนมัติก่อนรีเซ็ตชุดมาตรฐาน 22 รายการ
-                  </p>
-                </div>
-                {confirmResetBag ? (
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={resettingBag || !onResetBagToStandard22}
-                      onClick={async () => {
-                        if (!onResetBagToStandard22) return;
-                        setResettingBag(true);
-                        setSystemBanner(null);
-                        try {
-                          const res = await onResetBagToStandard22();
-                          setSystemBanner({
-                            type: res.ok ? 'ok' : 'err',
-                            text: res.ok
-                              ? `รีเซ็ตกระเป๋าฉุกเฉิน 22 รายการเรียบร้อยแล้ว (ลบชุดเก่า ${res.deletedCount ?? 0} รายการ)`
-                              : res.error || 'ไม่สามารถรีเซ็ตได้',
-                          });
-                        } finally {
-                          setResettingBag(false);
-                          setConfirmResetBag(false);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold cursor-pointer"
-                    >
-                      {resettingBag ? 'กำลังเขียน...' : 'ยืนยันรีเซ็ต'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmResetBag(false)}
-                      className="px-2 py-1.5 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
-                    >
-                      ยกเลิก
-                    </button>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold">รีเซ็ตกระเป๋าฉุกเฉินมาตรฐาน 22 รายการ</p>
+                    <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      บันทึก Snapshot ให้อัตโนมัติก่อนรีเซ็ตชุดมาตรฐาน 22 รายการ
+                    </p>
                   </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={!onResetBagToStandard22}
-                    onClick={() => setConfirmResetBag(true)}
-                    className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
+                  {confirmResetBag ? (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={resettingBag || !onResetBagToStandard22}
+                        onClick={async () => {
+                          if (!onResetBagToStandard22) return;
+                          setResettingBag(true);
+                          setBagResetFeedback(null);
+                          setSystemBanner(null);
+                          try {
+                            const res = await onResetBagToStandard22();
+                            const msg = res.ok
+                              ? res.offlineFallback
+                                ? 'รีเซ็ตกระเป๋าฉุกเฉิน 22 รายการลง Offline Cache ในเครื่องเรียบร้อยแล้ว'
+                                : `รีเซ็ตกระเป๋าฉุกเฉิน 22 รายการเรียบร้อยแล้ว (ลบชุดเก่า ${res.deletedCount ?? 0} รายการ)`
+                              : res.error || 'ไม่สามารถรีเซ็ตได้';
+                            setBagResetFeedback({ type: res.ok ? 'ok' : 'err', text: msg });
+                            setSystemBanner({ type: res.ok ? 'ok' : 'err', text: msg });
+                          } catch (err: any) {
+                            const msg = err?.message || 'เกิดข้อผิดพลาดในการรีเซ็ตกระเป๋าฉุกเฉิน';
+                            setBagResetFeedback({ type: 'err', text: msg });
+                            setSystemBanner({ type: 'err', text: msg });
+                          } finally {
+                            setResettingBag(false);
+                            setConfirmResetBag(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        {resettingBag ? 'กำลังเขียน...' : 'ยืนยันรีเซ็ต'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetBag(false)}
+                        className="px-2 py-1.5 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                      >
+                        ยกเลิก
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!onResetBagToStandard22}
+                      onClick={() => setConfirmResetBag(true)}
+                      className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0 self-start sm:self-auto"
+                    >
+                      รีเซ็ต 22 รายการ
+                    </button>
+                  )}
+                </div>
+                {bagResetFeedback && (
+                  <p
+                    className={`text-[11px] font-medium px-2.5 py-1.5 rounded-lg ${
+                      bagResetFeedback.type === 'ok'
+                        ? isDark
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-emerald-50 text-emerald-700'
+                        : isDark
+                        ? 'bg-rose-500/15 text-rose-300'
+                        : 'bg-rose-50 text-rose-700'
+                    }`}
                   >
-                    รีเซ็ต 22 รายการ
-                  </button>
+                    {bagResetFeedback.text}
+                  </p>
+                )}
+              </div>
+
+              {/* Reset Crash Cart to Standard 44 Items */}
+              <div
+                className={`p-3.5 rounded-xl border space-y-2.5 ${
+                  isDark ? 'bg-blue-950/20 border-blue-800/30' : 'bg-blue-50/70 border-blue-200'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-blue-700 dark:text-[#A8C7FA]">โหลดข้อมูลมาตรฐานรถฉุกเฉิน (44 รายการ)</p>
+                    <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      บันทึก Snapshot ให้อัตโนมัติก่อนโหลดข้อมูลชุดมาตรฐานรถฉุกเฉิน 44 รายการลง Firestore (หรือ Offline Cache หากโควตาเต็ม)
+                    </p>
+                  </div>
+                  {confirmResetCart ? (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={resettingCart || !onResetCartToStandard44}
+                        onClick={async () => {
+                          if (!onResetCartToStandard44) return;
+                          setResettingCart(true);
+                          setCartResetFeedback(null);
+                          setSystemBanner(null);
+                          try {
+                            const res = await onResetCartToStandard44();
+                            const msg = res.ok
+                              ? res.offlineFallback
+                                ? 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการลง Offline Cache ในเครื่องเรียบร้อยแล้ว'
+                                : `โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการเรียบร้อยแล้ว (ลบชุดเก่า ${res.deletedCount ?? 0} รายการ)`
+                              : res.error || 'ไม่สามารถโหลดข้อมูลได้';
+                            setCartResetFeedback({ type: res.ok ? 'ok' : 'err', text: msg });
+                            setSystemBanner({ type: res.ok ? 'ok' : 'err', text: msg });
+                          } catch (err: any) {
+                            const msg = err?.message || 'เกิดข้อผิดพลาดในการโหลดข้อมูลรถฉุกเฉิน';
+                            setCartResetFeedback({ type: 'err', text: msg });
+                            setSystemBanner({ type: 'err', text: msg });
+                          } finally {
+                            setResettingCart(false);
+                            setConfirmResetCart(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        {resettingCart ? 'กำลังเขียน...' : 'ยืนยันโหลด'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetCart(false)}
+                        className="px-2 py-1.5 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                      >
+                        ยกเลิก
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!onResetCartToStandard44}
+                      onClick={() => setConfirmResetCart(true)}
+                      className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0 self-start sm:self-auto"
+                    >
+                      โหลด 44 รายการ
+                    </button>
+                  )}
+                </div>
+                {cartResetFeedback && (
+                  <p
+                    className={`text-[11px] font-medium px-2.5 py-1.5 rounded-lg ${
+                      cartResetFeedback.type === 'ok'
+                        ? isDark
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-emerald-50 text-emerald-700'
+                        : isDark
+                        ? 'bg-rose-500/15 text-rose-300'
+                        : 'bg-rose-50 text-rose-700'
+                    }`}
+                  >
+                    {cartResetFeedback.text}
+                  </p>
                 )}
               </div>
 

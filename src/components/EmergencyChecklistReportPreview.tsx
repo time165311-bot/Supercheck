@@ -63,7 +63,7 @@ export function formatShortDmy(dateStr?: string): string {
 export { getWednesdaysInfoForMonth, calculateWednesdaysForMonth } from '../utils/wednesdayUtils';
 
 export interface EmergencyChecklistReportPreviewProps {
-  type: 'bag' | 'cart' | 'ambulance' | string;
+  type: 'bag' | 'cart' | string;
   title?: string;
   items: OfficialReportItemRow[];
   date?: string;
@@ -424,8 +424,6 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
   const headingTitle =
     type === 'cart'
       ? `ตารางตรวจเช็ครถ Emergency ประจำเดือน ${month} พ.ศ. ${year}`
-      : type === 'ambulance'
-      ? `ตารางตรวจเช็ครถพยาบาลฉุกเฉิน (Ambulance) ประจำเดือน ${month} พ.ศ. ${year}`
       : `ตารางตรวจเช็คกระเป๋า Emergency ประจำเดือน ${month} พ.ศ. ${year}`;
 
   const cleanTypeItems = React.useMemo(() => {
@@ -437,7 +435,7 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
       if (codeUpper.startsWith('DRUG-') || codeUpper.startsWith('EQ-') || locLower.startsWith('or ') || locLower.includes('คลังยา')) {
         return false;
       }
-      if (type === 'bag' && (locLower.includes('รถฉุกเฉิน') || locLower.includes('ambulance'))) {
+      if (type === 'bag' && locLower.includes('รถฉุกเฉิน')) {
         return false;
       }
       const dedupeKey = `${item.group || ''}|${item.name}|${item.code || ''}`;
@@ -779,7 +777,7 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
 });
 
 export function generateEmergencyPrintHtml(
-  type: 'bag' | 'cart' | 'ambulance' | string,
+  type: 'bag' | 'cart' | string,
   items: OfficialReportItemRow[],
   options: {
     date?: string;
@@ -831,8 +829,6 @@ export function generateEmergencyPrintHtml(
   const headingTitle =
     type === 'cart'
       ? `ตารางตรวจเช็ครถ Emergency ประจำเดือน ${month} พ.ศ. ${year}`
-      : type === 'ambulance'
-      ? `ตารางตรวจเช็ครถพยาบาลฉุกเฉิน (Ambulance) ประจำเดือน ${month} พ.ศ. ${year}`
       : `ตารางตรวจเช็คกระเป๋า Emergency ประจำเดือน ${month} พ.ศ. ${year}`;
 
   const resolvedPrintWeekDates: Record<number, string> = {};
@@ -855,7 +851,7 @@ export function generateEmergencyPrintHtml(
     if (codeUpper.startsWith('DRUG-') || codeUpper.startsWith('EQ-') || locLower.startsWith('or ') || locLower.includes('คลังยา')) {
       return false;
     }
-    if (type === 'bag' && (locLower.includes('รถฉุกเฉิน') || locLower.includes('ambulance'))) {
+    if (type === 'bag' && locLower.includes('รถฉุกเฉิน')) {
       return false;
     }
     return true;

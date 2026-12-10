@@ -119,7 +119,6 @@ export interface AuraLiveContextSummary {
   damagedEquipment: Array<{ name: string; location: string; note?: string }>;
   bagCheckedRatio: string;
   cartCheckedRatio: string;
-  ambulanceCheckedRatio: string;
   summaryText: string;
   inventory: AuraCompactInventoryItem[];
 }
@@ -208,13 +207,12 @@ export function buildAuraLiveContext(
     });
   });
 
-  const calcRatio = (cat: 'bag' | 'cart' | 'ambulance') => {
+  const calcRatio = (cat: 'bag' | 'cart') => {
     const groups = lists?.[cat]?.groups || {};
     const checks = globalChecks?.[cat] || {};
     let total = 0;
     let passed = 0;
-    const catLabel =
-      cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+    const catLabel = cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
     Object.entries(groups).forEach(([gName, items]) => {
       (items || []).forEach((it, idx) => {
         if (isJunkEq(it.name, it.id)) return;
@@ -244,12 +242,11 @@ export function buildAuraLiveContext(
 
   const bagCheckedRatio = calcRatio('bag');
   const cartCheckedRatio = calcRatio('cart');
-  const ambulanceCheckedRatio = calcRatio('ambulance');
 
   const lines = [
     `คลังยา: ${(drugs || []).length} รายการ (ใกล้/หมดอายุ ≤30 วัน: ${expiringSoonOrExpired.length}, ต่ำกว่า Min Stock: ${lowStock.length})`,
     `ครุภัณฑ์ห้อง OR: ${totalEquipment} รายการ (ชำรุด/ผิดปกติ: ${damagedEquipment.length})`,
-    `กระเป๋าฉุกเฉินตรวจปกติ: ${bagCheckedRatio} | รถฉุกเฉินตรวจปกติ: ${cartCheckedRatio} | รถพยาบาลฉุกเฉิน: ${ambulanceCheckedRatio}`,
+    `กระเป๋าฉุกเฉินตรวจปกติ: ${bagCheckedRatio} | รถฉุกเฉินตรวจปกติ: ${cartCheckedRatio}`,
   ];
 
   if (expiringSoonOrExpired.length > 0) {
@@ -285,7 +282,6 @@ export function buildAuraLiveContext(
     damagedEquipment: damagedEquipment.slice(0, 15),
     bagCheckedRatio,
     cartCheckedRatio,
-    ambulanceCheckedRatio,
     summaryText: lines.join('\n'),
     inventory: compactInventory.slice(0, 60),
   };

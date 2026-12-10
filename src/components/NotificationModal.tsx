@@ -29,7 +29,7 @@ interface NotificationModalProps {
   expiryAlerts?: ExpiryAlertItem[];
   alerts?: ExpiryAlertItem[];
   auditLogs?: AuditLogEntry[];
-  onNavigateToCategory?: (category: 'bag' | 'cart' | 'ambulance') => void;
+  onNavigateToCategory?: (category: 'bag' | 'cart') => void;
   onSelectAlert?: (alert: ExpiryAlertItem) => void;
   onOpenReport?: () => void;
   onOpenQuickReplace?: (alert: ExpiryAlertItem) => void;
@@ -81,7 +81,6 @@ function formatShortThaiDayMonth(dateStr?: string): string {
 function getShortCategoryName(category: ExpiryAlertItem['category']): string {
   if (category === 'bag') return 'กระเป๋าฉุกเฉิน';
   if (category === 'cart') return 'รถฉุกเฉิน';
-  if (category === 'ambulance') return 'รถพยาบาล';
   return 'อุปกรณ์ฉุกเฉิน';
 }
 

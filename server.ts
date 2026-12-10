@@ -39,6 +39,7 @@ const PORT = resolvePort();
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
 
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ extended: true, limit: '50mb' }));
@@ -46,14 +47,23 @@ async function startServer() {
   app.use((req, res, next) => {
     const origin = req.headers.origin;
     if (origin) {
-      res.header('Access-Control-Allow-Origin', origin);
-      res.header('Vary', 'Origin');
-      res.header('Access-Control-Allow-Credentials', 'true');
-    } else {
-      res.header('Access-Control-Allow-Origin', '*');
+      try {
+        const parsedOrigin = new URL(origin);
+        const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+        const originHost = parsedOrigin.host.toLowerCase();
+        const isLocalOrigin =
+          parsedOrigin.hostname === 'localhost' || parsedOrigin.hostname === '127.0.0.1';
+        if ((forwardedHost && originHost === forwardedHost) || isLocalOrigin) {
+          res.header('Access-Control-Allow-Origin', origin);
+          res.header('Vary', 'Origin');
+          res.header('Access-Control-Allow-Credentials', 'true');
+        }
+      } catch {
+        // Ignore malformed Origin headers
+      }
     }
     res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-api-key');
+    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-api-key, x-firebase-token');
     if (req.method === 'OPTIONS') {
       return res.sendStatus(200);
     }
@@ -83,12 +93,32 @@ async function startServer() {
       fallback: true,
     };
 
-    if (!latitude || !longitude) {
+    if (latitude === undefined || longitude === undefined || latitude === '' || longitude === '') {
       return res.json(fallbackData);
     }
 
+    const lat = Number(latitude);
+    const lon = Number(longitude);
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon) ||
+      lat < -90 ||
+      lat > 90 ||
+      lon < -180 ||
+      lon > 180
+    ) {
+      return res.status(400).json({
+        ...fallbackData,
+        error: 'INVALID_COORDINATES',
+      });
+    }
+
     try {
-      const url = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,relative_humidity_2m,weather_code,is_day`;
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(
+        lat.toFixed(4)
+      )}&longitude=${encodeURIComponent(
+        lon.toFixed(4)
+      )}&current=temperature_2m,relative_humidity_2m,weather_code,is_day`;
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 3000);
 
@@ -156,12 +186,14 @@ async function startServer() {
       ]);
 
       const router = express.Router();
-      router.get('/api/auth/session', (_req, res) => {
+      router.get('/api/auth/session', (req, res) => {
         const { token, expiresAt } = createApiSessionToken();
+        const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https' || isCloudRun;
         res.cookie('ac_session', token, {
           httpOnly: true,
-          sameSite: 'lax',
-          secure: process.env.NODE_ENV === 'production' || isCloudRun,
+          sameSite: isHttps ? 'none' : 'lax',
+          secure: isHttps,
+          ...(isHttps ? { partitioned: true } : {}),
           path: '/',
           maxAge: SESSION_TTL_MS,
         });

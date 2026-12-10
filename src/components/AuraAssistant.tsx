@@ -153,15 +153,15 @@ interface AuraAssistantProps {
   lists?: any;
   globalChecks?: Record<string, any>;
   stats?: any;
-  onAddItem?: (type: 'bag' | 'cart' | 'ambulance' | string, item: any) => void;
-  onDeleteItem?: (type: 'bag' | 'cart' | 'ambulance' | string, itemKey: string) => void | Promise<void>;
+  onAddItem?: (type: 'bag' | 'cart' | string, item: any) => void;
+  onDeleteItem?: (type: 'bag' | 'cart' | string, itemKey: string) => void | Promise<void>;
   onNavigate?: (
-    view: 'home' | 'drug_check' | 'room_check' | 'bag_check' | 'cart_check' | 'ambulance_check' | 'eq_overview' | 'users',
-    category?: 'medicine' | 'equipment' | 'bag' | 'cart' | 'ambulance',
+    view: 'home' | 'drug_check' | 'room_check' | 'bag_check' | 'cart_check' | 'eq_overview' | 'users',
+    category?: 'medicine' | 'equipment' | 'bag' | 'cart',
     roomId?: string
   ) => void;
   onBulkAutoCheck?: (params: {
-    categories: ('bag' | 'cart' | 'ambulance')[];
+    categories: ('bag' | 'cart')[];
     weeks: number[];
   }) => Promise<{
     success: boolean;
@@ -169,12 +169,12 @@ interface AuraAssistantProps {
     weeks: number[];
     datesFormatted: Record<number, string>;
     totalItemsChecked: number;
-    primaryCategory?: 'bag' | 'cart' | 'ambulance';
+    primaryCategory?: 'bag' | 'cart';
     primaryWeek?: number;
   }>;
   onAutoFillChecks?: (params: {
     items: any[];
-    targetCategory?: 'bag' | 'cart' | 'ambulance' | 'drug';
+    targetCategory?: 'bag' | 'cart' | 'drug';
     week?: number;
     onlyDiffs?: boolean;
     syncSheets?: boolean;
@@ -205,7 +205,7 @@ interface AuraAssistantProps {
   }>;
   onDeleteSpecificItems?: (
     targets: Array<{
-      targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+      targetType: 'drug' | 'bag' | 'cart' | 'room';
       itemId: string;
       roomId?: string;
       name?: string;
@@ -218,7 +218,7 @@ interface AuraAssistantProps {
     snapshot: AuraDataSnapshot;
   }>;
   onAddNewItem?: (arg: {
-    category: 'equipment' | 'drug' | 'bag' | 'cart' | 'ambulance';
+    category: 'equipment' | 'drug' | 'bag' | 'cart';
     name: string;
     subItemLabel?: string;
     groupOrRoom?: string;
@@ -236,7 +236,7 @@ interface AuraAssistantProps {
   }>;
   onOpenSheetsDrawer?: () => void;
   onUpdateInventoryItem?: (params: {
-    targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+    targetType: 'drug' | 'bag' | 'cart' | 'room';
     itemId: string;
     roomId?: string;
     newExp?: string;
@@ -250,7 +250,7 @@ interface AuraAssistantProps {
   }) => Promise<{ success: boolean; updatedName: string; dbSaved?: boolean; error?: string }>;
   onBatchUpdateInventoryItems?: (
     items: Array<{
-      targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+      targetType: 'drug' | 'bag' | 'cart' | 'room';
       itemId: string;
       itemName?: string;
       locationLabel?: string;
@@ -269,7 +269,7 @@ interface AuraAssistantProps {
     dbSaved: boolean;
     error?: string;
     updatedResults: Array<{
-      targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+      targetType: 'drug' | 'bag' | 'cart' | 'room';
       itemId: string;
       updatedName: string;
       locationLabel: string;
@@ -341,7 +341,7 @@ interface AuraAssistantProps {
     }>;
     roomCounts: Record<string, number>;
   }>;
-  onOpenReportModal?: (category?: 'bag' | 'cart' | 'ambulance' | 'eq' | 'drug', week?: number) => void;
+  onOpenReportModal?: (category?: 'bag' | 'cart' | 'eq' | 'drug', week?: number) => void;
   channels?: WardChannel[];
   trashItems?: TrashItemRecord[];
   onDeduplicateItems?: (targetCategory?: string) => Promise<{
@@ -412,7 +412,7 @@ interface AuraAssistantProps {
     snapshot: AuraDataSnapshot;
   }>;
   onBatchImportToCategory?: (arg: {
-    targetCategory: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment';
+    targetCategory: 'bag' | 'cart' | 'drug' | 'equipment';
     items: Array<{
       name: string;
       expected?: string | number;
@@ -433,7 +433,7 @@ interface AuraAssistantProps {
     importedCount: number;
     updatedCount: number;
     categoryLabel: string;
-    targetCategory: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment';
+    targetCategory: 'bag' | 'cart' | 'drug' | 'equipment';
     snapshot: AuraDataSnapshot;
     error?: string;
   }>;
@@ -451,7 +451,7 @@ interface AuraAssistantProps {
     canExportSheets?: boolean;
     hasAdminAccess?: boolean;
   };
-  currentView?: 'home' | 'drug_check' | 'room_check' | 'bag_check' | 'cart_check' | 'ambulance_check' | 'eq_overview' | 'users';
+  currentView?: 'home' | 'drug_check' | 'room_check' | 'bag_check' | 'cart_check' | 'eq_overview' | 'users';
   isDarkMode?: boolean;
   isBottomBarVisible?: boolean;
   isAnyModalOpen?: boolean;
@@ -481,16 +481,16 @@ interface PendingAttachmentItem {
 interface ActionMeta {
   type: 'navigate' | 'open_file_picker' | 'open_report' | 'send_command';
   label: string;
-  view?: 'home' | 'drug_check' | 'room_check' | 'bag_check' | 'cart_check' | 'ambulance_check' | 'eq_overview' | 'users';
-  category?: 'medicine' | 'equipment' | 'bag' | 'cart' | 'ambulance';
+  view?: 'home' | 'drug_check' | 'room_check' | 'bag_check' | 'cart_check' | 'eq_overview' | 'users';
+  category?: 'medicine' | 'equipment' | 'bag' | 'cart';
   roomId?: string;
-  reportCategory?: 'bag' | 'cart' | 'ambulance' | 'eq' | 'drug';
+  reportCategory?: 'bag' | 'cart' | 'eq' | 'drug';
   reportWeek?: number;
   command?: string;
 }
 
 interface LabelScanCandidate {
-  targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+  targetType: 'drug' | 'bag' | 'cart' | 'room';
   itemId: string;
   roomId?: string;
   displayName: string;
@@ -538,7 +538,7 @@ interface ChatMessage {
   autoFillApplied?: boolean;
   restockApplied?: boolean;
   diffMode?: 'diff_only' | 'all';
-  targetCategory?: 'bag' | 'cart' | 'ambulance' | 'drug';
+  targetCategory?: 'bag' | 'cart' | 'drug';
   targetLocation?: string;
   targetName?: string;
   isConfirmationCard?: boolean;
@@ -550,7 +550,7 @@ interface ChatMessage {
     actionKind?: 'clear_inventory' | 'delete_all_equipment' | 'delete_specific_items';
     itemCount?: number;
     specificTargets?: Array<{
-      targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+      targetType: 'drug' | 'bag' | 'cart' | 'room';
       itemId: string;
       roomId?: string;
       name: string;
@@ -962,7 +962,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       actionKind?: 'clear_inventory' | 'delete_all_equipment' | 'delete_specific_items';
       itemCount?: number;
       specificTargets?: Array<{
-        targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+        targetType: 'drug' | 'bag' | 'cart' | 'room';
         itemId: string;
         roomId?: string;
         name: string;
@@ -1533,7 +1533,6 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
         emergencySummary: {
           bagCount: lists?.bag?.groups ? Object.values(lists.bag.groups).flat().length : 0,
           cartCount: lists?.cart?.groups ? Object.values(lists.cart.groups).flat().length : 0,
-          ambulanceCount: lists?.ambulance?.groups ? Object.values(lists.ambulance.groups).flat().length : 0,
         },
       };
       const requestContext = buildAuraLiveContext(drugs, equipment, lists, globalChecks);
@@ -1790,7 +1789,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
 
   const buildUnifiedCatalog = () => {
     const entries: Array<{
-      targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+      targetType: 'drug' | 'bag' | 'cart' | 'room';
       itemId: string;
       roomId?: string;
       groupName?: string;
@@ -1824,10 +1823,9 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       });
     });
 
-    (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
+    (['bag', 'cart'] as const).forEach((cat) => {
       const catChecks = globalChecks?.[cat] || {};
-      const catLabel =
-        cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+      const catLabel = cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
       const groups = lists?.[cat]?.groups || {};
       Object.entries(groups).forEach(([gName, gItems]: [string, any]) => {
         (gItems || []).forEach((it: any, idx: number) => {
@@ -2235,9 +2233,6 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
     if (/drug|ยา|medicine/.test(c)) {
       return { type: 'navigate', label: '💊 เปิดดูหน้าคลังยา', view: 'drug_check', category: 'medicine' };
     }
-    if (/amb|พยาบาล/.test(c)) {
-      return { type: 'navigate', label: '🚑 เปิดดูหน้ารถพยาบาลฉุกเฉิน', view: 'ambulance_check', category: 'ambulance' };
-    }
     if (/cart|รถฉุกเฉิน/.test(c)) {
       return { type: 'navigate', label: '🚨 เปิดดูหน้ารถฉุกเฉิน', view: 'cart_check', category: 'cart' };
     }
@@ -2324,9 +2319,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       });
     });
 
-    (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
-      const catLabel =
-        cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+    (['bag', 'cart'] as const).forEach((cat) => {
+      const catLabel = cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
       const catChecks = globalChecks?.[cat] || {};
       Object.entries(lists?.[cat]?.groups || {}).forEach(([gName, gItems]: [string, any]) => {
         (gItems || []).forEach((it: any, idx: number) => {
@@ -2340,11 +2334,10 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       });
     });
 
-    // 2. รายการยังไม่ครบ / รอตรวจเช็กในกระเป๋า, รถฉุกเฉิน & รถพยาบาลฉุกเฉิน
+    // 2. รายการยังไม่ครบ / รอตรวจเช็กในกระเป๋า & รถฉุกเฉิน
     const uncheckedSummary: string[] = [];
-    (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
-      const catLabel =
-        cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+    (['bag', 'cart'] as const).forEach((cat) => {
+      const catLabel = cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
       const catChecks = globalChecks?.[cat] || {};
       let total = 0;
       let checkedOk = 0;
@@ -2404,7 +2397,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       `1) 🔧 อุปกรณ์ชำรุด / ผิดปกติ (${defectiveItems.length} รายการ):`,
       defectiveItems.length > 0 ? defectiveItems.join('\n') : '• ไม่มีรายการชำรุด ✅',
       ``,
-      `2) 🎒 สถานะกระเป๋า รถฉุกเฉิน & รถพยาบาล:`,
+      `2) 🎒 สถานะกระเป๋า & รถฉุกเฉิน:`,
       uncheckedSummary.length > 0 ? uncheckedSummary.join('\n') : '• ไม่มีข้อมูลรายการ',
       ``,
       `3) ⚠️ ยาหมดอายุ / ใกล้หมดอายุ ≤ 30 วัน (${expiringDrugs.length} รายการ):`,
@@ -2434,7 +2427,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
 
   /**
    * Pure LLM Brain Engine: Sends 100% of user text/voice/multi-attachments directly
-   * to /api/ai/chat with full inventory context (drugs, equipment, bags, carts, ambulances) — ZERO regex/rule interceptors.
+   * to /api/ai/chat with full inventory context (drugs, equipment, bags, carts) — ZERO regex/rule interceptors.
    */
   const buildFullChatInventoryContext = () => {
     const compactDrugs = (drugs || []).map((d: any) => ({
@@ -2476,10 +2469,9 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       }
     });
 
-    const buildEmergencyList = (cat: 'bag' | 'cart' | 'ambulance') => {
+    const buildEmergencyList = (cat: 'bag' | 'cart') => {
       const catChecks = globalChecks?.[cat] || {};
-      const catLabel =
-        cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+      const catLabel = cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
       const rows: any[] = [];
       Object.entries(lists?.[cat]?.groups || {}).forEach(([gName, gItems]: [string, any]) => {
         (gItems || []).forEach((it: any, idx: number) => {
@@ -2511,7 +2503,6 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
 
     const bags = buildEmergencyList('bag');
     const carts = buildEmergencyList('cart');
-    const ambulances = buildEmergencyList('ambulance');
 
     return {
       ...buildAuraLiveContext(drugs, equipment, lists, globalChecks),
@@ -2519,7 +2510,6 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       equipment: compactEquipment,
       bags,
       carts,
-      ambulances,
       currentView,
       grandTotal: stats?.grandTotal ?? 0,
       grandDefective: stats?.grandDefective ?? 0,
@@ -2553,8 +2543,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       });
     });
 
-    (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
-      const catLabel = cat === 'bag' ? 'กระเป๋า' : cat === 'ambulance' ? 'รถพยาบาล' : 'รถฉุกเฉิน';
+    (['bag', 'cart'] as const).forEach((cat) => {
+      const catLabel = cat === 'bag' ? 'กระเป๋า' : 'รถฉุกเฉิน';
       const catChecks = globalChecks?.[cat] || {};
       Object.entries(lists?.[cat]?.groups || {}).forEach(([gName, gItems]: [string, any]) => {
         (gItems || []).forEach((it: any, idx: number) => {
@@ -2645,7 +2635,6 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       drug_check: 'คลังยาวิสัญญี & สารน้ำ',
       bag_check: 'กระเป๋าฉุกเฉิน',
       cart_check: 'รถฉุกเฉิน (Crash Cart)',
-      ambulance_check: 'รถพยาบาลฉุกเฉิน',
       room_check: 'ครุภัณฑ์ห้องผ่าตัด OR',
       eq_overview: 'ภาพรวมครุภัณฑ์',
       users: 'จัดการผู้ใช้งาน / วอร์ด',
@@ -2661,8 +2650,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           qty: `${d.remaining ?? d.totalQty ?? 0} ${d.unit || ''}`.trim(),
         });
       });
-    } else if (currentView === 'bag_check' || currentView === 'cart_check' || currentView === 'ambulance_check') {
-      const activeCat = currentView === 'bag_check' ? 'bag' : currentView === 'cart_check' ? 'cart' : 'ambulance';
+    } else if (currentView === 'bag_check' || currentView === 'cart_check') {
+      const activeCat = currentView === 'bag_check' ? 'bag' : 'cart';
       Object.entries(lists?.[activeCat]?.groups || {}).forEach(([gName, arr]: [string, any]) => {
         (arr || []).forEach((it: any) => {
           if (currentScreenItems.length >= 60 || isJunkEquipmentRecord(it?.name, it?.id)) return;
@@ -2911,8 +2900,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           }
         });
 
-        (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
-          const catLabel = cat === 'bag' ? 'กระเป๋า' : cat === 'ambulance' ? 'รถพยาบาล' : 'รถฉุกเฉิน';
+        (['bag', 'cart'] as const).forEach((cat) => {
+          const catLabel = cat === 'bag' ? 'กระเป๋า' : 'รถฉุกเฉิน';
           const groups = lists?.[cat]?.groups || {};
           Object.entries(groups).forEach(([gName, arr]: [string, any]) => {
             (arr || []).forEach((it: any, idx: number) => {
@@ -2980,8 +2969,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             refItems.push({ id: String(d.id || ''), name: d.name, category: 'drugs', location: 'คลังยา' });
           }
         });
-        (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
-          const catLabel = cat === 'bag' ? 'กระเป๋า' : cat === 'ambulance' ? 'รถพยาบาล' : 'รถฉุกเฉิน';
+        (['bag', 'cart'] as const).forEach((cat) => {
+          const catLabel = cat === 'bag' ? 'กระเป๋า' : 'รถฉุกเฉิน';
           Object.entries(lists?.[cat]?.groups || {}).forEach(([gName, arr]: [string, any]) => {
             (arr || []).forEach((it: any, idx: number) => {
               if (it?.name && !it?.img) {
@@ -3035,8 +3024,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           return acc + (arr || []).filter((it: any, i: number) => String(rChecks[it?.id || `${rId}_${i}`]?.result || '').includes('ผิด')).length;
         }, 0);
 
-        const emergencySummary = (['bag', 'cart', 'ambulance'] as const).map((cat) => {
-          const label = cat === 'bag' ? '🎒 กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? '🚑 รถพยาบาล' : '🛒 รถฉุกเฉิน';
+        const emergencySummary = (['bag', 'cart'] as const).map((cat) => {
+          const label = cat === 'bag' ? '🎒 กระเป๋าฉุกเฉิน' : '🛒 รถฉุกเฉิน';
           const items = Object.entries(lists?.[cat]?.groups || {}).flatMap(([g, arr]) =>
             ((arr as any[]) || []).map((it, idx) => ({ it, key: it.id || `${cat}_${g}_${idx}` }))
           );
@@ -3070,7 +3059,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
         try {
           const res = await onManageItemChecks({
             operation: 'bulk_pass',
-            categories: ['bag', 'cart', 'ambulance'],
+            categories: ['bag', 'cart'],
             weeks: [currentWk],
           });
           setLiveProcessStep('done');
@@ -3092,13 +3081,11 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       }
 
       if (/^เปิดพรีวิวรายงาน\s*pdf$/i.test(query)) {
-        const mappedCat: 'bag' | 'cart' | 'ambulance' | 'eq' | 'drug' =
+        const mappedCat: 'bag' | 'cart' | 'eq' | 'drug' =
           currentView === 'drug_check'
             ? 'drug'
             : currentView === 'cart_check'
             ? 'cart'
-            : currentView === 'ambulance_check'
-            ? 'ambulance'
             : currentView === 'room_check' || currentView === 'eq_overview'
             ? 'eq'
             : 'bag';
@@ -3135,11 +3122,9 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           return;
         }
         if (/^(?:ช่วย|กรุณา)?(?:เปิด|ดู|พรีวิว)?\s*(?:หน้า)?.*(?:รายงาน(?:\s*pdf)?|\bpdf\b)/i.test(query) && onOpenReportModal) {
-          const rCat: 'bag' | 'cart' | 'ambulance' | 'eq' | 'drug' =
+          const rCat: 'bag' | 'cart' | 'eq' | 'drug' =
             /ยา|drug/i.test(query)
               ? 'drug'
-              : /รถพยาบาล|amb/i.test(query)
-              ? 'ambulance'
               : /รถฉุกเฉิน|cart/i.test(query)
               ? 'cart'
               : /ครุ|ห้อง|eq/i.test(query)
@@ -3150,8 +3135,6 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               ? 'drug'
               : currentView === 'cart_check'
               ? 'cart'
-              : currentView === 'ambulance_check'
-              ? 'ambulance'
               : currentView === 'room_check' || currentView === 'eq_overview'
               ? 'eq'
               : 'bag';
@@ -3228,13 +3211,6 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             setIsLoading(false);
             return;
           }
-          if (/(รถพยาบาล|\bambulance\b)/i.test(query)) {
-            onNavigate('ambulance_check');
-            closeOnMobile();
-            addMessage('ai', '🧭 เปิดหน้า **รถพยาบาลฉุกเฉิน** เรียบร้อยแล้วค่ะ ✨🌸');
-            setIsLoading(false);
-            return;
-          }
           if (/(รถฉุกเฉิน|crash\s*cart|\bcart\b)/i.test(query)) {
             onNavigate('cart_check');
             closeOnMobile();
@@ -3294,7 +3270,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       (pendingScanMode === 'audit-paper' ||
         pendingScanMode === 'label' ||
         activeAttachments.length >= 2 ||
-        /เอาใส่|แอด|เพิ่มเข้า|นำเข้า|อัปเดต|อัพเดท|ลงรถ|เข้ารถ|ในรถ|ใส่รถ|เข้ากระเป๋า|ในกระเป๋า|ในเป๋า|เข้าคลัง|คลังยา|รถพยาบาล|ใบตรวจ|เช็กยอด|เช็กลิส|ตาราง|สแกน|อ่าน|ทั้งหมด|ตามนี้|scan|audit|import/i.test(
+        /เอาใส่|แอด|เพิ่มเข้า|นำเข้า|อัปเดต|อัพเดท|ลงรถ|เข้ารถ|ในรถ|ใส่รถ|เข้ากระเป๋า|ในกระเป๋า|ในเป๋า|เข้าคลัง|คลังยา|ใบตรวจ|เช็กยอด|เช็กลิส|ตาราง|สแกน|อ่าน|ทั้งหมด|ตามนี้|scan|audit|import/i.test(
           query
         ) ||
         !trimmedInput);
@@ -3661,11 +3637,11 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
         reason: string;
       }> = [];
       const autoFillItemsTotal: any[] = [];
-      let autoFillCat: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment' = 'bag';
+      let autoFillCat: 'bag' | 'cart' | 'drug' | 'equipment' = 'bag';
       let autoFillLocation = 'กระเป๋าฉุกเฉิน';
       let directImportRequested = false;
       const directImportRows: any[] = [];
-      let directImportCat: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment' = 'bag';
+      let directImportCat: 'bag' | 'cart' | 'drug' | 'equipment' = 'bag';
       const generalReplies: string[] = [];
       let latestChoices: string[] | undefined;
       const allSources: Array<{ title?: string; url: string }> = [];
@@ -3688,7 +3664,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       }
 
       const MAX_RETRIES = 1;
-      const REQUEST_TIMEOUT_MS = 65000;
+      const REQUEST_TIMEOUT_MS = 120000;
 
       let saveLock = Promise.resolve();
       const safeAttachPhotos = (arg: any) => {
@@ -3780,7 +3756,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
 
             const data = await res.json();
             if (!data.success && data.isTimeout) {
-              const timeoutErr: any = new Error('Server timeout (65s)');
+              const timeoutErr: any = new Error('Server timeout (120s)');
               timeoutErr.isServerTimeout = true;
               throw timeoutErr;
             }
@@ -3850,10 +3826,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                   ? data.action.checklistItems
                   : [];
               const rawCat = String(data.action.targetCategory || 'bag').toLowerCase();
-              const resolvedDirectCat: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment' =
-                /รถพยาบาล|ambulance/i.test(query) || /amb|พยาบาล/.test(rawCat)
-                  ? 'ambulance'
-                  : /รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/i.test(query) || /cart|รถ/.test(rawCat)
+              const resolvedDirectCat: 'bag' | 'cart' | 'drug' | 'equipment' =
+                /รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/i.test(query) || /cart|รถ/.test(rawCat)
                   ? 'cart'
                   : /กระเป๋า|ในเป๋า|เข้ากระเป๋า|\bbag\b/i.test(query) || /bag|เป๋า/.test(rawCat)
                   ? 'bag'
@@ -3891,9 +3865,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                   issue: it?.issue ? String(it.issue).trim() : undefined,
                 }));
                 autoFillItemsTotal.push(...mappedParsedItems);
-                if (/รถพยาบาล|ambulance/i.test(query)) {
-                  autoFillCat = 'ambulance';
-                } else if (/รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/i.test(query)) {
+                if (/รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/i.test(query)) {
                   autoFillCat = 'cart';
                 } else if (/เป๋า|กระเป๋า|\bbag\b/i.test(query)) {
                   autoFillCat = 'bag';
@@ -3905,7 +3877,6 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                   data.action.targetCategory === 'cart' ||
                   data.action.targetCategory === 'drug' ||
                   data.action.targetCategory === 'bag' ||
-                  data.action.targetCategory === 'ambulance' ||
                   data.action.targetCategory === 'equipment'
                 ) {
                   autoFillCat = data.action.targetCategory;
@@ -3989,7 +3960,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             failedPagesCount++;
             completedSheetsCount++;
             const reasonText = isTimeoutErr
-              ? 'ใช้เวลานานเกินกำหนด (Timeout 45s)'
+              ? 'ใช้เวลานานเกินกำหนด (Timeout 120s)'
               : msgStr || 'Failed to fetch';
             pageStatusLogs.push(`⚠️ แผ่นที่ ${sheetIndex + 1} ไม่สำเร็จหลังลองซ้ำ (${reasonText})`);
             updateLiveProgress(sheetIndex + 1);
@@ -4168,8 +4139,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
         if (autoFillItemsTotal.length > 0) {
           const completeCount = autoFillItemsTotal.filter((i: any) => i.status === 'COMPLETE').length;
           const diffItems = autoFillItemsTotal.filter((i: any) => i.status !== 'COMPLETE');
-          const resolvedPreviewCat: 'bag' | 'cart' | 'ambulance' | 'drug' =
-            (autoFillCat as string) === 'equipment' ? 'bag' : (autoFillCat as 'bag' | 'cart' | 'ambulance' | 'drug');
+          const resolvedPreviewCat: 'bag' | 'cart' | 'drug' =
+            (autoFillCat as string) === 'equipment' ? 'bag' : (autoFillCat as 'bag' | 'cart' | 'drug');
           updateProgressBubble(
             `อ่านใบตรวจเช็กครบ ${successPagesCount}/${totalPages} แผ่นเรียบร้อยแล้วค่ะ (ทั้งหมด ${autoFillItemsTotal.length} รายการ) สามารถกดยืนยันลงข้อมูลเข้าเว็บด้านล่างได้เลยนะคะ ✨🌸`,
             {
@@ -4235,7 +4206,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
       return;
     }
 
-    const timeoutMs = isBulkEquipmentTable ? 50000 : processedAttachments.length > 0 ? 120000 : 75000;
+    const timeoutMs = 120000;
     const timeoutTimer = setTimeout(() => {
       if (!isUserStoppedRef.current && abortControllerRef.current) {
         abortControllerRef.current.abort('TIMEOUT');
@@ -4296,7 +4267,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           ? data.suggestedChoices
           : undefined;
 
-      // 🖼️ Attach images directly to specified named items (drugs, bag, cart, ambulance, or OR equipment)
+      // 🖼️ Attach images directly to specified named items (drugs, bag, cart, or OR equipment)
       if (data.action?.type === 'ATTACH_ITEM_PHOTOS' && onAssignPhotoToItems) {
         const mappings = Array.isArray(data.action.mappings) ? data.action.mappings : [];
         const currentAttachments = processedAttachments.length > 0 ? processedAttachments : activeAttachments;
@@ -4542,10 +4513,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             ? data.action.checklistItems
             : [];
         const rawCat = String(data.action.targetCategory || 'bag').toLowerCase();
-        const resolvedCat: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment' =
-          /รถพยาบาล|ambulance/i.test(query) || /amb|พยาบาล/.test(rawCat)
-            ? 'ambulance'
-            : /รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/i.test(query) || /cart|รถ/.test(rawCat)
+        const resolvedCat: 'bag' | 'cart' | 'drug' | 'equipment' =
+          /รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/i.test(query) || /cart|รถ/.test(rawCat)
             ? 'cart'
             : /กระเป๋า|ในเป๋า|เข้ากระเป๋า|\bbag\b/i.test(query) || /bag|เป๋า/.test(rawCat)
             ? 'bag'
@@ -4626,10 +4595,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             issue: it?.issue ? String(it.issue).trim() : undefined,
           }));
           const rawCat = String(data.action.targetCategory || 'bag').toLowerCase();
-          let resolvedDirectCat: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment' =
-            /amb|พยาบาล/.test(rawCat)
-              ? 'ambulance'
-              : /cart|รถ/.test(rawCat)
+          let resolvedDirectCat: 'bag' | 'cart' | 'drug' | 'equipment' =
+            /cart|รถ/.test(rawCat)
               ? 'cart'
               : /drug|ยา/.test(rawCat)
               ? 'drug'
@@ -4637,9 +4604,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               ? 'equipment'
               : 'bag';
 
-          if (/รถพยาบาล|ambulance/i.test(query)) {
-            resolvedDirectCat = 'ambulance';
-          } else if (/รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/i.test(query)) {
+          if (/รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b/i.test(query)) {
             resolvedDirectCat = 'cart';
           } else if (/เป๋า|กระเป๋า|\bbag\b/i.test(query)) {
             resolvedDirectCat = 'bag';
@@ -4708,11 +4673,11 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
 
           const completeCount = mappedParsedItems.filter((i: any) => i.status === 'COMPLETE').length;
           const diffItems = mappedParsedItems.filter((i: any) => i.status !== 'COMPLETE');
-          const resolvedCat: 'bag' | 'cart' | 'ambulance' | 'drug' =
+          const resolvedCat: 'bag' | 'cart' | 'drug' =
             resolvedDirectCat === 'equipment' ? 'bag' : resolvedDirectCat;
           const resolvedLocation =
             data.action.targetLocation ||
-            (resolvedCat === 'cart' ? 'รถฉุกเฉิน' : resolvedCat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : resolvedCat === 'drug' ? 'คลังยา' : 'กระเป๋าฉุกเฉิน');
+            (resolvedCat === 'cart' ? 'รถฉุกเฉิน' : resolvedCat === 'drug' ? 'คลังยา' : 'กระเป๋าฉุกเฉิน');
 
           addMessage(
             'ai',
@@ -4758,13 +4723,12 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
         const formatSummaryToken = (tok: string): string =>
           tok.replace(/EXP:\s*(\d{4}-\d{2}-\d{2})/g, (_all, iso) => `EXP: ${formatExpForDisplay(iso)}`);
 
-        const resolveTargetCat = (val: string): '' | 'room' | 'drug' | 'bag' | 'cart' | 'ambulance' => {
+        const resolveTargetCat = (val: string): '' | 'room' | 'drug' | 'bag' | 'cart' => {
           const v = String(val || '').trim().toLowerCase();
           if (!v) return '';
           if (v === 'equipment' || v === 'room' || /ครุ|\bor\b|^or\d/.test(v)) return 'room';
           if (v === 'drugs' || v === 'drug' || /คลังยา|ยา/.test(v)) return 'drug';
           if (v === 'emergency_bag' || v === 'bag' || /เป๋า|กระเป๋า|bag/.test(v)) return 'bag';
-          if (v === 'ambulance' || /พยาบาล|amb/.test(v)) return 'ambulance';
           if (v === 'crash_cart' || v === 'cart' || /รถฉุกเฉิน|ในรถ|รถ|cart/.test(v)) return 'cart';
           // Fallback: check Ward AI Memory rules
           const memMatch = wardAiMemory.find((m) => {
@@ -4773,11 +4737,10 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           });
           if (memMatch) {
             const mc = String(memMatch.category || '').toLowerCase();
-            if (mc === 'bag' || mc === 'cart' || mc === 'ambulance' || mc === 'drug' || mc === 'room') return mc;
+            if (mc === 'bag' || mc === 'cart' || mc === 'drug' || mc === 'room') return mc;
             if (mc === 'equipment') return 'room';
             const mm = String(memMatch.meaning || '').toLowerCase();
             if (/กระเป๋า|bag/.test(mm)) return 'bag';
-            if (/รถพยาบาล|ambulance/.test(mm)) return 'ambulance';
             if (/รถฉุกเฉิน|cart/.test(mm)) return 'cart';
             if (/คลังยา|drug/.test(mm)) return 'drug';
             if (/ครุภัณฑ์|equipment|\bor\b/.test(mm)) return 'room';
@@ -4785,10 +4748,10 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
           return '';
         };
 
-        const expandQueryWithWardMemory = (rawQuery: string): { expanded: string; hintedCat: '' | 'room' | 'drug' | 'bag' | 'cart' | 'ambulance' } => {
+        const expandQueryWithWardMemory = (rawQuery: string): { expanded: string; hintedCat: '' | 'room' | 'drug' | 'bag' | 'cart' } => {
           const q = String(rawQuery || '').trim();
           const qLower = q.toLowerCase();
-          let hintedCat: '' | 'room' | 'drug' | 'bag' | 'cart' | 'ambulance' = '';
+          let hintedCat: '' | 'room' | 'drug' | 'bag' | 'cart' = '';
           const extras: string[] = [];
           wardAiMemory.forEach((m) => {
             const trig = String(m.triggerPhrase || '').trim().toLowerCase();
@@ -5179,7 +5142,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
 
           const unmatchedNames: string[] = [];
           const batchPayload: Array<{
-            targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+            targetType: 'drug' | 'bag' | 'cart' | 'room';
             itemId: string;
             itemName?: string;
             locationLabel?: string;
@@ -5397,8 +5360,6 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                 ? 'bag'
                 : rawCat === 'cart' || /รถฉุกเฉิน|cart/.test(rawCat)
                 ? 'cart'
-                : rawCat === 'ambulance' || /พยาบาล|amb/.test(rawCat)
-                ? 'ambulance'
                 : 'all';
 
             const catalog = buildUnifiedCatalog();
@@ -5417,7 +5378,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             }
 
             const collectedTargets: Array<{
-              targetType: 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+              targetType: 'drug' | 'bag' | 'cart' | 'room';
               itemId: string;
               roomId?: string;
               name: string;
@@ -5490,13 +5451,11 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               continue;
             }
             const rawCat = String(args?.category || 'bag').toLowerCase().trim();
-            const resolvedCat: 'equipment' | 'drug' | 'bag' | 'cart' | 'ambulance' =
+            const resolvedCat: 'equipment' | 'drug' | 'bag' | 'cart' =
               rawCat === 'equipment' || rawCat === 'room' || /ครุ/.test(rawCat)
                 ? 'equipment'
                 : rawCat === 'drug' || rawCat === 'drugs' || /ยา/.test(rawCat)
                 ? 'drug'
-                : rawCat === 'ambulance' || /พยาบาล|amb/.test(rawCat)
-                ? 'ambulance'
                 : rawCat === 'cart' || /รถฉุกเฉิน/.test(rawCat)
                 ? 'cart'
                 : 'bag';
@@ -5549,14 +5508,12 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             }
           } else if (name === 'resetChecklist') {
             const targetArg = String(args?.target || '').toLowerCase();
-            const catsToReset: ('bag' | 'cart' | 'ambulance')[] =
-              targetArg.includes('ambulance') || targetArg.includes('พยาบาล')
-                ? ['ambulance']
-                : targetArg.includes('cart')
+            const catsToReset: ('bag' | 'cart')[] =
+              targetArg.includes('cart')
                 ? ['cart']
                 : targetArg.includes('bag')
                 ? ['bag']
-                : ['bag', 'cart', 'ambulance'];
+                : ['bag', 'cart'];
             const snap = isMultiAction ? sharedMultiSnapshot : onCaptureSnapshot?.(`ก่อนรีเซ็ตตาราง ${targetArg || 'all'}`);
             setDbActionStatus('กำลังดำเนินการบนหน้าเว็บ...');
             try {
@@ -5600,8 +5557,6 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               const rCat =
                 pStr.includes('drug')
                   ? 'drug'
-                  : pStr.includes('ambulance')
-                  ? 'ambulance'
                   : pStr.includes('cart')
                   ? 'cart'
                   : pStr.includes('room') || pStr.includes('eq')
@@ -5629,7 +5584,6 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
             const pageTitles: Record<string, string> = {
               bag_check: 'กระเป๋าฉุกเฉิน (Emergency Bag)',
               cart_check: 'รถฉุกเฉิน (Crash Cart)',
-              ambulance_check: 'รถพยาบาลฉุกเฉิน (Ambulance)',
               drug_check: 'คลังยาวิสัญญี',
               room_check: roomId ? `ครุภัณฑ์ห้อง ${roomId.toUpperCase()}` : 'ห้องผ่าตัด OR',
               eq_overview: 'ภาพรวมครุภัณฑ์',
@@ -5724,9 +5678,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
               );
             } else {
               const normalizedCatLabel =
-                /amb|รถพยาบาล/i.test(targetCat)
-                  ? 'รถพยาบาลฉุกเฉิน'
-                  : /bag|เป๋า/i.test(targetCat)
+                /bag|เป๋า/i.test(targetCat)
                   ? 'กระเป๋าฉุกเฉิน'
                   : /cart|รถฉุกเฉิน/i.test(targetCat)
                   ? 'รถฉุกเฉิน'
@@ -5750,11 +5702,9 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                   continue;
                 }
                 const cLower = targetCat.toLowerCase();
-                const resolvedImportCat: 'bag' | 'cart' | 'ambulance' | 'drug' | 'equipment' =
+                const resolvedImportCat: 'bag' | 'cart' | 'drug' | 'equipment' =
                   /drug|ยา/.test(cLower)
                     ? 'drug'
-                    : /amb|พยาบาล/.test(cLower)
-                    ? 'ambulance'
                     : /cart|รถฉุกเฉิน/.test(cLower)
                     ? 'cart'
                     : /eq|room|ครุ/.test(cLower)
@@ -5901,12 +5851,12 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                 try {
                   const addedLines: string[] = [];
                   let firstSnap: AuraDataSnapshot | undefined;
-                  let lastCat: 'equipment' | 'drug' | 'bag' | 'cart' | 'ambulance' = 'bag';
+                  let lastCat: 'equipment' | 'drug' | 'bag' | 'cart' = 'bag';
                   let lastRoom: string | undefined;
                   for (const it of reqItems) {
                     const c = String(it.targetCategory || targetCat || 'bag').toLowerCase();
-                    const resolvedCat: 'equipment' | 'drug' | 'bag' | 'cart' | 'ambulance' =
-                      /eq|room|ครุ/.test(c) ? 'equipment' : /drug|ยา/.test(c) ? 'drug' : /amb|พยาบาล/.test(c) ? 'ambulance' : /cart|รถฉุกเฉิน/.test(c) ? 'cart' : 'bag';
+                    const resolvedCat: 'equipment' | 'drug' | 'bag' | 'cart' =
+                      /eq|room|ครุ/.test(c) ? 'equipment' : /drug|ยา/.test(c) ? 'drug' : /cart|รถฉุกเฉิน/.test(c) ? 'cart' : 'bag';
                     lastCat = resolvedCat;
                     lastRoom = it.roomOrGroup;
                     const res = await onAddNewItem({
@@ -6321,8 +6271,8 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                 });
 
                 const emStats: Array<{ label: string; total: number; checked: number }> = [];
-                (['bag', 'cart', 'ambulance'] as const).forEach((cat) => {
-                  const catLabel = cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : cat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน';
+                (['bag', 'cart'] as const).forEach((cat) => {
+                  const catLabel = cat === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
                   const catChecks = globalChecks?.[cat] || {};
                   let tot = 0;
                   let chk = 0;
@@ -6478,7 +6428,6 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                 const pageTitles: Record<string, string> = {
                   bag_check: 'กระเป๋าฉุกเฉิน',
                   cart_check: 'รถฉุกเฉิน',
-                  ambulance_check: 'รถพยาบาลฉุกเฉิน',
                   drug_check: 'คลังยาวิสัญญี',
                   room_check: roomId ? `ครุภัณฑ์ห้อง ${roomId.toUpperCase()}` : 'แผนผังครุภัณฑ์ห้องผ่าตัด',
                   eq_overview: 'ภาพรวมครุภัณฑ์',
@@ -6598,11 +6547,9 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
 
           if (collectedPaperRows.length > 0) {
             const locHint = `${query} ${detectedPaperLocation}`.toLowerCase();
-            const rescuedCat: 'bag' | 'cart' | 'ambulance' | 'drug' =
-              /รถพยาบาล|ambulance/.test(locHint)
-                ? 'ambulance'
-                : /รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b|รถ/.test(query.toLowerCase()) ||
-                  /รถฉุกเฉิน/.test(detectedPaperLocation)
+            const rescuedCat: 'bag' | 'cart' | 'drug' =
+              /รถฉุกเฉิน|ในรถ|เข้ารถ|ใส่รถ|\bcart\b|รถ/.test(query.toLowerCase()) ||
+              /รถฉุกเฉิน/.test(detectedPaperLocation)
                 ? 'cart'
                 : /คลังยา|ยา|\bdrug\b/.test(locHint)
                 ? 'drug'
@@ -6678,7 +6625,7 @@ export const AuraAssistant: React.FC<AuraAssistantProps> = ({
                 targetCategory: rescuedCat,
                 targetLocation:
                   detectedPaperLocation ||
-                  (rescuedCat === 'cart' ? 'รถฉุกเฉิน' : rescuedCat === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : rescuedCat === 'drug' ? 'คลังยา' : 'กระเป๋าฉุกเฉิน'),
+                  (rescuedCat === 'cart' ? 'รถฉุกเฉิน' : rescuedCat === 'drug' ? 'คลังยา' : 'กระเป๋าฉุกเฉิน'),
                 actionMeta: resolveNavigateActionMeta(rescuedCat),
                 diffSummary: {
                   total: collectedPaperRows.length,

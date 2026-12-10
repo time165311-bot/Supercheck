@@ -23,6 +23,7 @@ import {
   getDocs,
   query,
   where,
+  limit,
   onSnapshot,
   writeBatch,
   serverTimestamp,
@@ -212,12 +213,98 @@ interface FirestoreErrorInfo {
   };
 }
 
+// --- FIRESTORE QUOTA EXCEEDED / OFFLINE FALLBACK STATE ---
+const QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
+let quotaExceededAtMs: number | null = null;
+let quotaExceededReason = '';
+
+export interface FirestoreQuotaStatus {
+  quotaExceeded: boolean;
+  exceededAt: number | null;
+  reason: string;
+}
+
+export function isQuotaExceededError(error: unknown): boolean {
+  const errMsg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  const code = String((error as any)?.code || '').toLowerCase();
+  return (
+    code === 'resource-exhausted' ||
+    errMsg.includes('resource-exhausted') ||
+    errMsg.includes('quota exceeded') ||
+    errMsg.includes('quota limit exceeded') ||
+    errMsg.includes('free daily write units')
+  );
+}
+
+export function getIsQuotaExceeded(): boolean {
+  if (quotaExceededAtMs === null) return false;
+  if (Date.now() - quotaExceededAtMs > QUOTA_COOLDOWN_MS) {
+    return false;
+  }
+  return true;
+}
+
+export function getQuotaExceededInfo(): FirestoreQuotaStatus {
+  return {
+    quotaExceeded: getIsQuotaExceeded(),
+    exceededAt: quotaExceededAtMs,
+    reason: quotaExceededReason,
+  };
+}
+
+function emitQuotaStatusEvent(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('firestore_quota_status', {
+        detail: getQuotaExceededInfo(),
+      })
+    );
+  }
+}
+
+export function markQuotaExceeded(reason?: string): void {
+  const wasExceeded = getIsQuotaExceeded();
+  quotaExceededAtMs = Date.now();
+  if (reason) quotaExceededReason = reason;
+  if (!wasExceeded) {
+    emitQuotaStatusEvent();
+  }
+}
+
+export function clearQuotaExceededFlag(): void {
+  const wasExceeded = quotaExceededAtMs !== null;
+  quotaExceededAtMs = null;
+  quotaExceededReason = '';
+  if (wasExceeded) {
+    emitQuotaStatusEvent();
+  }
+}
+
+export function subscribeQuotaStatus(
+  callback: (status: FirestoreQuotaStatus) => void
+): () => void {
+  callback(getQuotaExceededInfo());
+  if (typeof window === 'undefined') return () => {};
+  const handler = (e: Event) => {
+    const detail = (e as CustomEvent<FirestoreQuotaStatus>).detail;
+    callback(detail || getQuotaExceededInfo());
+  };
+  window.addEventListener('firestore_quota_status', handler);
+  return () => window.removeEventListener('firestore_quota_status', handler);
+}
+
 function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ) {
   const errMsg = error instanceof Error ? error.message : String(error);
+  if (isQuotaExceededError(error)) {
+    markQuotaExceeded(errMsg);
+    console.warn(`[firebase] Quota limit reached (${operationType} ${path || ''}); falling back to offline cache.`);
+    return;
+  }
+
   const isOffline =
     errMsg.includes('offline') ||
     errMsg.includes('Failed to get document because the client is offline') ||
@@ -307,7 +394,7 @@ const USER_ALLOWED_KEYS = new Set([
 const WARD_ALLOWED_KEYS = new Set([
   'id', 'name', 'lists', 'globalChecks', 'emergencyWeekDates',
   'deletedItemIds', 'drugsCleared', 'equipmentCleared',
-  'bagCleared', 'cartCleared', 'ambulanceCleared',
+  'bagCleared', 'cartCleared',
   'equipmentSeeded', 'drugsSeeded', 'migratedFromLegacy',
   'pinEnabled', 'pinHash', 'pinSalt', 'sheetUrl', 'apiUrl', 'updatedAt',
 ]);
@@ -677,7 +764,6 @@ const WARD_BOOL_KEYS = new Set([
   'equipmentCleared',
   'bagCleared',
   'cartCleared',
-  'ambulanceCleared',
   'equipmentSeeded',
   'drugsSeeded',
   'migratedFromLegacy',
@@ -722,6 +808,7 @@ function sanitizeWardPatch(wardId: string, patch: Record<string, any>): Record<s
 
 const wardInitInFlight = new Map<string, Promise<any | null>>();
 const verifiedServerWards = new Set<string>();
+const cachedWardDocs = new Map<string, { data: any; fetchedAt: number }>();
 
 /**
  * Ensures `wards/{wardId}` document exists before subcollection reads/writes (`wardExists` Master Gate).
@@ -734,7 +821,11 @@ export async function ensureWardWorkspaceInitialized(
 ): Promise<any | null> {
   const resolved = resolveWardId(wardId);
   if (!resolved) return null;
+  const cachedEntry = cachedWardDocs.get(resolved);
   if (verifiedServerWards.has(resolved) && !seedPayload) {
+    if (cachedEntry && Date.now() - cachedEntry.fetchedAt < 15_000) {
+      return cachedEntry.data;
+    }
     return { id: resolved };
   }
   if (wardInitInFlight.has(resolved)) {
@@ -744,16 +835,31 @@ export async function ensureWardWorkspaceInitialized(
   const task = (async () => {
     const wardRef = doc(db, 'wards', resolved);
     try {
+      if (getIsQuotaExceeded()) {
+        const cachedSnap = await getDoc(wardRef).catch(() => null);
+        if (cachedSnap?.exists()) {
+          const data = { id: resolved, ...cachedSnap.data() };
+          cachedWardDocs.set(resolved, { data, fetchedAt: Date.now() });
+          return data;
+        }
+        return cachedEntry?.data || { id: resolved, offlineFallback: true };
+      }
+
       let existingSnap: any = null;
       try {
         existingSnap = await getDocFromServer(wardRef);
       } catch (serverErr: any) {
+        if (isQuotaExceededError(serverErr)) {
+          markQuotaExceeded(serverErr?.message);
+        }
         const msg = String(serverErr?.message || '');
         const code = String(serverErr?.code || '');
-        if (code === 'unavailable' || msg.includes('offline')) {
+        if (code === 'unavailable' || msg.includes('offline') || isQuotaExceededError(serverErr)) {
           existingSnap = await getDoc(wardRef).catch(() => null);
           if (existingSnap?.exists()) {
-            return { id: resolved, ...existingSnap.data() };
+            const data = { id: resolved, ...existingSnap.data() };
+            cachedWardDocs.set(resolved, { data, fetchedAt: Date.now() });
+            return data;
           }
           return null;
         }
@@ -761,7 +867,9 @@ export async function ensureWardWorkspaceInitialized(
 
       if (existingSnap?.exists()) {
         verifiedServerWards.add(resolved);
-        return { id: resolved, ...existingSnap.data() };
+        const data = { id: resolved, ...existingSnap.data() };
+        cachedWardDocs.set(resolved, { data, fetchedAt: Date.now() });
+        return data;
       }
 
       // First-time setup for this ward workspace
@@ -785,7 +893,7 @@ export async function ensureWardWorkspaceInitialized(
       const initialWorkspace: Record<string, any> = { ...minimalWorkspace };
 
       // Optional one-time legacy migration into ANES-MASTER when an authenticated user upgrades
-      if (resolved === DEFAULT_WARD_ID && auth.currentUser) {
+      if (resolved === DEFAULT_WARD_ID && auth.currentUser && !getIsQuotaExceeded()) {
         try {
           const [legacyMasterSnap, legacyFlagsSnap, legacyEqSnap, legacyDrugsSnap, legacyHistorySnap] =
             await Promise.all([
@@ -913,7 +1021,7 @@ export async function saveWardWorkspacePatchToFirebase(
   patch: Record<string, any>
 ): Promise<boolean> {
   const resolved = resolveWardId(wardId);
-  if (!resolved) return false;
+  if (!resolved || getIsQuotaExceeded()) return false;
   const path = `wards/${resolved}`;
   const wardRef = doc(db, 'wards', resolved);
   try {
@@ -925,6 +1033,10 @@ export async function saveWardWorkspacePatchToFirebase(
       await updateDoc(wardRef, patchKeys);
       verifiedServerWards.add(resolved);
     } catch (err: any) {
+      if (isQuotaExceededError(err)) {
+        markQuotaExceeded(err?.message);
+        return false;
+      }
       const code = String(err?.code || '');
       const msg = String(err?.message || '');
       if (code === 'not-found' || msg.includes('No document to update')) {
@@ -981,7 +1093,11 @@ export function subscribeWardEquipment(
   if (!resolved) return () => {};
   const path = `wards/${resolved}/equipment`;
   try {
-    const q = query(collection(db, 'wards', resolved, 'equipment'), where('wardId', '==', resolved));
+    const q = query(
+      collection(db, 'wards', resolved, 'equipment'),
+      where('wardId', '==', resolved),
+      limit(500)
+    );
     return onSnapshot(
       q,
       (snap) => {
@@ -1006,7 +1122,11 @@ export function subscribeWardDrugs(
   if (!resolved) return () => {};
   const path = `wards/${resolved}/drugs`;
   try {
-    const q = query(collection(db, 'wards', resolved, 'drugs'), where('wardId', '==', resolved));
+    const q = query(
+      collection(db, 'wards', resolved, 'drugs'),
+      where('wardId', '==', resolved),
+      limit(500)
+    );
     return onSnapshot(
       q,
       (snap) => {
@@ -1033,7 +1153,8 @@ export function subscribeWardInspectionHistory(
   try {
     const q = query(
       collection(db, 'wards', resolved, 'inspection_records'),
-      where('wardId', '==', resolved)
+      where('wardId', '==', resolved),
+      limit(200)
     );
     return onSnapshot(
       q,
@@ -1071,6 +1192,7 @@ export async function fetchChannelEquipmentFromFirebase(wardId: string): Promise
 }
 
 export async function saveChannelEquipmentItemToFirebase(wardId: string, item: EquipmentItem) {
+  if (getIsQuotaExceeded()) return item;
   const resolved = resolveWardId(wardId);
   await ensureWardWorkspaceInitialized(resolved);
   let itemWithOptimizedImg = item;
@@ -1118,6 +1240,7 @@ export async function saveChannelBatchEquipmentToFirebase(
   items: EquipmentItem[]
 ): Promise<boolean> {
   if (!items || items.length === 0) return true;
+  if (getIsQuotaExceeded()) return false;
   const resolved = resolveWardId(wardId);
   await ensureWardWorkspaceInitialized(resolved);
   const path = `wards/${resolved}/equipment`;
@@ -1157,7 +1280,7 @@ export async function deleteChannelEquipmentItemInFirebase(wardId: string, id: s
 
 export async function clearChannelEquipmentInFirebase(
   wardId: string,
-  filterType: 'room' | 'bag' | 'cart' | 'ambulance' | 'all' = 'all'
+  filterType: 'room' | 'bag' | 'cart' | 'all' = 'all'
 ): Promise<boolean> {
   const resolved = resolveWardId(wardId);
   const path = `wards/${resolved}/equipment`;
@@ -1169,7 +1292,7 @@ export async function clearChannelEquipmentInFirebase(
       const data = d.data() || {};
       const t = String(data.type || 'room').toLowerCase();
       if (filterType === 'room') {
-        return t !== 'bag' && t !== 'cart' && t !== 'ambulance';
+        return t !== 'bag' && t !== 'cart';
       }
       return t === filterType;
     });
@@ -1202,6 +1325,7 @@ export async function fetchChannelDrugsFromFirebase(wardId: string): Promise<Dru
 }
 
 export async function saveChannelDrugItemToFirebase(wardId: string, item: DrugItem): Promise<boolean> {
+  if (getIsQuotaExceeded()) return false;
   const resolved = resolveWardId(wardId);
   await ensureWardWorkspaceInitialized(resolved);
   let itemWithOptimizedImg = item;
@@ -1228,6 +1352,7 @@ export async function saveChannelDrugItemToFirebase(wardId: string, item: DrugIt
 
 export async function saveChannelBatchDrugsToFirebase(wardId: string, items: DrugItem[]): Promise<boolean> {
   if (!items || items.length === 0) return true;
+  if (getIsQuotaExceeded()) return false;
   const resolved = resolveWardId(wardId);
   await ensureWardWorkspaceInitialized(resolved);
   const path = `wards/${resolved}/drugs`;
@@ -1261,6 +1386,9 @@ export async function saveBatchWardUpdatesToFirebase(
     wardPatch?: Record<string, any>;
   }
 ): Promise<{ ok: boolean; error?: string }> {
+  if (getIsQuotaExceeded()) {
+    return { ok: false, error: 'โควตาคลาวด์เต็มชั่วคราว (บันทึกข้อมูลลงเครื่องแล้ว)' };
+  }
   const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
   if (!resolved) {
     return { ok: false, error: 'กรุณาเลือกห้องวอร์ดก่อนบันทึกข้อมูล' };
@@ -1319,7 +1447,7 @@ export async function saveBatchWardUpdatesToFirebase(
 /**
  * Atomically deletes all legacy/duplicate emergency bag documents under `wards/{wardId}/equipment`,
  * writes the exact 22 standard bag items, resets bag tombstones & checks, and updates `wards/{wardId}`
- * in chunked Firestore writeBatch commits without touching `cart`, `ambulance`, `room`, or `drugs`.
+ * in chunked Firestore writeBatch commits without touching `cart`, `room`, or `drugs`.
  */
 export async function resetWardEmergencyBagWithWriteBatch(
   wardId: string,
@@ -1329,18 +1457,55 @@ export async function resetWardEmergencyBagWithWriteBatch(
   deletedCount: number;
   writtenCount: number;
   cleanedTombstones: string[];
+  quotaFallback?: boolean;
   error?: string;
 }> {
   const resolved = resolveWardId(wardId || getActiveWardIdFromStorage()) || DEFAULT_WARD_ID;
   const path = `wards/${resolved}`;
+  const cleanGroups: Record<string, EquipmentItem[]> = {};
+  const standardItems: EquipmentItem[] = [];
+  Object.entries(standardBagList?.groups || {}).forEach(([groupName, groupItems]) => {
+    const sanitizedList = (groupItems || []).map((item, idx) => {
+      const cleanItem: EquipmentItem = {
+        ...item,
+        id: item.id || `BAG-${String(idx + 1).padStart(2, '0')}`,
+        type: 'bag',
+        category: item.category || groupName,
+        location: item.location || groupName,
+        wardId: resolved,
+      };
+      standardItems.push(cleanItem);
+      return cleanItem;
+    });
+    cleanGroups[groupName] = sanitizedList;
+  });
+
+  const cleanBagListConfig: ListConfig = {
+    title: standardBagList?.title || 'กระเป๋าฉุกเฉิน',
+    sheet: standardBagList?.sheet || 'กระเป๋า Emergency',
+    groups: cleanGroups,
+  };
+
+  if (getIsQuotaExceeded()) {
+    return {
+      ok: false,
+      deletedCount: 0,
+      writtenCount: standardItems.length,
+      cleanedTombstones: [],
+      quotaFallback: true,
+      error: 'โควตาการเขียน Firestore เต็มชั่วคราว (สลับไปใช้ Offline Cache)',
+    };
+  }
+
   try {
     const initialized = await ensureWardWorkspaceInitialized(resolved);
-    if (!initialized) {
+    if (!initialized || (initialized as any)?.offlineFallback) {
       return {
         ok: false,
         deletedCount: 0,
-        writtenCount: 0,
+        writtenCount: standardItems.length,
         cleanedTombstones: [],
+        quotaFallback: getIsQuotaExceeded(),
         error: 'ไม่สามารถเตรียมพื้นที่เก็บข้อมูลห้องวอร์ดบน Firestore ได้',
       };
     }
@@ -1354,30 +1519,6 @@ export async function resetWardEmergencyBagWithWriteBatch(
       return t === 'bag' || d.id.startsWith('bag_') || d.id.startsWith('BAG-');
     });
     const deletedIdSet = new Set<string>(oldBagDocs.map((d) => d.id));
-
-    const cleanGroups: Record<string, EquipmentItem[]> = {};
-    const standardItems: EquipmentItem[] = [];
-    Object.entries(standardBagList?.groups || {}).forEach(([groupName, groupItems]) => {
-      const sanitizedList = (groupItems || []).map((item, idx) => {
-        const cleanItem: EquipmentItem = {
-          ...item,
-          id: item.id || `BAG-${String(idx + 1).padStart(2, '0')}`,
-          type: 'bag',
-          category: item.category || groupName,
-          location: item.location || groupName,
-          wardId: resolved,
-        };
-        standardItems.push(cleanItem);
-        return cleanItem;
-      });
-      cleanGroups[groupName] = sanitizedList;
-    });
-
-    const cleanBagListConfig: ListConfig = {
-      title: standardBagList?.title || 'กระเป๋าฉุกเฉิน',
-      sheet: standardBagList?.sheet || 'กระเป๋า Emergency',
-      groups: cleanGroups,
-    };
 
     const wardRef = doc(db, 'wards', resolved);
     let wardSnap;
@@ -1416,7 +1557,7 @@ export async function resetWardEmergencyBagWithWriteBatch(
       return true;
     });
 
-    const patchKeys = sanitizeWardPatch(resolved, {
+    const wardPatchInput = {
       lists: {
         ...existingLists,
         bag: cleanBagListConfig,
@@ -1427,31 +1568,47 @@ export async function resetWardEmergencyBagWithWriteBatch(
       },
       deletedItemIds: cleanedTombstones,
       bagCleared: false,
-    });
-    delete patchKeys.id;
+    };
+
+    const wardSaved = await saveWardWorkspacePatchToFirebase(resolved, wardPatchInput);
+    if (!wardSaved) {
+      return {
+        ok: false,
+        deletedCount: 0,
+        writtenCount: standardItems.length,
+        cleanedTombstones,
+        quotaFallback: getIsQuotaExceeded(),
+        error: getIsQuotaExceeded()
+          ? 'โควตาการเขียน Firestore เต็มชั่วคราว'
+          : 'ไม่สามารถบันทึกโครงสร้างกระเป๋าฉุกเฉินลง Firestore ได้',
+      };
+    }
+
+    const cleanPayloads = standardItems.map((item, idx) =>
+      sanitizeEquipmentForFirestore(item, item.id || `BAG-${String(idx + 1).padStart(2, '0')}`, resolved)
+    );
+    const newIdSet = new Set(cleanPayloads.map((p) => p.id));
+    const docsToDelete = oldBagDocs.filter((d) => !newIdSet.has(d.id));
 
     const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
-    oldBagDocs.forEach((d) => {
+    docsToDelete.forEach((d) => {
       ops.push((batch) => batch.delete(d.ref));
     });
-    standardItems.forEach((item, idx) => {
-      const cleanPayload = sanitizeEquipmentForFirestore(
-        item,
-        item.id || `BAG-${String(idx + 1).padStart(2, '0')}`,
-        resolved
-      );
+    cleanPayloads.forEach((cleanPayload) => {
       ops.push((batch) => {
         batch.set(doc(db, 'wards', resolved, 'equipment', cleanPayload.id), cleanPayload);
       });
-    });
-    ops.push((batch) => {
-      batch.update(wardRef, patchKeys);
     });
 
     for (let i = 0; i < ops.length; i += 400) {
       const batch = writeBatch(db);
       ops.slice(i, i + 400).forEach((applyOp) => applyOp(batch));
-      await batch.commit();
+      await Promise.race([
+        batch.commit(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Firestore write timeout (Offline fallback)')), 12000)
+        ),
+      ]);
     }
 
     return {
@@ -1461,13 +1618,206 @@ export async function resetWardEmergencyBagWithWriteBatch(
       cleanedTombstones,
     };
   } catch (e: any) {
+    if (isQuotaExceededError(e)) {
+      markQuotaExceeded(e?.message);
+    }
     console.warn(`[firebase] resetWardEmergencyBagWithWriteBatch(${path}) failed:`, e);
     return {
       ok: false,
       deletedCount: 0,
-      writtenCount: 0,
+      writtenCount: standardItems.length,
       cleanedTombstones: [],
+      quotaFallback: isQuotaExceededError(e) || getIsQuotaExceeded(),
       error: e?.message || 'เกิดข้อผิดพลาดในการรีเซ็ตกระเป๋าฉุกเฉินบน Firestore',
+    };
+  }
+}
+
+/**
+ * Atomically deletes all legacy/duplicate crash cart documents under `wards/{wardId}/equipment`,
+ * writes the exact 44 standard crash cart items, resets cart tombstones & checks, and updates `wards/{wardId}`
+ * in chunked Firestore writeBatch commits without touching `bag`, `room`, or `drugs`.
+ */
+export async function resetWardCrashCartWithWriteBatch(
+  wardId: string,
+  standardCartList: ListConfig
+): Promise<{
+  ok: boolean;
+  deletedCount: number;
+  writtenCount: number;
+  cleanedTombstones: string[];
+  quotaFallback?: boolean;
+  error?: string;
+}> {
+  const resolved = resolveWardId(wardId || getActiveWardIdFromStorage()) || DEFAULT_WARD_ID;
+  const path = `wards/${resolved}`;
+  const cleanGroups: Record<string, EquipmentItem[]> = {};
+  const standardItems: EquipmentItem[] = [];
+  Object.entries(standardCartList?.groups || {}).forEach(([groupName, groupItems]) => {
+    const sanitizedList = (groupItems || []).map((item, idx) => {
+      const cleanItem: EquipmentItem = {
+        ...item,
+        id: item.id || `CART-${String(idx + 1).padStart(2, '0')}`,
+        type: 'cart',
+        category: item.category || groupName,
+        location: item.location || groupName,
+        wardId: resolved,
+      };
+      standardItems.push(cleanItem);
+      return cleanItem;
+    });
+    cleanGroups[groupName] = sanitizedList;
+  });
+
+  const cleanCartListConfig: ListConfig = {
+    title: standardCartList?.title || 'เช็ครถอีเมอร์เจนซี่',
+    sheet: standardCartList?.sheet || 'รถ Emergency',
+    groups: cleanGroups,
+  };
+
+  if (getIsQuotaExceeded()) {
+    return {
+      ok: false,
+      deletedCount: 0,
+      writtenCount: standardItems.length,
+      cleanedTombstones: [],
+      quotaFallback: true,
+      error: 'โควตาการเขียน Firestore เต็มชั่วคราว (สลับไปใช้ Offline Cache)',
+    };
+  }
+
+  try {
+    const initialized = await ensureWardWorkspaceInitialized(resolved);
+    if (!initialized || (initialized as any)?.offlineFallback) {
+      return {
+        ok: false,
+        deletedCount: 0,
+        writtenCount: standardItems.length,
+        cleanedTombstones: [],
+        quotaFallback: getIsQuotaExceeded(),
+        error: 'ไม่สามารถเตรียมพื้นที่เก็บข้อมูลห้องวอร์ดบน Firestore ได้',
+      };
+    }
+
+    const eqSnap = await getDocs(
+      query(collection(db, 'wards', resolved, 'equipment'), where('wardId', '==', resolved))
+    );
+    const oldCartDocs = eqSnap.docs.filter((d) => {
+      const data = d.data() || {};
+      const t = String(data.type || '').toLowerCase();
+      return t === 'cart' || d.id.startsWith('cart_') || d.id.startsWith('CART-');
+    });
+    const deletedIdSet = new Set<string>(oldCartDocs.map((d) => d.id));
+
+    const wardRef = doc(db, 'wards', resolved);
+    let wardSnap;
+    try {
+      wardSnap = await getDocFromServer(wardRef);
+    } catch {
+      wardSnap = await getDoc(wardRef);
+    }
+    const existingWardData = wardSnap.exists() ? wardSnap.data() || {} : {};
+    const existingLists =
+      existingWardData.lists && typeof existingWardData.lists === 'object' ? { ...existingWardData.lists } : {};
+    const existingGlobalChecks =
+      existingWardData.globalChecks && typeof existingWardData.globalChecks === 'object'
+        ? { ...existingWardData.globalChecks }
+        : {};
+    const rawTombstones: string[] = Array.isArray(existingWardData.deletedItemIds)
+      ? existingWardData.deletedItemIds
+      : [];
+
+    const cleanedTombstones = rawTombstones.filter((tok) => {
+      const s = String(tok || '').trim();
+      if (!s) return false;
+      if (deletedIdSet.has(s) || deletedIdSet.has(s.replace(/^id:/i, ''))) return false;
+      if (
+        s.startsWith('sig:cart|') ||
+        s.startsWith('name:cart|') ||
+        s.startsWith('code:cart|') ||
+        s.startsWith('key:cart_') ||
+        s.startsWith('id:CART-') ||
+        s.startsWith('id:cart_') ||
+        s.startsWith('CART-') ||
+        s.startsWith('cart_')
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const wardPatchInput = {
+      lists: {
+        ...existingLists,
+        cart: cleanCartListConfig,
+      },
+      globalChecks: {
+        ...existingGlobalChecks,
+        cart: {},
+      },
+      deletedItemIds: cleanedTombstones,
+      cartCleared: false,
+    };
+
+    const wardSaved = await saveWardWorkspacePatchToFirebase(resolved, wardPatchInput);
+    if (!wardSaved) {
+      return {
+        ok: false,
+        deletedCount: 0,
+        writtenCount: standardItems.length,
+        cleanedTombstones,
+        quotaFallback: getIsQuotaExceeded(),
+        error: getIsQuotaExceeded()
+          ? 'โควตาการเขียน Firestore เต็มชั่วคราว'
+          : 'ไม่สามารถบันทึกโครงสร้างรถฉุกเฉินลง Firestore ได้',
+      };
+    }
+
+    const cleanPayloads = standardItems.map((item, idx) =>
+      sanitizeEquipmentForFirestore(item, item.id || `CART-${String(idx + 1).padStart(2, '0')}`, resolved)
+    );
+    const newIdSet = new Set(cleanPayloads.map((p) => p.id));
+    const docsToDelete = oldCartDocs.filter((d) => !newIdSet.has(d.id));
+
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+    docsToDelete.forEach((d) => {
+      ops.push((batch) => batch.delete(d.ref));
+    });
+    cleanPayloads.forEach((cleanPayload) => {
+      ops.push((batch) => {
+        batch.set(doc(db, 'wards', resolved, 'equipment', cleanPayload.id), cleanPayload);
+      });
+    });
+
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + 400).forEach((applyOp) => applyOp(batch));
+      await Promise.race([
+        batch.commit(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Firestore write timeout (Offline fallback)')), 12000)
+        ),
+      ]);
+    }
+
+    return {
+      ok: true,
+      deletedCount: oldCartDocs.length,
+      writtenCount: standardItems.length,
+      cleanedTombstones,
+    };
+  } catch (e: any) {
+    if (isQuotaExceededError(e)) {
+      markQuotaExceeded(e?.message);
+    }
+    console.warn(`[firebase] resetWardCrashCartWithWriteBatch(${path}) failed:`, e);
+    return {
+      ok: false,
+      deletedCount: 0,
+      writtenCount: standardItems.length,
+      cleanedTombstones: [],
+      quotaFallback: isQuotaExceededError(e) || getIsQuotaExceeded(),
+      error: e?.message || 'เกิดข้อผิดพลาดในการโหลดข้อมูลมาตรฐานรถฉุกเฉินบน Firestore',
     };
   }
 }
@@ -1514,7 +1864,7 @@ export async function deleteEquipmentItemInFirebase(id: string, wardId?: string)
   return deleteChannelEquipmentItemInFirebase(resolveWardId(wardId || getActiveWardIdFromStorage()), id);
 }
 export async function clearAllEquipmentInFirebase(
-  filterType: 'room' | 'bag' | 'cart' | 'ambulance' | 'all' = 'all',
+  filterType: 'room' | 'bag' | 'cart' | 'all' = 'all',
   wardId?: string
 ): Promise<boolean> {
   return clearChannelEquipmentInFirebase(resolveWardId(wardId || getActiveWardIdFromStorage()), filterType);
@@ -1546,6 +1896,7 @@ export async function saveRestockRequisitionToFirebase(reqPayload: {
   items: any[];
   createdAt: string;
 }): Promise<boolean> {
+  if (getIsQuotaExceeded()) return false;
   const resolved = resolveWardId(reqPayload.wardId || reqPayload.channelId || getActiveWardIdFromStorage());
   await ensureWardWorkspaceInitialized(resolved);
   const reqId = normalizeFirestoreDocId(reqPayload.id || `req_${Date.now()}`, 'req');
@@ -1572,6 +1923,7 @@ export async function saveInspectionToFirebase(
   record: InspectionHistoryRecord,
   wardId?: string
 ) {
+  if (getIsQuotaExceeded()) return false;
   const resolved = resolveWardId(wardId || (record as any).wardId || (record as any).channelId || getActiveWardIdFromStorage());
   await ensureWardWorkspaceInitialized(resolved);
   const recId = normalizeFirestoreDocId(record.id || `rec_${Date.now()}`, 'rec');
@@ -1783,6 +2135,7 @@ export async function saveUserToFirebase(
   user: User,
   options?: { joinedWards?: WardChannel[]; allowRoleUpdate?: boolean }
 ): Promise<boolean> {
+  if (getIsQuotaExceeded()) return false;
   const fbUid = auth.currentUser?.uid;
   if (!fbUid) {
     return false;
@@ -1898,6 +2251,7 @@ export async function saveJoinedWardsToFirebase(
   joinedWards: WardChannel[],
   profileFallback?: { displayName?: string; position?: string; avatarUrl?: string | null; signatureDataUrl?: string | null }
 ): Promise<boolean> {
+  if (getIsQuotaExceeded()) return false;
   const fbUid = auth.currentUser?.uid;
   if (!fbUid) return false;
   const targetId = normalizeFirestoreDocId(fbUid, 'usr');
@@ -1965,6 +2319,7 @@ export async function saveJoinedWardsToFirebase(
     );
     return true;
   } catch (e) {
+    if (isQuotaExceededError(e)) markQuotaExceeded((e as any)?.message);
     console.warn(`[firebase] saveJoinedWardsToFirebase(users/${targetId}) failed:`, e);
     return false;
   }
@@ -1975,7 +2330,6 @@ export interface InventoryStateFlags {
   equipmentCleared?: boolean;
   bagCleared?: boolean;
   cartCleared?: boolean;
-  ambulanceCleared?: boolean;
   equipmentSeeded?: boolean;
   drugsSeeded?: boolean;
   channelsInitialized?: boolean;
@@ -2004,7 +2358,6 @@ export async function loadInventoryFlagsFromFirebase(
       equipmentCleared: data.equipmentCleared,
       bagCleared: data.bagCleared,
       cartCleared: data.cartCleared,
-      ambulanceCleared: data.ambulanceCleared,
       equipmentSeeded: data.equipmentSeeded,
       drugsSeeded: data.drugsSeeded,
       updatedAt: data.updatedAt,
@@ -2015,6 +2368,7 @@ export async function loadInventoryFlagsFromFirebase(
 }
 
 export async function saveChannelsToFirebase(channels: WardChannel[]): Promise<boolean> {
+  if (getIsQuotaExceeded()) return false;
   if (!auth.currentUser) return true;
   const path = 'settings/channels';
   try {
@@ -2025,7 +2379,8 @@ export async function saveChannelsToFirebase(channels: WardChannel[]): Promise<b
     });
     await setDoc(doc(db, 'settings', 'channels'), cleanPayload);
     return true;
-  } catch {
+  } catch (e) {
+    if (isQuotaExceededError(e)) markQuotaExceeded((e as any)?.message);
     return false;
   }
 }
@@ -2055,7 +2410,6 @@ export async function saveChannelDataToFirebase(wardId: string, data: any): Prom
     if (typeof data.equipmentCleared === 'boolean') patch.equipmentCleared = data.equipmentCleared;
     if (typeof data.bagCleared === 'boolean') patch.bagCleared = data.bagCleared;
     if (typeof data.cartCleared === 'boolean') patch.cartCleared = data.cartCleared;
-    if (typeof data.ambulanceCleared === 'boolean') patch.ambulanceCleared = data.ambulanceCleared;
     if (typeof data.pinEnabled === 'boolean') patch.pinEnabled = data.pinEnabled;
     if (data.pinHash !== undefined) patch.pinHash = data.pinHash;
     if (data.pinSalt !== undefined) patch.pinSalt = data.pinSalt;
@@ -2310,16 +2664,18 @@ export async function migrateWardCodeInFirebase(
 // --- SETTINGS HELPERS (Shared per ward + legacy admin config fallback) ---
 
 export async function saveSettingsToFirebase(settings: any, wardId?: string) {
+  if (getIsQuotaExceeded()) return false;
   const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
   await saveWardWorkspacePatchToFirebase(resolved, {
     ...(settings?.sheetUrl !== undefined ? { sheetUrl: settings.sheetUrl } : {}),
     ...(settings?.apiUrl !== undefined ? { apiUrl: settings.apiUrl } : {}),
   });
-  if (auth.currentUser) {
+  if (auth.currentUser && !getIsQuotaExceeded()) {
     try {
       const cleanPayload = sanitizeForFirestore({ ...settings, updatedAt: new Date().toISOString() });
       await setDoc(doc(db, 'settings', 'config'), cleanPayload, { merge: true });
-    } catch {
+    } catch (e) {
+      if (isQuotaExceededError(e)) markQuotaExceeded((e as any)?.message);
       // Non-admin users write to ward doc only
     }
   }
@@ -2353,7 +2709,6 @@ export async function recordHaAuditLog(
   wardId?: string
 ): Promise<string> {
   const resolved = resolveWardId(wardId || (entry.details?.channelId as string) || getActiveWardIdFromStorage());
-  await ensureWardWorkspaceInitialized(resolved);
   const id = normalizeFirestoreDocId(
     entry.id || `audit_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     'audit'
@@ -2364,18 +2719,26 @@ export async function recordHaAuditLog(
     id,
     wardId: resolved,
     timestamp: entry.timestamp || new Date().toISOString(),
-    ipAddress: entry.ipAddress || (typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1'),
+    ipAddress: entry.ipAddress || 'client-browser',
   };
 
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ha_audit_log_added', { detail: record }));
+  }
+
+  if (getIsQuotaExceeded()) {
+    return id;
+  }
+
   try {
+    await ensureWardWorkspaceInitialized(resolved);
     const cleanPayload = sanitizeForFirestore(record);
     await setDoc(doc(db, 'wards', resolved, 'audit_logs', id), cleanPayload);
-
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('ha_audit_log_added', { detail: record }));
-    }
     return id;
-  } catch (e) {
+  } catch (e: any) {
+    if (isQuotaExceededError(e)) {
+      markQuotaExceeded(e?.message);
+    }
     console.warn(`[firebase] recordHaAuditLog(${path}) skipped:`, e);
     return id;
   }
@@ -2388,7 +2751,12 @@ export async function fetchHaAuditLogs(
   const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
   const path = `wards/${resolved}/audit_logs`;
   try {
-    const q = query(collection(db, 'wards', resolved, 'audit_logs'), where('wardId', '==', resolved));
+    const capped = Math.min(Math.max(1, limitCount), 200);
+    const q = query(
+      collection(db, 'wards', resolved, 'audit_logs'),
+      where('wardId', '==', resolved),
+      limit(capped)
+    );
     const snap = await getDocs(q);
     const logs: HaAuditLogEntry[] = [];
     snap.forEach((d) => logs.push({ ...d.data(), id: d.id } as HaAuditLogEntry));
@@ -2408,7 +2776,12 @@ export function subscribeHaAuditLogs(
   const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
   const path = `wards/${resolved}/audit_logs`;
   try {
-    const q = query(collection(db, 'wards', resolved, 'audit_logs'), where('wardId', '==', resolved));
+    const capped = Math.min(Math.max(1, limitCount), 200);
+    const q = query(
+      collection(db, 'wards', resolved, 'audit_logs'),
+      where('wardId', '==', resolved),
+      limit(capped)
+    );
     return onSnapshot(
       q,
       (snapshot) => {
@@ -2518,7 +2891,8 @@ export function subscribeWardAdminLocks(
 export async function saveWardAdminLocksToFirebase(
   wardId: string,
   locks: WardPermissionLocks
-): Promise<{ ok: boolean; permissionDenied?: boolean }> {
+): Promise<{ ok: boolean; permissionDenied?: boolean; quotaExceeded?: boolean }> {
+  if (getIsQuotaExceeded()) return { ok: false, quotaExceeded: true };
   const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
   await ensureWardWorkspaceInitialized(resolved);
   try {
@@ -2534,6 +2908,10 @@ export async function saveWardAdminLocksToFirebase(
     await setDoc(doc(db, 'wards', resolved, 'admin_config', 'locks'), cleanPayload, { merge: true });
     return { ok: true };
   } catch (e: any) {
+    if (isQuotaExceededError(e)) {
+      markQuotaExceeded(e?.message);
+      return { ok: false, quotaExceeded: true };
+    }
     const msg = String(e?.code || e?.message || '');
     return {
       ok: false,
@@ -2604,7 +2982,14 @@ export function subscribeWardAppRules(
 export async function saveWardAppRulesToFirebase(
   wardId: string,
   rules: WardAppRules
-): Promise<{ ok: boolean; permissionDenied?: boolean; error?: string }> {
+): Promise<{ ok: boolean; permissionDenied?: boolean; quotaExceeded?: boolean; error?: string }> {
+  if (getIsQuotaExceeded()) {
+    return {
+      ok: false,
+      quotaExceeded: true,
+      error: 'โควตาคลาวด์เต็มชั่วคราว (บันทึกการตั้งค่าลงเครื่องนี้แล้ว)',
+    };
+  }
   const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
   await ensureWardWorkspaceInitialized(resolved);
   try {
@@ -2630,6 +3015,14 @@ export async function saveWardAppRulesToFirebase(
     });
     return { ok: true };
   } catch (e: any) {
+    if (isQuotaExceededError(e)) {
+      markQuotaExceeded(e?.message);
+      return {
+        ok: false,
+        quotaExceeded: true,
+        error: 'โควตาคลาวด์เต็มชั่วคราว (บันทึกการตั้งค่าลงเครื่องนี้แล้ว)',
+      };
+    }
     const msg = String(e?.code || e?.message || '');
     return {
       ok: false,
@@ -2729,7 +3122,8 @@ export function subscribeWardSnapshots(
 export async function saveWardSnapshotToFirebase(
   wardId: string,
   snapMeta: WardSystemSnapshot
-): Promise<{ ok: boolean; permissionDenied?: boolean }> {
+): Promise<{ ok: boolean; permissionDenied?: boolean; quotaExceeded?: boolean }> {
+  if (getIsQuotaExceeded()) return { ok: false, quotaExceeded: true };
   const resolved = resolveWardId(wardId || snapMeta.wardId || getActiveWardIdFromStorage());
   if (!auth.currentUser || !auth.currentUser.emailVerified) {
     return { ok: false };
@@ -2774,6 +3168,10 @@ export async function saveWardSnapshotToFirebase(
 
     return { ok: true };
   } catch (e: any) {
+    if (isQuotaExceededError(e)) {
+      markQuotaExceeded(e?.message);
+      return { ok: false, quotaExceeded: true };
+    }
     const msg = String(e?.code || e?.message || '');
     return {
       ok: false,
@@ -2838,6 +3236,7 @@ export async function saveTrashItemToFirebase(
   record: TrashItemRecord,
   wardId?: string
 ): Promise<boolean> {
+  if (getIsQuotaExceeded()) return false;
   const resolved = resolveWardId(wardId || record.wardId || getActiveWardIdFromStorage());
   await ensureWardWorkspaceInitialized(resolved);
   const trashId = normalizeFirestoreDocId(record.id, 'trash');
@@ -2856,7 +3255,8 @@ export async function saveTrashItemToFirebase(
     });
     await setDoc(doc(db, 'wards', resolved, 'trash', trashId), cleanPayload);
     return true;
-  } catch (e) {
+  } catch (e: any) {
+    if (isQuotaExceededError(e)) markQuotaExceeded(e?.message);
     console.warn(`[firebase] saveTrashItemToFirebase(${path}) skipped:`, e);
     return false;
   }
@@ -2870,7 +3270,11 @@ export function subscribeWardTrash(
   if (!resolved) return () => {};
   const path = `wards/${resolved}/trash`;
   try {
-    const q = query(collection(db, 'wards', resolved, 'trash'), where('wardId', '==', resolved));
+    const q = query(
+      collection(db, 'wards', resolved, 'trash'),
+      where('wardId', '==', resolved),
+      limit(200)
+    );
     return onSnapshot(
       q,
       (snap) => {
@@ -2951,6 +3355,9 @@ export async function saveWardAiMemoryToFirebase(
     createdBy?: string;
   }
 ): Promise<{ ok: boolean; item?: WardAiMemoryItem; error?: string }> {
+  if (getIsQuotaExceeded()) {
+    return { ok: false, error: 'โควตาคลาวด์เต็มชั่วคราว (ใช้โหมดแคชออฟไลน์)' };
+  }
   const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
   const triggerPhrase = String(entry.triggerPhrase || '').trim().slice(0, 200);
   const meaning = String(entry.meaning || '').trim().slice(0, 500);
@@ -2984,6 +3391,7 @@ export async function saveWardAiMemoryToFirebase(
     await setDoc(doc(db, 'wards', resolved, 'ai_memory', memId), sanitized, { merge: true });
     return { ok: true, item: cleanPayload };
   } catch (e: any) {
+    if (isQuotaExceededError(e)) markQuotaExceeded(e?.message);
     console.warn(`[firebase] saveWardAiMemoryToFirebase(wards/${resolved}/ai_memory/${memId}) skipped:`, e);
     return { ok: false, error: e?.message || 'ไม่สามารถบันทึกความจำวอร์ดลง Firestore ได้' };
   }
@@ -3053,6 +3461,7 @@ export async function upsertWardMemberPresence(
   user?: Partial<User> | null,
   options?: { isOnline?: boolean }
 ): Promise<boolean> {
+  if (getIsQuotaExceeded()) return false;
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified) return false;
   const resolved = resolveWardId(wardId);
@@ -3075,7 +3484,6 @@ export async function upsertWardMemberPresence(
       .slice(0, 150) || 'เจ้าหน้าที่วิสัญญี';
   const rawPosition = typeof user?.position === 'string' ? user.position.trim() : '';
   const cleanPosition = rawPosition ? rawPosition.slice(0, 150) : undefined;
-  const cleanEmail = (user?.email || fbUser.email || '').trim().slice(0, 200) || null;
   const rawAvatar = user?.avatarUrl !== undefined ? user.avatarUrl : user?.avatar;
   const cleanAvatar =
     typeof rawAvatar === 'string' && rawAvatar.trim() && rawAvatar.length <= 490000
@@ -3086,7 +3494,7 @@ export async function upsertWardMemberPresence(
     const updatePayload: Record<string, any> = sanitizeForFirestore({
       displayName: cleanDisplayName,
       ...(cleanPosition ? { position: cleanPosition } : {}),
-      email: cleanEmail,
+      email: null,
       avatarUrl: cleanAvatar,
       isOnline,
       updatedAt: nowIso,
@@ -3130,7 +3538,7 @@ export async function upsertWardMemberPresence(
       role: initialRole,
       displayName: cleanDisplayName,
       position: cleanPosition || 'พยาบาลวิสัญญี',
-      email: cleanEmail,
+      email: null,
       avatarUrl: cleanAvatar,
       isOnline,
       updatedAt: nowIso,
@@ -3139,7 +3547,8 @@ export async function upsertWardMemberPresence(
     await setDoc(memberRef, createPayload);
     knownMemberPresencePaths.add(path);
     return true;
-  } catch (e) {
+  } catch (e: any) {
+    if (isQuotaExceededError(e)) markQuotaExceeded(e?.message);
     console.warn(`[firebase] upsertWardMemberPresence(${path}) failed:`, e);
     return false;
   }
@@ -3149,6 +3558,7 @@ export async function markWardMemberOffline(
   wardId: string,
   uid?: string | null
 ): Promise<boolean> {
+  if (getIsQuotaExceeded()) return false;
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified) return false;
   const resolved = resolveWardId(wardId);
@@ -3164,7 +3574,8 @@ export async function markWardMemberOffline(
       updatedAt: new Date().toISOString(),
     });
     return true;
-  } catch (e) {
+  } catch (e: any) {
+    if (isQuotaExceededError(e)) markQuotaExceeded(e?.message);
     console.warn(`[firebase] markWardMemberOffline(${path}) skipped:`, e);
     return false;
   }
@@ -3204,8 +3615,6 @@ export async function saveWardMemberRole(
       typeof rawPosition === 'string' && rawPosition.trim()
         ? rawPosition.trim().slice(0, 150)
         : undefined;
-    const email =
-      meta?.email !== undefined ? meta.email : existingData?.email ?? null;
     const rawAvatar =
       meta?.avatarUrl !== undefined ? meta.avatarUrl : existingData?.avatarUrl ?? null;
     const avatarUrl =
@@ -3219,7 +3628,7 @@ export async function saveWardMemberRole(
       role: cleanRole,
       displayName,
       ...(position ? { position } : {}),
-      email: email ? String(email).slice(0, 200) : null,
+      email: null,
       avatarUrl,
       updatedAt: nowIso,
     };

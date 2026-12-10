@@ -20,6 +20,9 @@ import {
   Layers,
   Hash,
   Pin,
+  Truck,
+  Sparkles,
+  Loader2,
 } from 'lucide-react';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -88,7 +91,7 @@ export function parseSubItemStatuses(weekVal: string | undefined, subQuantities:
 }
 
 export interface EmergencyChecklistProps {
-  type: 'bag' | 'cart' | 'ambulance' | string;
+  type: 'bag' | 'cart' | string;
   title: string;
   subtitle: string;
   listConfig: ListConfig;
@@ -110,7 +113,7 @@ export interface EmergencyChecklistProps {
     subExps?: Array<{ label?: string; exp?: string; qty?: number; hasNoExp?: boolean }>;
     subItemQuantities?: number[];
   }) => void;
-  onDeleteItem?: (type: 'bag' | 'cart' | 'ambulance' | string, itemKey: string) => void;
+  onDeleteItem?: (type: 'bag' | 'cart' | string, itemKey: string) => void;
   onEditItem?: (item: EquipmentItem) => void;
   weekDates: Record<number, string>;
   onWeekDatesChange: (dates: Record<number, string>) => void;
@@ -118,13 +121,14 @@ export interface EmergencyChecklistProps {
   onClearWeekChecks?: (week: number) => void;
   onPassAllWeekChecks?: (week: number, itemTargets: Array<{ itemKey: string; passVal: string }>) => void;
   isSavingReport?: boolean;
-  onClearAll?: (type: 'bag' | 'cart' | 'ambulance' | string) => void;
-  onResetBagToStandard22?: () => Promise<{ ok: boolean; error?: string; deletedCount?: number; writtenCount?: number }>;
+  onClearAll?: (type: 'bag' | 'cart' | string) => void;
+  onResetBagToStandard22?: () => Promise<{ ok: boolean; error?: string; deletedCount?: number; writtenCount?: number; offlineFallback?: boolean }>;
+  onResetCartToStandard44?: () => Promise<{ ok: boolean; error?: string; deletedCount?: number; writtenCount?: number; offlineFallback?: boolean }>;
   isVisible?: boolean;
   canDelete?: boolean;
   canEditStructure?: boolean;
   focusItemRequest?: {
-    category: 'bag' | 'cart' | 'ambulance';
+    category: 'bag' | 'cart';
     itemKey?: string;
     itemName: string;
     groupName?: string;
@@ -159,6 +163,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
   isSavingReport = false,
   onClearAll,
   onResetBagToStandard22,
+  onResetCartToStandard44,
   isVisible = true,
   canDelete = true,
   canEditStructure = true,
@@ -178,9 +183,31 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
   };
   const [isPaperAuditOpen, setIsPaperAuditOpen] = useState<boolean>(false);
   const [expandedMultiItems, setExpandedMultiItems] = useState<Record<string, boolean>>({});
-  const [pendingBulkAction, setPendingBulkAction] = useState<null | 'clear_all' | 'clear_checks' | 'pass_5_weeks' | 'reset_bag_22'>(null);
+  const [pendingBulkAction, setPendingBulkAction] = useState<null | 'clear_all' | 'clear_checks' | 'pass_5_weeks' | 'reset_bag_22' | 'reset_cart_44'>(null);
   const [isExecutingBulk, setIsExecutingBulk] = useState<boolean>(false);
+  const [isLoadingCartStandard, setIsLoadingCartStandard] = useState<boolean>(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+
+  const handleLoadCartStandard = async () => {
+    if (!onResetCartToStandard44 || isLoadingCartStandard) return;
+    setIsLoadingCartStandard(true);
+    try {
+      const res = await onResetCartToStandard44();
+      if (!res.ok) {
+        setActionNotice(res.error || 'ไม่สามารถโหลดข้อมูลมาตรฐานรถฉุกเฉินได้');
+      } else {
+        setActionNotice(
+          res.offlineFallback
+            ? 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการลง Offline Cache ในเครื่องเรียบร้อยแล้ว'
+            : 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการเรียบร้อยแล้ว'
+        );
+      }
+    } catch (err: any) {
+      setActionNotice(err?.message || 'เกิดข้อผิดพลาดในการโหลดข้อมูลรถฉุกเฉิน');
+    } finally {
+      setIsLoadingCartStandard(false);
+    }
+  };
   const [isOverflowMenuOpen, setIsOverflowMenuOpen] = useState<boolean>(false);
   const [editingExpItemKey, setEditingExpItemKey] = useState<string | null>(null);
   const [openItemMenuKey, setOpenItemMenuKey] = useState<string | null>(null);
@@ -295,43 +322,30 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
     }
   }, [totalWeeksInMonth, selectedWeek]);
 
-  const onWeekDatesChangeRef = useRef(onWeekDatesChange);
-  onWeekDatesChangeRef.current = onWeekDatesChange;
-
-  // 🌟 Auto Current Date Detection 100%: Set default to device's today date if not specified
-  useEffect(() => {
+  // 🌟 Auto Current Date Detection 100% (in-memory only to prevent wasteful Firestore writes on view mount)
+  const effectiveWeekDates = useMemo(() => {
     const todayStr = getDeviceTodayDateStr();
-    let updated = false;
-    const newDates = { ...(weekDates || {}) };
-
-    // 1. Ensure current selected week always has today's date if empty
-    if (!newDates[selectedWeek] || !newDates[selectedWeek].trim()) {
-      newDates[selectedWeek] = todayStr;
-      updated = true;
+    const next: Record<number, string> = { ...(weekDates || {}) };
+    if (!next[selectedWeek] || !next[selectedWeek].trim()) {
+      next[selectedWeek] = todayStr;
     }
-
-    // 2. Ensure all available weeks in the current month have a valid date
     availableWeeks.forEach((wk) => {
-      if (!newDates[wk] || !newDates[wk].trim()) {
-        newDates[wk] = todayStr;
-        updated = true;
+      if (!next[wk] || !next[wk].trim()) {
+        next[wk] = todayStr;
       }
     });
-
-    if (updated) {
-      onWeekDatesChangeRef.current(newDates);
-    }
+    return next;
   }, [selectedWeek, availableWeeks, weekDates]);
 
   const handleDateChange = (wk: number, dateVal: string) => {
-    onWeekDatesChange({ ...weekDates, [wk]: dateVal });
+    onWeekDatesChange({ ...effectiveWeekDates, [wk]: dateVal });
   };
 
   const handleSaveAndPreview = async () => {
     if (!onSaveByWeek || isSavingReport || isSavingLocalRef.current) return;
     isSavingLocalRef.current = true;
     try {
-      await onSaveByWeek(selectedWeek, weekDates);
+      await onSaveByWeek(selectedWeek, effectiveWeekDates);
     } finally {
       setTimeout(() => {
         isSavingLocalRef.current = false;
@@ -1041,7 +1055,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
       <input
         type="date"
         aria-label={`วันที่ตรวจเช็กสัปดาห์ที่ ${selectedWeek}`}
-        value={weekDates?.[selectedWeek] || getDeviceTodayDateStr()}
+        value={effectiveWeekDates[selectedWeek] || getDeviceTodayDateStr()}
         onChange={(e) => handleDateChange(selectedWeek, e.target.value)}
         className="h-8 px-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-[11px] font-bold text-slate-800 dark:text-[#E3E3E3] focus:border-blue-500 dark:focus:border-[#A8C7FA] outline-none tabular-nums w-[118px] sm:w-[126px] shrink-0"
       />
@@ -1060,6 +1074,23 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
           <span>{normalCount}/{totalCount}</span>
           {defectiveCount > 0 && <span className="text-rose-600 dark:text-[#F28B82]">· {defectiveCount}!</span>}
         </span>
+
+        {totalCount === 0 && type === 'cart' && onResetCartToStandard44 && (
+          <button
+            type="button"
+            disabled={isLoadingCartStandard}
+            onClick={handleLoadCartStandard}
+            className="h-8 px-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold text-xs shadow-sm transition flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap shrink-0 disabled:opacity-50"
+            title="โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการ"
+          >
+            {isLoadingCartStandard ? (
+              <Loader2 size={13} className="animate-spin" />
+            ) : (
+              <Sparkles size={13} />
+            )}
+            <span>โหลดมาตรฐาน 44 รายการ</span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -1170,6 +1201,20 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                 >
                   <RotateCcw size={14} />
                   <span>รีเซ็ตมาตรฐาน 22 รายการ</span>
+                </button>
+              )}
+
+              {type === 'cart' && onResetCartToStandard44 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOverflowMenuOpen(false);
+                    setPendingBulkAction('reset_cart_44');
+                  }}
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-blue-700 dark:text-[#A8C7FA] cursor-pointer"
+                >
+                  <RotateCcw size={14} />
+                  <span>โหลดข้อมูลมาตรฐานรถฉุกเฉิน (44 รายการ)</span>
                 </button>
               )}
 
@@ -2025,9 +2070,49 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 items-start">
             {filteredItems.length === 0 ? (
-              <div className="col-span-full w-full p-6 text-center bg-white dark:bg-[#1E1F20] rounded-xl border border-slate-200 dark:border-white/10 text-slate-500 dark:text-[#8E918F] text-xs md:text-sm">
-                ไม่พบรายการอุปกรณ์ตรงตามคำค้นหา
-              </div>
+              totalCount === 0 && type === 'cart' ? (
+                <div className="col-span-full w-full p-6 sm:p-10 text-center bg-gradient-to-b from-blue-50/90 via-slate-50/50 to-white dark:from-blue-950/20 dark:via-[#1E1F20] dark:to-[#18191A] rounded-2xl border-2 border-dashed border-blue-300/80 dark:border-blue-500/30 shadow-sm space-y-4 my-2 animate-in fade-in zoom-in-95 duration-200">
+                  <div className="w-16 h-16 mx-auto rounded-2xl bg-blue-500/10 dark:bg-blue-400/15 text-blue-600 dark:text-[#A8C7FA] flex items-center justify-center shadow-inner">
+                    <Truck size={32} />
+                  </div>
+                  <div className="space-y-1.5 max-w-lg mx-auto">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-[#A8C7FA] text-xs font-bold">
+                      <Sparkles size={13} />
+                      <span>รายการว่าง 0/0 รายการ</span>
+                    </div>
+                    <h3 className="text-base sm:text-lg font-bold text-slate-800 dark:text-[#E3E3E3]">
+                      ยังไม่มีรายการในรถฉุกเฉิน (0/0 รายการ)
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-500 dark:text-[#9AA0A6] leading-relaxed">
+                      กดปุ่มด้านล่างเพื่อนำเข้าข้อมูลมาตรฐานรถฉุกเฉินครบทั้ง 44 รายการ (อุปกรณ์ช่วยหายใจ, อุปกรณ์ให้สารน้ำ, และวัสดุพร้อมใช้) พร้อมวันที่หมดอายุ พ.ศ. ล่าสุดลงฐานข้อมูล Firestore ได้ทันทีใน 1 วินาที
+                    </p>
+                  </div>
+                  <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      disabled={isLoadingCartStandard || isExecutingBulk || !onResetCartToStandard44}
+                      onClick={handleLoadCartStandard}
+                      className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold text-xs sm:text-sm shadow-md hover:shadow-lg transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      {isLoadingCartStandard ? (
+                        <>
+                          <Loader2 size={18} className="animate-spin" />
+                          <span>กำลังนำเข้า 44 รายการลง Firestore...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles size={18} />
+                          <span>โหลดข้อมูลมาตรฐานรถฉุกเฉิน (44 รายการ)</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="col-span-full w-full p-6 text-center bg-white dark:bg-[#1E1F20] rounded-xl border border-slate-200 dark:border-white/10 text-slate-500 dark:text-[#8E918F] text-xs md:text-sm">
+                  {totalCount === 0 ? 'ยังไม่มีรายการอุปกรณ์ในหมวดนี้' : 'ไม่พบรายการอุปกรณ์ตรงตามคำค้นหา'}
+                </div>
+              )
             ) : (
               filteredItems.map((item, idx) => {
                 const check = checks[item.itemKey];
@@ -2545,12 +2630,16 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                   ? 'bg-blue-50 dark:bg-[#A8C7FA]/15 text-blue-600 dark:text-[#A8C7FA]'
                   : pendingBulkAction === 'reset_bag_22'
                   ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                  : pendingBulkAction === 'reset_cart_44'
+                  ? 'bg-blue-50 dark:bg-[#A8C7FA]/15 text-blue-600 dark:text-[#A8C7FA]'
                   : 'bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-[#F28B82]'
               }`}>
                 {pendingBulkAction === 'pass_5_weeks' ? (
                   <CheckCheck size={22} />
                 ) : pendingBulkAction === 'reset_bag_22' ? (
                   <RotateCcw size={22} />
+                ) : pendingBulkAction === 'reset_cart_44' ? (
+                  <Truck size={22} />
                 ) : (
                   <AlertTriangle size={22} />
                 )}
@@ -2558,11 +2647,13 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-[#E3E3E3]">
                   {pendingBulkAction === 'clear_all'
-                    ? `ลบรายการทั้งหมดใน${type === 'bag' ? 'กระเป๋า' : type === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน'}?`
+                    ? `ลบรายการทั้งหมดใน${type === 'bag' ? 'กระเป๋า' : 'รถฉุกเฉิน'}?`
                     : pendingBulkAction === 'clear_checks'
                     ? `ล้างผลตรวจสัปดาห์ที่ ${selectedWeek}?`
                     : pendingBulkAction === 'reset_bag_22'
                     ? 'รีเซ็ตกระเป๋าฉุกเฉิน 22 รายการ?'
+                    : pendingBulkAction === 'reset_cart_44'
+                    ? 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน (44 รายการ)?'
                     : 'ตรวจผ่านปกติครบ 5 สัปดาห์?'}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-[#8E918F] mt-0.5">
@@ -2572,6 +2663,8 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     ? `ค่าผลการตรวจทั้งหมดในสัปดาห์ที่ ${selectedWeek} จะถูกรีเซ็ตเป็นยังไม่ตรวจ`
                     : pendingBulkAction === 'reset_bag_22'
                     ? 'ลบรายการกระเป๋าฉุกเฉินชุดเก่าที่ซ้ำซ้อนบน Cloud และเขียนทับด้วยชุดมาตรฐาน 22 รายการตรงตามตารางจริง (ไม่กระทบหมวดอื่น)'
+                    : pendingBulkAction === 'reset_cart_44'
+                    ? 'นำเข้าข้อมูลมาตรฐานรถฉุกเฉินครบทั้ง 44 รายการ พร้อมหมวดหมู่และวันหมดอายุ พ.ศ. ล่าสุดลงฐานข้อมูล Firestore ทันที (ไม่กระทบหมวดอื่น)'
                     : 'ทุกรายการในสัปดาห์ที่ 1-5 จะถูกทำเครื่องหมายว่า "ปกติ"'}
                 </p>
               </div>
@@ -2598,6 +2691,26 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                       if (!res.ok) {
                         setActionNotice(res.error || 'ไม่สามารถรีเซ็ตกระเป๋าฉุกเฉินได้');
                       } else {
+                        setPendingBulkAction(null);
+                      }
+                    } finally {
+                      setIsExecutingBulk(false);
+                    }
+                    return;
+                  }
+                  if (pendingBulkAction === 'reset_cart_44') {
+                    if (!onResetCartToStandard44 || isExecutingBulk) return;
+                    setIsExecutingBulk(true);
+                    try {
+                      const res = await onResetCartToStandard44();
+                      if (!res.ok) {
+                        setActionNotice(res.error || 'ไม่สามารถโหลดข้อมูลมาตรฐานรถฉุกเฉินได้');
+                      } else {
+                        setActionNotice(
+                          res.offlineFallback
+                            ? 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการลง Offline Cache ในเครื่องเรียบร้อยแล้ว'
+                            : 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการเรียบร้อยแล้ว'
+                        );
                         setPendingBulkAction(null);
                       }
                     } finally {

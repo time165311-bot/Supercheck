@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { HaAuditLogEntry } from '../types';
+import { getBangkokTodayIso } from './dateUtils';
 
 let regularFontBase64Cache: string | null = null;
 let boldFontBase64Cache: string | null = null;
@@ -49,7 +50,7 @@ async function ensureThaiFontLoaded(doc: jsPDF): Promise<boolean> {
 }
 
 export interface OfficialPdfExportOptions {
-  reportType: 'eq' | 'bag' | 'cart' | 'drug' | 'ambulance' | string;
+  reportType: 'eq' | 'bag' | 'cart' | 'drug' | string;
   title: string;
   departmentName?: string;
   inspectorName: string;
@@ -144,8 +145,13 @@ export async function exportOfficialReportPdf(options: OfficialPdfExportOptions)
     },
   });
 
-  // Signature Block on last page
-  const finalY = Math.min((doc as any).lastAutoTable?.finalY + 10 || pageHeight - 40, pageHeight - 36);
+  // Signature Block on last page (auto-add page if close to footer to prevent overlap)
+  const rawFinalY = Number((doc as any).lastAutoTable?.finalY || 0);
+  let finalY = rawFinalY > 0 ? rawFinalY + 10 : pageHeight - 36;
+  if (rawFinalY > 0 && rawFinalY + 34 > pageHeight) {
+    doc.addPage();
+    finalY = 22;
+  }
   doc.setFont(fontFamily, 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(15, 23, 42);
@@ -168,7 +174,7 @@ export async function exportOfficialReportPdf(options: OfficialPdfExportOptions)
 
   const safeFileName =
     options.fileName ||
-    `Anesthesia_Report_${options.reportType}_${new Date().toISOString().slice(0, 10)}.pdf`;
+    `Anesthesia_Report_${options.reportType}_${getBangkokTodayIso()}.pdf`;
   doc.save(safeFileName);
 }
 
@@ -228,6 +234,6 @@ export async function exportHaAuditPdf(params: {
     summaryText: `ตรวจเช็กแล้ว: ${params.totalChecksCompleted} | พบจุดบกพร่อง: ${params.totalAnomalies} | ยาใกล้หมดสต็อก: ${params.criticalLowStockCount} | บันทึกทั้งหมด: ${params.auditLogs.length} รายการ`,
     headers,
     rows,
-    fileName: `HA_JCI_Audit_${params.channelName}_${new Date().toISOString().slice(0, 10)}.pdf`,
+    fileName: `HA_JCI_Audit_${params.channelName}_${getBangkokTodayIso()}.pdf`,
   });
 }

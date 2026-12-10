@@ -148,7 +148,7 @@ export async function executePhotoMatchBatchWithRetry(
   mappings: any[];
   error?: string;
 }> {
-  const timeoutMs = Math.max(15000, batchItems.length * 15000);
+  const timeoutMs = Math.max(45000, batchItems.length * 25000);
   const MAX_RETRIES = 2;
   let attempt = 0;
   let lastError = '';
@@ -160,6 +160,8 @@ export async function executePhotoMatchBatchWithRetry(
 
     attempt++;
     const controller = new AbortController();
+    const onCallerAbort = () => controller.abort('ABORTED');
+    signal?.addEventListener('abort', onCallerAbort, { once: true });
     const timeoutTimer = setTimeout(() => controller.abort('TIMEOUT'), timeoutMs);
 
     try {
@@ -196,9 +198,14 @@ export async function executePhotoMatchBatchWithRetry(
       }
     } catch (err: any) {
       clearTimeout(timeoutTimer);
+      if (signal?.aborted || controller.signal.reason === 'ABORTED') {
+        return { success: false, mappings: [], error: 'Canceled by user' };
+      }
       const isTimeout = err?.name === 'AbortError' || String(err).includes('TIMEOUT');
-      lastError = isTimeout ? 'Timeout 15 วินาทีต่อรูป' : (err?.message || 'Network error');
+      lastError = isTimeout ? `Timeout ${Math.round(timeoutMs / 1000)} วินาที` : (err?.message || 'Network error');
       console.warn(`[executePhotoMatchBatch] Attempt ${attempt} failed: ${lastError}`);
+    } finally {
+      signal?.removeEventListener('abort', onCallerAbort);
     }
 
     if (attempt <= MAX_RETRIES) {

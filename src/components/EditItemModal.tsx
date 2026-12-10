@@ -22,7 +22,7 @@ export interface EditItemModalProps {
   item?: EquipmentItem | null;
   groups: string[];
   mode?: 'add' | 'edit';
-  type?: 'bag' | 'cart' | 'ambulance' | string;
+  type?: 'bag' | 'cart' | string;
   onSave: (updatedItem: EquipmentItem) => void;
   onDelete?: (itemId: string) => void;
   canEditStructure?: boolean;
@@ -465,7 +465,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white leading-tight">
                 {isAddMode
-                  ? `เพิ่มรายการอุปกรณ์ (${type === 'bag' ? 'กระเป๋าฉุกเฉิน' : type === 'ambulance' ? 'รถพยาบาลฉุกเฉิน' : 'รถฉุกเฉิน'})`
+                  ? `เพิ่มรายการอุปกรณ์ (${type === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน'})`
                   : 'แก้ไขรายการอุปกรณ์'}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">

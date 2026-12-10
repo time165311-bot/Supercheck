@@ -9,6 +9,12 @@ import {
   withChildAbortTimeout,
 } from '../lib/firebaseServer.ts';
 
+const isGeminiQuotaError = (err: any): boolean => {
+  const status = Number(err?.status ?? err?.statusCode ?? 0);
+  const msg = String(err?.message || err || '').toLowerCase();
+  return status === 429 || msg.includes('resource_exhausted') || msg.includes('quota');
+};
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 25 * 1024 * 1024 },
@@ -77,7 +83,7 @@ export function createAiVisionRouter(): express.Router {
     if (!apiKey) {
       return res.json({
         success: false,
-        isQuotaExceeded: true,
+        isQuotaExceeded: false,
         error: 'MISSING_GEMINI_API_KEY',
         message: 'กรุณาตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ก่อนเริ่มใช้งานการสแกนภาพค่ะ ✨🌸',
         items: [],
@@ -373,10 +379,10 @@ ${JSON.stringify(compactExisting)}
             })
           )
         );
-      } catch {
+      } catch (visionErr: any) {
         return res.json({
           success: false,
-          isQuotaExceeded: true,
+          isQuotaExceeded: isGeminiQuotaError(visionErr),
           message: 'การประมวลผลภาพใช้เวลานานหรือคิวหนาแน่นชั่วคราว กรุณากดลองใหม่อีกครั้งนะคะ ✨🌸',
           items: [],
         });
@@ -398,15 +404,17 @@ ${JSON.stringify(compactExisting)}
         items = [];
       }
 
+      const hasExplicitFilter = Boolean(filterText && filterText.trim());
       const filteredItems = applyServerFiltering(items);
       return res.json({
         success: true,
-        items: filteredItems.length > 0 ? filteredItems : items,
+        items: hasExplicitFilter ? filteredItems : items,
+        ...(hasExplicitFilter ? { filteredOutCount: Math.max(0, items.length - filteredItems.length) } : {}),
       });
-    } catch {
+    } catch (outerErr: any) {
       return res.json({
         success: false,
-        isQuotaExceeded: true,
+        isQuotaExceeded: isGeminiQuotaError(outerErr),
         message: 'เกิดข้อขัดข้องระหว่างวิเคราะห์ภาพชั่วคราว กรุณากดลองใหม่อีกครั้งนะคะ ✨🌸',
         items: [],
       });
@@ -512,7 +520,7 @@ ${JSON.stringify(compactExisting)}
     if (!apiKey) {
       return res.json({
         success: false,
-        isQuotaExceeded: true,
+        isQuotaExceeded: false,
         message: 'กรุณาตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ก่อนใช้งานการเทียบใบตรวจเช็กค่ะ ✨🌸',
         result: null,
       });
@@ -578,7 +586,7 @@ ${JSON.stringify(simplifiedWebItems, null, 2)}
         console.error('[AuditPaper] Vision timeout/fallback error:', e2?.message || e2);
         return res.json({
           success: false,
-          isQuotaExceeded: true,
+          isQuotaExceeded: isGeminiQuotaError(e2),
           message: 'การเปรียบเทียบภาพใช้เวลานานหรือคิวหนาแน่นชั่วคราว กรุณากดลองใหม่อีกครั้งนะคะ ✨🌸',
           result: null,
         });
@@ -847,7 +855,7 @@ ${JSON.stringify(simplifiedWebItems, null, 2)}
     if (!apiKey) {
       return res.json({
         success: false,
-        isQuotaExceeded: true,
+        isQuotaExceeded: false,
         message: 'กรุณาตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ก่อนใช้งานการอ่านฉลากยาค่ะ ✨🌸',
       });
     }
@@ -948,7 +956,7 @@ ${JSON.stringify(simplifiedWebItems, null, 2)}
     if (!apiKey) {
       return res.json({
         success: false,
-        isQuotaExceeded: true,
+        isQuotaExceeded: false,
         message: 'กรุณาตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ก่อนใช้งานการจับคู่รูปภาพค่ะ ✨🌸',
         mappings: [],
       });

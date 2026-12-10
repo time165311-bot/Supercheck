@@ -241,8 +241,8 @@ function evictHeavyCachesFromLocalStorage(): void {
 }
 
 export function setStored<T>(key: string, value: T): void {
-  // Skip persisting bulky audit log / inspection history blobs in localStorage (Firestore handles them natively)
-  if (key === STORAGE_KEYS.HISTORY || key === STORAGE_KEYS.AUDIT_LOGS || key === 'ha_audit_logs_cache') {
+  // Skip persisting bulky inspection history / remote audit blobs in localStorage (Firestore handles them natively)
+  if (key === STORAGE_KEYS.HISTORY || key === 'ha_audit_logs_cache') {
     return;
   }
   const serialized = JSON.stringify(value);
@@ -371,16 +371,9 @@ export function getInitialEquipment(): Record<string, EquipmentItem[]> {
   return filteredEq;
 }
 
-// Initialise Lists (Bag, Cart & Ambulance) - Preserves user modifications, custom groups & deleted tombstones 100%
+// Initialise Lists (Bag & Cart) - Preserves user modifications, custom groups & deleted tombstones 100%
 export function getInitialLists(): Record<'bag' | 'cart' | string, ListConfig> {
   const tombstones = new Set(getDeletedItemIds(DEFAULT_WARD_ID));
-  const ensureAmbulance = (map: Record<string, ListConfig>): Record<string, ListConfig> => {
-    if (map.ambulance && map.ambulance.groups) return map;
-    return {
-      ...map,
-      ambulance: (INITIAL_MASTER_DATA?.lists as any)?.ambulance || DEFAULT_LISTS.ambulance,
-    };
-  };
 
   const stored = getStored<Record<string, ListConfig> | null>(STORAGE_KEYS.CUSTOM_LISTS, null);
   if (
@@ -390,9 +383,9 @@ export function getInitialLists(): Record<'bag' | 'cart' | string, ListConfig> {
     stored.cart &&
     stored.bag.groups &&
     stored.cart.groups &&
-    (Object.keys(stored.bag.groups).length > 0 || Object.keys(stored.cart.groups).length > 0 || Boolean(stored.ambulance))
+    (Object.keys(stored.bag.groups).length > 0 || Object.keys(stored.cart.groups).length > 0)
   ) {
-    return filterListsMapByTombstones(ensureAmbulance(stored), tombstones);
+    return filterListsMapByTombstones(stored, tombstones);
   }
 
   if (
@@ -402,7 +395,7 @@ export function getInitialLists(): Record<'bag' | 'cart' | string, ListConfig> {
     INITIAL_MASTER_DATA.lists.bag &&
     INITIAL_MASTER_DATA.lists.cart
   ) {
-    const filtered = filterListsMapByTombstones(ensureAmbulance(INITIAL_MASTER_DATA.lists as any), tombstones);
+    const filtered = filterListsMapByTombstones(INITIAL_MASTER_DATA.lists as any, tombstones);
     setStored(STORAGE_KEYS.CUSTOM_LISTS, filtered);
     return filtered;
   }
@@ -736,9 +729,12 @@ export function addAuditLog(
     location,
   };
 
-  // If API URL is provided, push to Google Sheets Audit Log sheet
+  const existingLogs = getLocalAuditLogs();
+  setStored(STORAGE_KEYS.AUDIT_LOGS, [newEntry, ...existingLogs].slice(0, 200));
+
+  // If API URL is provided, push to Google Apps Script Audit Log sheet
   const activeApiUrl = apiUrl || getStoredString(STORAGE_KEYS.API_URL, '');
-  if (activeApiUrl) {
+  if (activeApiUrl && activeApiUrl.startsWith('https://script.google.com/')) {
     try {
       fetch(activeApiUrl, {
         method: 'POST',

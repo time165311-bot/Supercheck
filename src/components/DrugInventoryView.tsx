@@ -152,30 +152,23 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
   const [internalWeekDates, setInternalWeekDates] = useState<Record<number, string>>({});
   const weekDates = externalWeekDates ?? internalWeekDates;
   const onWeekDatesChange = externalOnWeekDatesChange ?? setInternalWeekDates;
-  const onWeekDatesChangeRef = useRef(onWeekDatesChange);
-  onWeekDatesChangeRef.current = onWeekDatesChange;
 
-  useEffect(() => {
+  const effectiveWeekDates = useMemo(() => {
     const todayStr = getDeviceTodayDateStr();
-    let updated = false;
-    const newDates = { ...(weekDates || {}) };
-    if (!newDates[selectedWeek] || !newDates[selectedWeek].trim()) {
-      newDates[selectedWeek] = todayStr;
-      updated = true;
+    const next: Record<number, string> = { ...(weekDates || {}) };
+    if (!next[selectedWeek] || !next[selectedWeek].trim()) {
+      next[selectedWeek] = todayStr;
     }
     availableWeeks.forEach((wk) => {
-      if (!newDates[wk] || !newDates[wk].trim()) {
-        newDates[wk] = todayStr;
-        updated = true;
+      if (!next[wk] || !next[wk].trim()) {
+        next[wk] = todayStr;
       }
     });
-    if (updated) {
-      onWeekDatesChangeRef.current(newDates);
-    }
+    return next;
   }, [selectedWeek, availableWeeks, weekDates]);
 
   const handleDateChange = (wk: number, dateVal: string) => {
-    onWeekDatesChange({ ...weekDates, [wk]: dateVal });
+    onWeekDatesChange({ ...effectiveWeekDates, [wk]: dateVal });
   };
 
   const [internalChecks, setInternalChecks] = useState<Record<string, CheckItemState>>({});
@@ -1002,7 +995,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = ({
       <input
         type="date"
         aria-label={`วันที่ตรวจเช็กสัปดาห์ที่ ${selectedWeek}`}
-        value={weekDates?.[selectedWeek] || getDeviceTodayDateStr()}
+        value={effectiveWeekDates[selectedWeek] || getDeviceTodayDateStr()}
         onChange={(e) => handleDateChange(selectedWeek, e.target.value)}
         className="h-8 px-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-[11px] font-bold text-slate-800 dark:text-[#E3E3E3] focus:border-blue-500 dark:focus:border-[#A8C7FA] outline-none tabular-nums w-[118px] sm:w-[126px] shrink-0"
       />

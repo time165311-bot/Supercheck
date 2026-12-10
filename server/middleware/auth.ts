@@ -1,15 +1,12 @@
 import crypto from 'crypto';
 import type express from 'express';
-import { adminAuth, ROOT_DIR } from '../lib/firebaseServer.ts';
-
-const SESSION_SECRET =
-  process.env.APP_API_SECRET ||
-  process.env.GEMINI_API_KEY ||
-  crypto.createHash('sha256').update(`${ROOT_DIR}:anesthesia-care-session`).digest('hex');
+import { adminAuth } from '../lib/firebaseServer.ts';
+import { getRuntimeSigningSecret } from '../lib/secrets.ts';
 
 export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 export function createApiSessionToken(): { token: string; expiresAt: number } {
+  const secret = getRuntimeSigningSecret();
   const expiresAt = Date.now() + SESSION_TTL_MS;
   const payload = {
     sub: 'anesthesia-care-client',
@@ -17,7 +14,7 @@ export function createApiSessionToken(): { token: string; expiresAt: number } {
     exp: expiresAt,
   };
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payloadB64).digest('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(payloadB64).digest('base64url');
   return { token: `${payloadB64}.${sig}`, expiresAt };
 }
 
@@ -28,7 +25,8 @@ export function verifyApiSessionToken(token?: string | null): boolean {
   const [payloadB64, providedSig] = parts;
   if (!payloadB64 || !providedSig) return false;
   try {
-    const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payloadB64).digest('base64url');
+    const secret = getRuntimeSigningSecret();
+    const expectedSig = crypto.createHmac('sha256', secret).update(payloadB64).digest('base64url');
     const a = Buffer.from(providedSig, 'utf8');
     const b = Buffer.from(expectedSig, 'utf8');
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;

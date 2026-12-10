@@ -211,6 +211,19 @@ const applyFefoDeductionToDrugData = (
   };
 };
 
+const DEFAULT_WARD_ID = 'ANES-MASTER';
+
+const resolveWardIdForFhir = (rawId?: string | null): string => {
+  const cleaned = String(rawId || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '');
+  if (!cleaned || cleaned === 'CHANNEL_MASTER' || cleaned === 'MASTER' || cleaned === 'DEFAULT') {
+    return DEFAULT_WARD_ID;
+  }
+  return cleaned.slice(0, 48);
+};
+
 const executeFirestoreDrugDispense = async (params: {
   medicationCode?: string;
   medicationText: string;
@@ -223,22 +236,24 @@ const executeFirestoreDrugDispense = async (params: {
     firestoreSynced: false,
     matchedDrugId: null as string | null,
     matchedDrugName: params.medicationText,
-    remainingAfter: Math.max(0, 10 - params.dispenseQty),
-    parLevel: 10,
-    isLowStock: Math.max(0, 10 - params.dispenseQty) <= 3,
+    remainingAfter: 0,
+    parLevel: 0,
+    isLowStock: false,
     deductedLots: [] as Array<{ lotNumber: string; deductedQty: number; expiryDate: string }>,
   };
 
-  const targetChan = params.channelId && params.channelId !== 'channel_master' ? params.channelId : null;
+  const targetWardId = resolveWardIdForFhir(params.channelId);
   const safeLogId = String(params.auditEntry.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
   const nowIso = new Date().toISOString();
 
   const buildAuditPayload = () => ({
     ...params.auditEntry,
     id: safeLogId,
+    wardId: targetWardId,
     targetId: result.matchedDrugId || params.auditEntry.targetId || 'UNKNOWN',
     details: {
       ...params.auditEntry.details,
+      wardId: targetWardId,
       remainingAfter: result.remainingAfter,
       parLevel: result.parLevel,
       isLowStockAlert: result.isLowStock,
@@ -250,9 +265,7 @@ const executeFirestoreDrugDispense = async (params: {
 
   if (adminDb) {
     try {
-      const drugsCol = targetChan
-        ? adminDb.collection('channels').doc(targetChan).collection('drugs')
-        : adminDb.collection('drugs');
+      const drugsCol = adminDb.collection('wards').doc(targetWardId).collection('drugs');
 
       const snap = await drugsCol.get();
       const candidates: Array<{ id: string; data: any }> = snap.docs.map((d) => ({
@@ -290,7 +303,7 @@ const executeFirestoreDrugDispense = async (params: {
           result.isLowStock = minStock > 0 ? deduction.remainingAfter <= minStock : deduction.remainingAfter <= 3;
         }
 
-        tx.set(adminDb!.collection('audit_logs').doc(safeLogId), buildAuditPayload());
+        tx.set(adminDb!.collection('wards').doc(targetWardId).collection('audit_logs').doc(safeLogId), buildAuditPayload());
       });
 
       result.firestoreSynced = true;
@@ -306,9 +319,7 @@ const executeFirestoreDrugDispense = async (params: {
   if (!serverDb) return result;
 
   try {
-    const drugsColRef = targetChan
-      ? collection(serverDb, 'channels', targetChan, 'drugs')
-      : collection(serverDb, 'drugs');
+    const drugsColRef = collection(serverDb, 'wards', targetWardId, 'drugs');
 
     const snap = await getDocs(drugsColRef);
     const candidates: Array<{ id: string; data: any }> = [];
@@ -321,9 +332,7 @@ const executeFirestoreDrugDispense = async (params: {
 
     await runTransaction(serverDb, async (tx) => {
       if (matched) {
-        const drugDocRef = targetChan
-          ? doc(serverDb!, 'channels', targetChan, 'drugs', matched.id)
-          : doc(serverDb!, 'drugs', matched.id);
+        const drugDocRef = doc(serverDb!, 'wards', targetWardId, 'drugs', matched.id);
 
         const freshSnap = await tx.get(drugDocRef);
         const drugData = freshSnap.exists() ? freshSnap.data() : matched.data;
@@ -347,7 +356,7 @@ const executeFirestoreDrugDispense = async (params: {
         result.isLowStock = minStock > 0 ? deduction.remainingAfter <= minStock : deduction.remainingAfter <= 3;
       }
 
-      tx.set(doc(serverDb!, 'audit_logs', safeLogId), buildAuditPayload());
+      tx.set(doc(serverDb!, 'wards', targetWardId, 'audit_logs', safeLogId), buildAuditPayload());
     });
 
     result.firestoreSynced = true;
@@ -445,7 +454,7 @@ export function createFhirRouter(): express.Router {
           reason,
           fhirResourceId: dispenseId,
         },
-        ipAddress: String(req.ip || req.headers['x-forwarded-for'] || '127.0.0.1').slice(0, 90),
+        ipAddress: String(req.ip || req.socket?.remoteAddress || '127.0.0.1').slice(0, 90),
       };
 
       const syncRes = await executeFirestoreDrugDispense({
@@ -456,6 +465,28 @@ export function createFhirRouter(): express.Router {
         strictStock,
         auditEntry,
       });
+
+      if (!syncRes.firestoreSynced) {
+        return res.status(503).json({
+          resourceType: 'OperationOutcome',
+          issue: [{
+            severity: 'error',
+            code: 'transient',
+            diagnostics: 'Unable to persist MedicationDispense transaction to Firestore',
+          }],
+        });
+      }
+
+      if (!syncRes.matchedDrugId) {
+        return res.status(404).json({
+          resourceType: 'OperationOutcome',
+          issue: [{
+            severity: 'error',
+            code: 'not-found',
+            diagnostics: `ไม่พบรายการยา "${medicationText}" ในคลังยาวอร์ดที่ระบุ`,
+          }],
+        });
+      }
 
       auditEntry.details = {
         ...auditEntry.details,
@@ -529,16 +560,23 @@ export function createFhirRouter(): express.Router {
     }
   });
 
-  router.get('/MedicationDispense', async (_req, res) => {
+  router.get('/MedicationDispense', async (req, res) => {
     const mergedMap = new Map<string, any>();
     fhirDispenseHistory.forEach((item) => {
       if (item?.id) mergedMap.set(item.id, item);
     });
 
+    const targetWardId = resolveWardIdForFhir(String(req.query?.channelId || req.query?.wardId || ''));
     let loadedFromAdmin = false;
     if (adminDb) {
       try {
-        const snap = await adminDb.collection('audit_logs').orderBy('timestamp', 'desc').limit(50).get();
+        const snap = await adminDb
+          .collection('wards')
+          .doc(targetWardId)
+          .collection('audit_logs')
+          .orderBy('timestamp', 'desc')
+          .limit(50)
+          .get();
         snap.forEach((d) => {
           const data = d.data();
           if (
@@ -557,7 +595,11 @@ export function createFhirRouter(): express.Router {
 
     if (!loadedFromAdmin && serverDb) {
       try {
-        const q = query(collection(serverDb, 'audit_logs'), orderBy('timestamp', 'desc'), limit(50));
+        const q = query(
+          collection(serverDb, 'wards', targetWardId, 'audit_logs'),
+          orderBy('timestamp', 'desc'),
+          limit(50)
+        );
         const snap = await getDocs(q);
         snap.forEach((d) => {
           const data = d.data();
@@ -614,7 +656,7 @@ export function createFhirRouter(): express.Router {
           channelId: channelId || 'channel_master',
           reason: reason || 'เบิกยาฉุกเฉินใช้กับผู้ป่วย',
         },
-        ipAddress: String(req.ip || req.headers['x-forwarded-for'] || '127.0.0.1').slice(0, 90),
+        ipAddress: String(req.ip || req.socket?.remoteAddress || '127.0.0.1').slice(0, 90),
       };
 
       const syncRes = await executeFirestoreDrugDispense({
@@ -625,6 +667,22 @@ export function createFhirRouter(): express.Router {
         strictStock: Boolean(strictStock),
         auditEntry: auditRecord,
       });
+
+      if (!syncRes.firestoreSynced) {
+        return res.status(503).json({
+          success: false,
+          error: 'FIRESTORE_UNAVAILABLE',
+          message: 'ไม่สามารถบันทึกการตัดสต็อกลงฐานข้อมูลได้ในขณะนี้',
+        });
+      }
+
+      if (!syncRes.matchedDrugId) {
+        return res.status(404).json({
+          success: false,
+          error: 'DRUG_NOT_FOUND',
+          message: `ไม่พบรายการยา "${drugName || drugId || '-'}" ในคลังยาวอร์ด`,
+        });
+      }
 
       fhirDispenseHistory.unshift(auditRecord);
       if (fhirDispenseHistory.length > 200) fhirDispenseHistory.pop();

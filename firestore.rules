@@ -198,7 +198,7 @@ service cloud.firestore {
         data.timestamp is string && data.timestamp.size() <= 100 &&
         data.date is string && data.date.size() <= 100 &&
         data.who is string && data.who.size() <= 200 &&
-        data.type is string && data.type in ['eq', 'bag', 'cart', 'ambulance', 'drug'] &&
+        data.type is string && data.type in ['eq', 'bag', 'cart', 'drug'] &&
         isOptionalString(data, 'time', 100) &&
         isOptionalString(data, 'title', 300) &&
         isOptionalString(data, 'channelId', 128) &&
@@ -207,13 +207,27 @@ service cloud.firestore {
         isOptionalList(data, 'rows', 500);
     }
 
+    function isValidJoinedWardEntry(entry) {
+      return (entry is string && entry.size() >= 2 && entry.size() <= 140) ||
+        (
+          entry is map &&
+          entry.keys().hasAll(['id', 'name']) &&
+          entry.keys().hasOnly(['id', 'name', 'isDefault', 'createdAt', 'updatedAt']) &&
+          isValidWardId(entry.id) &&
+          entry.name is string && entry.name.size() >= 1 && entry.name.size() <= 150 &&
+          isOptionalBool(entry, 'isDefault') &&
+          isOptionalString(entry, 'createdAt', 100) &&
+          isOptionalString(entry, 'updatedAt', 100)
+        );
+    }
+
     function isValidJoinedWardsList(data) {
       return !('joinedWards' in data) ||
         data.joinedWards == null ||
         (
           data.joinedWards is list &&
           data.joinedWards.size() <= 50 &&
-          (data.joinedWards.size() == 0 || data.joinedWards[0] is map || data.joinedWards[0] is string)
+          (data.joinedWards.size() == 0 || isValidJoinedWardEntry(data.joinedWards[0]))
         );
     }
 
@@ -294,7 +308,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'name', 'lists', 'globalChecks', 'emergencyWeekDates',
           'deletedItemIds', 'drugsCleared', 'equipmentCleared',
-          'bagCleared', 'cartCleared', 'ambulanceCleared',
+          'bagCleared', 'cartCleared',
           'equipmentSeeded', 'drugsSeeded', 'migratedFromLegacy',
           'pinEnabled', 'pinHash', 'pinSalt', 'sheetUrl', 'apiUrl', 'updatedAt'
         ]) &&
@@ -308,7 +322,6 @@ service cloud.firestore {
         isOptionalBool(data, 'equipmentCleared') &&
         isOptionalBool(data, 'bagCleared') &&
         isOptionalBool(data, 'cartCleared') &&
-        isOptionalBool(data, 'ambulanceCleared') &&
         isOptionalBool(data, 'equipmentSeeded') &&
         isOptionalBool(data, 'drugsSeeded') &&
         isOptionalBool(data, 'migratedFromLegacy') &&
@@ -442,7 +455,7 @@ service cloud.firestore {
         ]) &&
         isValidId(data.id) &&
         isValidWardId(data.wardId) &&
-        data.targetType is string && data.targetType in ['drug', 'bag', 'cart', 'ambulance', 'room'] &&
+        data.targetType is string && data.targetType in ['drug', 'bag', 'cart', 'room'] &&
         isOptionalString(data, 'category', 150) &&
         isOptionalString(data, 'groupOrRoomId', 200) &&
         data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 300 &&
@@ -498,14 +511,25 @@ service cloud.firestore {
       allow create: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidWardDoc(incoming()) && incoming().id == wardId;
       allow update: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidWardDoc(incoming()) &&
         incoming().id == wardId &&
-        (!('id' in existing()) || incoming().id == existing().id) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'id', 'name', 'lists', 'globalChecks', 'emergencyWeekDates',
-          'deletedItemIds', 'drugsCleared', 'equipmentCleared',
-          'bagCleared', 'cartCleared', 'ambulanceCleared',
-          'equipmentSeeded', 'drugsSeeded', 'migratedFromLegacy',
-          'pinEnabled', 'pinHash', 'pinSalt', 'sheetUrl', 'apiUrl', 'updatedAt'
-        ]);
+        (!('id' in existing()) || incoming().id == existing().id) && (
+          (
+            isWardAdmin(wardId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'id', 'name', 'lists', 'globalChecks', 'emergencyWeekDates',
+              'deletedItemIds', 'drugsCleared', 'equipmentCleared',
+              'bagCleared', 'cartCleared',
+              'equipmentSeeded', 'drugsSeeded', 'migratedFromLegacy',
+              'pinEnabled', 'pinHash', 'pinSalt', 'sheetUrl', 'apiUrl', 'updatedAt'
+            ])
+          ) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'id', 'name', 'lists', 'globalChecks', 'emergencyWeekDates',
+            'deletedItemIds', 'drugsCleared', 'equipmentCleared',
+            'bagCleared', 'cartCleared',
+            'equipmentSeeded', 'drugsSeeded', 'migratedFromLegacy',
+            'sheetUrl', 'apiUrl', 'updatedAt'
+          ])
+        );
       allow delete: if isAdmin() && isValidWardId(wardId) && wardId != 'ANES-MASTER';
 
       match /equipment/{itemId} {

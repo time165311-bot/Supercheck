@@ -118,9 +118,7 @@ export async function logAuditEvent(params: {
         ...params.details,
         wardId: resolvedWard,
       },
-      ipAddress:
-        params.ipAddress ||
-        (typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1'),
+      ipAddress: params.ipAddress || 'client-browser',
     };
 
     const logId = await recordHaAuditLog(entry, resolvedWard);

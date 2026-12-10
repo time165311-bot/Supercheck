@@ -2,7 +2,8 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import express from 'express';
-import { adminAuth, ROOT_DIR } from '../lib/firebaseServer.ts';
+import { adminAuth, adminDb, ROOT_DIR } from '../lib/firebaseServer.ts';
+import { getRuntimeSigningSecret } from '../lib/secrets.ts';
 
 export interface WardPermissionLocksServer {
   lockStaffDeleteItems: boolean;
@@ -15,7 +16,6 @@ export interface WardPermissionLocksServer {
 interface AdminStateStore {
   passcodeSalt?: string;
   passcodeHash?: string;
-  tokenSecret?: string;
   updatedAt?: string;
   wardLocks: Record<string, WardPermissionLocksServer>;
 }
@@ -29,8 +29,8 @@ const DEFAULT_LOCKS: Omit<WardPermissionLocksServer, 'updatedAt' | 'updatedBy'> 
 const DATA_DIR = path.resolve(ROOT_DIR, '.data');
 const STATE_FILE = path.join(DATA_DIR, 'admin-state.json');
 
-const EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
 let cachedWebApiKey: string | null = null;
+let adminDbMirrorDisabled = false;
 
 function getFirebaseWebApiKey(): string {
   if (cachedWebApiKey !== null) return cachedWebApiKey;
@@ -66,10 +66,6 @@ const SIX_DIGITS_RE = /^\d{6}$/;
 const failedAttemptsByIp = new Map<string, { count: number; resetAt: number }>();
 
 function getClientIp(req: express.Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim();
-  }
   return req.ip || req.socket?.remoteAddress || 'unknown';
 }
 
@@ -83,7 +79,6 @@ function readAdminState(): AdminStateStore {
     return {
       passcodeSalt: typeof parsed?.passcodeSalt === 'string' ? parsed.passcodeSalt : undefined,
       passcodeHash: typeof parsed?.passcodeHash === 'string' ? parsed.passcodeHash : undefined,
-      tokenSecret: typeof parsed?.tokenSecret === 'string' ? parsed.tokenSecret : undefined,
       updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : undefined,
       wardLocks: parsed?.wardLocks && typeof parsed.wardLocks === 'object' ? parsed.wardLocks : {},
     };
@@ -96,27 +91,69 @@ function readAdminState(): AdminStateStore {
 function writeAdminState(state: AdminStateStore): void {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const tmpFile = `${STATE_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf8');
+  const cleanState: AdminStateStore = {
+    ...(state.passcodeSalt ? { passcodeSalt: state.passcodeSalt } : {}),
+    ...(state.passcodeHash ? { passcodeHash: state.passcodeHash } : {}),
+    ...(state.updatedAt ? { updatedAt: state.updatedAt } : {}),
+    wardLocks: state.wardLocks || {},
+  };
+  fs.writeFileSync(tmpFile, JSON.stringify(cleanState, null, 2), 'utf8');
   fs.renameSync(tmpFile, STATE_FILE);
+
+  if (adminDb && !adminDbMirrorDisabled) {
+    void adminDb
+      .collection('settings')
+      .doc('admin_state')
+      .set(cleanState, { merge: true })
+      .catch((err: any) => {
+        const msg = String(err?.message || err || '');
+        if (msg.includes('PERMISSION_DENIED') || err?.code === 7) {
+          adminDbMirrorDisabled = true;
+        }
+      });
+  }
 }
 
-function getOrCreateTokenSecret(state?: AdminStateStore): string {
-  const envSecret = (process.env.APP_API_SECRET || process.env.GEMINI_API_KEY || '').trim();
-  if (envSecret) return envSecret;
-  const current = state || readAdminState();
-  if (current.tokenSecret && current.tokenSecret.length >= 32) {
-    return current.tokenSecret;
+async function hydrateAdminStateFromFirestore(): Promise<AdminStateStore> {
+  const local = readAdminState();
+  if ((local.passcodeHash && local.passcodeSalt) || !adminDb || adminDbMirrorDisabled) {
+    return local;
   }
-  const generated = crypto.randomBytes(32).toString('hex');
   try {
-    writeAdminState({
-      ...current,
-      tokenSecret: generated,
-    });
-    return generated;
-  } catch {
-    return EPHEMERAL_SECRET;
+    const snap = await adminDb.collection('settings').doc('admin_state').get();
+    if (!snap.exists) return local;
+    const remote = snap.data() || {};
+    const merged: AdminStateStore = {
+      passcodeSalt:
+        typeof remote.passcodeSalt === 'string' ? remote.passcodeSalt : local.passcodeSalt,
+      passcodeHash:
+        typeof remote.passcodeHash === 'string' ? remote.passcodeHash : local.passcodeHash,
+      updatedAt: typeof remote.updatedAt === 'string' ? remote.updatedAt : local.updatedAt,
+      wardLocks: {
+        ...(remote.wardLocks && typeof remote.wardLocks === 'object' ? remote.wardLocks : {}),
+        ...(local.wardLocks || {}),
+      },
+    };
+    if (merged.passcodeHash && merged.passcodeSalt) {
+      try {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+        fs.writeFileSync(STATE_FILE, JSON.stringify(merged, null, 2), 'utf8');
+      } catch {
+        // ignore cache write failure
+      }
+    }
+    return merged;
+  } catch (err: any) {
+    const msg = String(err?.message || err || '');
+    if (msg.includes('PERMISSION_DENIED') || err?.code === 7) {
+      adminDbMirrorDisabled = true;
+    }
+    return local;
   }
+}
+
+function getTokenSecret(): string {
+  return getRuntimeSigningSecret();
 }
 
 function hashPasscode(passcode: string, salt?: string): { salt: string; hash: string } {
@@ -176,7 +213,7 @@ function createSuperAdminToken(): { token: string; expiresAt: number } {
     iat: now,
     exp: expiresAt,
   };
-  const secret = getOrCreateTokenSecret();
+  const secret = getTokenSecret();
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', secret).update(payloadB64).digest('base64url');
   return { token: `${payloadB64}.${sig}`, expiresAt };
@@ -189,7 +226,7 @@ function verifySuperAdminToken(token?: string | null): boolean {
   const [payloadB64, providedSig] = parts;
   if (!payloadB64 || !providedSig) return false;
   try {
-    const secret = getOrCreateTokenSecret();
+    const secret = getTokenSecret();
     const expectedSig = crypto
       .createHmac('sha256', secret)
       .update(payloadB64)
@@ -247,6 +284,7 @@ async function requireSuperAdmin(
 
   if (bearerToken) {
     if (verifySuperAdminToken(bearerToken)) {
+      res.locals.isOwnerToken = false;
       return next();
     }
     if (adminAuth) {
@@ -256,6 +294,7 @@ async function requireSuperAdmin(
           decoded?.email_verified === true &&
           String(decoded?.email || '').toLowerCase() === BOOTSTRAPPED_OWNER_EMAIL
         ) {
+          res.locals.isOwnerToken = true;
           return next();
         }
       } catch {
@@ -263,6 +302,7 @@ async function requireSuperAdmin(
       }
     }
     if (await verifyOwnerViaIdentityToolkit(bearerToken)) {
+      res.locals.isOwnerToken = true;
       return next();
     }
   }
@@ -311,8 +351,8 @@ export function createAdminRouter(): express.Router {
   const router = express.Router();
 
   // Check whether 6-digit Master Admin Passcode has been configured
-  router.get('/status', (_req, res) => {
-    const state = readAdminState();
+  router.get('/status', async (_req, res) => {
+    const state = await hydrateAdminStateFromFirestore();
     const status = getPasscodeConfigStatus(state);
     res.json({
       success: true,
@@ -322,8 +362,8 @@ export function createAdminRouter(): express.Router {
   });
 
   // One-time initial setup when unconfigured
-  router.post('/setup', (req, res) => {
-    const state = readAdminState();
+  router.post('/setup', async (req, res) => {
+    const state = await hydrateAdminStateFromFirestore();
     const status = getPasscodeConfigStatus(state);
     if (status.configured) {
       return res.status(409).json({
@@ -361,7 +401,7 @@ export function createAdminRouter(): express.Router {
   });
 
   // Verify 6-digit Master Passcode (rate-limited, timing-safe)
-  router.post('/verify', (req, res) => {
+  router.post('/verify', async (req, res) => {
     const ip = getClientIp(req);
     const rl = checkRateLimit(ip);
     if (rl.blocked) {
@@ -373,7 +413,7 @@ export function createAdminRouter(): express.Router {
       });
     }
 
-    const state = readAdminState();
+    const state = await hydrateAdminStateFromFirestore();
     const status = getPasscodeConfigStatus(state);
     if (!status.configured) {
       return res.status(400).json({
@@ -417,11 +457,12 @@ export function createAdminRouter(): express.Router {
   });
 
   // Change 6-digit Master Passcode (requires active Super Admin token or verified Owner Google token)
-  router.post('/change-passcode', requireSuperAdmin, (req, res) => {
-    const state = readAdminState();
+  router.post('/change-passcode', requireSuperAdmin, async (req, res) => {
+    const state = await hydrateAdminStateFromFirestore();
     const newPasscode = String(req.body?.newPasscode || '').trim();
     const currentPasscode =
       typeof req.body?.currentPasscode === 'string' ? req.body.currentPasscode.trim() : '';
+    const isOwnerToken = Boolean(res.locals.isOwnerToken);
 
     if (!SIX_DIGITS_RE.test(newPasscode)) {
       return res.status(400).json({
@@ -431,7 +472,15 @@ export function createAdminRouter(): express.Router {
       });
     }
 
-    if (currentPasscode && getPasscodeConfigStatus(state).configured) {
+    const isConfigured = getPasscodeConfigStatus(state).configured;
+    if (isConfigured && (!isOwnerToken || currentPasscode)) {
+      if (!currentPasscode) {
+        return res.status(400).json({
+          success: false,
+          error: 'CURRENT_PASSCODE_REQUIRED',
+          message: 'กรุณาระบุรหัสผ่าน Master เดิมก่อนเปลี่ยนรหัสใหม่',
+        });
+      }
       if (!verifyPasscodeAgainstState(currentPasscode, state)) {
         return res.status(401).json({
           success: false,
@@ -460,7 +509,7 @@ export function createAdminRouter(): express.Router {
   });
 
   // Read ward permission locks (server mirror so non-Google devices stay consistent)
-  router.get('/locks/:wardId', (req, res) => {
+  router.get('/locks/:wardId', async (req, res) => {
     const wardId = String(req.params.wardId || '').trim().toUpperCase();
     if (!WARD_ID_RE.test(wardId)) {
       return res.status(400).json({
@@ -470,7 +519,7 @@ export function createAdminRouter(): express.Router {
       });
     }
 
-    const state = readAdminState();
+    const state = await hydrateAdminStateFromFirestore();
     const existing = state.wardLocks?.[wardId];
     return res.json({
       success: true,
@@ -484,7 +533,7 @@ export function createAdminRouter(): express.Router {
   });
 
   // Update ward permission locks (Super Admin / Owner only)
-  router.put('/locks/:wardId', requireSuperAdmin, (req, res) => {
+  router.put('/locks/:wardId', requireSuperAdmin, async (req, res) => {
     const wardId = String(req.params.wardId || '').trim().toUpperCase();
     if (!WARD_ID_RE.test(wardId)) {
       return res.status(400).json({
@@ -494,7 +543,7 @@ export function createAdminRouter(): express.Router {
       });
     }
 
-    const state = readAdminState();
+    const state = await hydrateAdminStateFromFirestore();
     const prev = state.wardLocks?.[wardId] || {
       ...DEFAULT_LOCKS,
       updatedAt: new Date().toISOString(),

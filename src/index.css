@@ -48,6 +48,11 @@
     --app-accent-hover: #8ab4f8;
     --app-accent-light: rgba(168, 199, 250, 0.15);
     --app-success: #81c995;
+    --app-bg: #f8fafc;
+  }
+
+  .dark,
+  [data-theme="dark"] {
     --app-bg: #131314;
   }
 
@@ -57,7 +62,8 @@
     font-weight: 500;
     line-height: 1.5;
     letter-spacing: -0.2px;
-    word-break: keep-all !important;
+    word-break: normal;
+    overflow-wrap: break-word;
     -webkit-tap-highlight-color: transparent;
   }
 
@@ -67,10 +73,11 @@
     color: #e3e3e3 !important;
   }
 
-  /* Prevent Thai text awkward line-breaks & remove 300ms mobile tap delay */
+  /* Natural text wrapping & remove 300ms mobile tap delay */
   button, a, [role="button"], input, select, textarea, h1, h2, h3, h4, h5, h6, p, span {
     font-family: 'TH Sarabun New', 'TH Sarabun PSK', 'Sarabun', sans-serif !important;
-    word-break: keep-all;
+    word-break: normal;
+    overflow-wrap: break-word;
     line-height: normal;
   }
 
@@ -84,6 +91,21 @@
   white-space: nowrap !important;
 }
 
+.font-valorant {
+  font-family: 'Teko', sans-serif !important;
+  text-transform: uppercase;
+  line-height: 1 !important;
+  letter-spacing: 1px !important;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 /* =========================================================
    GEMINI-STYLE DARK MODE (โทนเทาชาร์โคล อ่านง่าย สบายตา)
    ========================================================= */
@@ -92,52 +114,54 @@
   color-scheme: dark;
 }
 
-/* 1. พื้นหลังการ์ด, Modal และกล่องเนื้อหา (#1E1F20) */
+/* 1. พื้นหลังการ์ด, Modal และกล่องเนื้อหา (#1E1F20 / #161718) */
 .dark .bg-white:not(.keep-white-surface),
-.dark .bg-slate-900,
-[data-theme="dark"] .bg-white:not(.keep-white-surface),
-[data-theme="dark"] .bg-slate-900 {
+[data-theme="dark"] .bg-white:not(.keep-white-surface) {
   background-color: #1e1f20 !important;
+}
+.dark .bg-slate-900:not([class*="dark:bg-"]),
+[data-theme="dark"] .bg-slate-900:not([class*="dark:bg-"]) {
+  background-color: #161718 !important;
 }
 
 /* 2. พื้นหลังย่อย, หัวตาราง, แถบค้นหา, บับเบิลแชท (#282A2C) */
-.dark .bg-slate-50,
-.dark .bg-gray-50,
-.dark .bg-slate-100,
-.dark .bg-gray-100,
-.dark .bg-slate-800,
-.dark .bg-slate-800\/90,
-.dark .bg-slate-800\/95,
-[data-theme="dark"] .bg-slate-50,
-[data-theme="dark"] .bg-gray-50,
-[data-theme="dark"] .bg-slate-100,
-[data-theme="dark"] .bg-gray-100,
-[data-theme="dark"] .bg-slate-800,
-[data-theme="dark"] .bg-slate-800\/90,
-[data-theme="dark"] .bg-slate-800\/95 {
+.dark .bg-slate-50:not([class*="dark:bg-"]),
+.dark .bg-gray-50:not([class*="dark:bg-"]),
+.dark .bg-slate-100:not([class*="dark:bg-"]),
+.dark .bg-gray-100:not([class*="dark:bg-"]),
+.dark .bg-slate-800:not([class*="dark:bg-"]),
+.dark .bg-slate-800\/90:not([class*="dark:bg-"]),
+.dark .bg-slate-800\/95:not([class*="dark:bg-"]),
+[data-theme="dark"] .bg-slate-50:not([class*="dark:bg-"]),
+[data-theme="dark"] .bg-gray-50:not([class*="dark:bg-"]),
+[data-theme="dark"] .bg-slate-100:not([class*="dark:bg-"]),
+[data-theme="dark"] .bg-gray-100:not([class*="dark:bg-"]),
+[data-theme="dark"] .bg-slate-800:not([class*="dark:bg-"]),
+[data-theme="dark"] .bg-slate-800\/90:not([class*="dark:bg-"]),
+[data-theme="dark"] .bg-slate-800\/95:not([class*="dark:bg-"]) {
   background-color: #282a2c !important;
 }
 
-.dark .bg-slate-200,
-.dark .bg-gray-200,
-.dark .bg-slate-700,
-[data-theme="dark"] .bg-slate-200,
-[data-theme="dark"] .bg-gray-200,
-[data-theme="dark"] .bg-slate-700 {
+.dark .bg-slate-200:not([class*="dark:bg-"]),
+.dark .bg-gray-200:not([class*="dark:bg-"]),
+.dark .bg-slate-700:not([class*="dark:bg-"]),
+[data-theme="dark"] .bg-slate-200:not([class*="dark:bg-"]),
+[data-theme="dark"] .bg-gray-200:not([class*="dark:bg-"]),
+[data-theme="dark"] .bg-slate-700:not([class*="dark:bg-"]) {
   background-color: #333537 !important;
 }
 
 /* Hover บนแถวตารางหรือปุ่มย่อย */
-.dark .hover\:bg-slate-50:hover,
-.dark .hover\:bg-slate-100:hover,
-.dark .hover\:bg-gray-50:hover,
-.dark .hover\:bg-slate-700:hover,
-.dark .hover\:bg-slate-800:hover,
-[data-theme="dark"] .hover\:bg-slate-50:hover,
-[data-theme="dark"] .hover\:bg-slate-100:hover,
-[data-theme="dark"] .hover\:bg-gray-50:hover,
-[data-theme="dark"] .hover\:bg-slate-700:hover,
-[data-theme="dark"] .hover\:bg-slate-800:hover {
+.dark .hover\:bg-slate-50:not([class*="dark:hover:bg-"]):hover,
+.dark .hover\:bg-slate-100:not([class*="dark:hover:bg-"]):hover,
+.dark .hover\:bg-gray-50:not([class*="dark:hover:bg-"]):hover,
+.dark .hover\:bg-slate-700:not([class*="dark:hover:bg-"]):hover,
+.dark .hover\:bg-slate-800:not([class*="dark:hover:bg-"]):hover,
+[data-theme="dark"] .hover\:bg-slate-50:not([class*="dark:hover:bg-"]):hover,
+[data-theme="dark"] .hover\:bg-slate-100:not([class*="dark:hover:bg-"]):hover,
+[data-theme="dark"] .hover\:bg-gray-50:not([class*="dark:hover:bg-"]):hover,
+[data-theme="dark"] .hover\:bg-slate-700:not([class*="dark:hover:bg-"]):hover,
+[data-theme="dark"] .hover\:bg-slate-800:not([class*="dark:hover:bg-"]):hover {
   background-color: #2d2f31 !important;
 }
 

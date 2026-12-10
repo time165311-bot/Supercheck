@@ -135,7 +135,7 @@ export interface AuditLogEntry {
 
 export interface ExpiryAlertItem {
   item: EquipmentItem;
-  category: 'bag' | 'cart' | 'ambulance';
+  category: 'bag' | 'cart';
   categoryTitle: string;
   groupName: string;
   subItemLabel?: string;
@@ -152,7 +152,7 @@ export interface InspectionHistoryRecord {
   date: string;
   time?: string;
   who: string;
-  type: 'eq' | 'bag' | 'cart' | 'ambulance' | 'drug';
+  type: 'eq' | 'bag' | 'cart' | 'drug';
   title: string;
   rows: Array<{
     no?: string | number;
@@ -253,7 +253,7 @@ export interface WardPermissionLocks {
   updatedBy?: string;
 }
 
-export type TrashTargetType = 'drug' | 'bag' | 'cart' | 'ambulance' | 'room';
+export type TrashTargetType = 'drug' | 'bag' | 'cart' | 'room';
 
 export interface TrashItemRecord {
   id: string;
@@ -392,7 +392,7 @@ export interface AuraDataSnapshot {
   channelId: string;
   drugs?: DrugItem[];
   equipment?: Record<string, EquipmentItem[]>;
-  lists?: Record<'bag' | 'cart' | 'ambulance' | string, ListConfig>;
+  lists?: Record<'bag' | 'cart' | string, ListConfig>;
   globalChecks?: Record<string, Record<string, CheckItemState>>;
   emergencyWeekDates?: Record<string, Record<number, string>>;
   clearedFlags?: {
@@ -400,7 +400,6 @@ export interface AuraDataSnapshot {
     equipmentCleared?: boolean;
     bagCleared?: boolean;
     cartCleared?: boolean;
-    ambulanceCleared?: boolean;
   };
 }
 

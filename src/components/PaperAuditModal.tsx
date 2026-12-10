@@ -32,7 +32,7 @@ import { logAuditEvent } from '../services/auditLogger';
 interface PaperAuditModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialCategory?: 'bag' | 'cart' | 'ambulance' | 'drug' | string;
+  initialCategory?: 'bag' | 'cart' | 'drug' | string;
   isDarkMode?: boolean;
 }
 
@@ -52,7 +52,7 @@ export const PaperAuditModal: React.FC<PaperAuditModalProps> = ({
     reRenderData,
   } = useDataContext();
 
-  const [category, setCategory] = useState<'bag' | 'cart' | 'ambulance' | 'drug' | string>(initialCategory);
+  const [category, setCategory] = useState<'bag' | 'cart' | 'drug' | string>(initialCategory);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string>('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -311,7 +311,7 @@ export const PaperAuditModal: React.FC<PaperAuditModalProps> = ({
       exp: item.expDate || '-',
     }));
 
-    if (category === 'bag' || category === 'cart' || category === 'ambulance') {
+    if (category === 'bag' || category === 'cart') {
       addBatchItemsToChannel(activeChannelId, formattedItems, category);
       reRenderData();
     } else {
@@ -363,7 +363,7 @@ export const PaperAuditModal: React.FC<PaperAuditModalProps> = ({
       newQty: item.paperQty || '1',
     }));
 
-    if (category === 'bag' || category === 'cart' || category === 'ambulance') {
+    if (category === 'bag' || category === 'cart') {
       batchUpdateItemQuantities(activeChannelId, updates, category);
       reRenderData();
     }
@@ -436,7 +436,6 @@ export const PaperAuditModal: React.FC<PaperAuditModalProps> = ({
               {[
                 { id: 'bag', label: 'กระเป๋าฉุกเฉิน', icon: BriefcaseMedical },
                 { id: 'cart', label: 'รถฉุกเฉิน (Crash Cart)', icon: Truck },
-                { id: 'ambulance', label: 'รถพยาบาล (Ambulance)', icon: Truck },
                 { id: 'drug', label: 'คลังยาวิสัญญี', icon: Pill },
               ].map((c) => {
                 const IconComponent = c.icon;

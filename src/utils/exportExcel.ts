@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import { DrugItem, HaAuditLogEntry, ListConfig } from '../types';
+import { getBangkokTodayIso } from './dateUtils';
 
 export interface HaAuditExcelParams {
   channelName: string;
@@ -82,7 +83,7 @@ export function exportHaAuditExcel(params: HaAuditExcelParams): string {
   const wsDrugs = XLSX.utils.json_to_sheet(drugRows);
   XLSX.utils.book_append_sheet(wb, wsDrugs, 'Drugs Stock');
 
-  const fileName = `HA_JCI_Report_${params.channelName}_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  const fileName = `HA_JCI_Report_${params.channelName}_${getBangkokTodayIso()}.xlsx`;
   XLSX.writeFile(wb, fileName);
   return fileName;
 }
