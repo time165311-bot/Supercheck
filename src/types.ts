@@ -17,6 +17,10 @@ export interface User {
   last: string;
   avatar?: string;
   avatarUrl?: string | null;
+  lineUserId?: string;
+  pictureUrl?: string;
+  firebaseUid?: string;
+  authProvider?: 'google' | 'line';
   joinedWards?: WardChannel[];
   ringColor?: string;
 }
@@ -38,6 +42,9 @@ export interface WardMemberRecord {
   position?: string;
   email?: string | null;
   avatarUrl?: string | null;
+  lineUserId?: string;
+  firebaseUid?: string;
+  authProvider?: 'google' | 'line';
   isOnline?: boolean;
   lastSeen?: unknown;
   updatedAt?: string;
@@ -73,10 +80,12 @@ export interface EquipmentItem {
   unitText?: string;
   initialQtyText?: string;
   orderNumber?: string; // ลำดับตามทะเบียนครุภัณฑ์ (1-N)
+  orderNo?: string;     // ลำดับที่ (1-91)
   assetCode?: string;   // หมายเลขพัสดุ
   sapCode?: string;     // รหัสสินทรัพย์ SAP
   brandModel?: string;  // ยี่ห้อ / รุ่น / S/N
   status?: string;      // สถานะ ('ปกติ' | 'ส่งคืน' | 'ชำรุด' | 'เก็บสำรอง')
+  statusNote?: string;  // สถานะสำรวจ (เช่น ใช้งานได้, ส่งคืนแล้ว, รอตรวจสอบ/หาไม่พบ)
   isMarked?: boolean;   // มีรอยขีดฆ่า กากบาท หรือลายมือปากกากำกับ
 }
 
@@ -385,7 +394,7 @@ export interface PaperAuditResult {
   summaryText: string;
 }
 
-export interface AuraDataSnapshot {
+export interface WardDataSnapshot {
   id: string;
   label: string;
   createdAt: string;
@@ -401,18 +410,6 @@ export interface AuraDataSnapshot {
     bagCleared?: boolean;
     cartCleared?: boolean;
   };
-}
-
-export interface WardAiMemoryItem {
-  id: string;
-  wardId: string;
-  triggerPhrase: string;
-  meaning: string;
-  category?: string;
-  ruleType?: string;
-  createdBy?: string;
-  createdAt: string;
-  updatedAt: string;
 }
 
 export interface WardAppRules {
@@ -435,5 +432,5 @@ export interface WardSystemSnapshot {
   createdBy?: string;
   drugCount: number;
   equipmentCount: number;
-  snapshot: AuraDataSnapshot;
+  snapshot: WardDataSnapshot;
 }

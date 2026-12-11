@@ -164,7 +164,7 @@ function registerLayer(
  * Registers a UI layer (nested popup, modal, sub-view, or category view) into the unified hierarchical history stack.
  * Back navigation closes exactly one topmost layer at a time in strict priority order:
  * 1: Nested popups (date pickers, confirm dialogs, image lightboxes)
- * 2: Main modals (EditItemModal, AuraAssistant, NotificationModal, ProfileModal, SettingsModal, AdminCenterModal, Report PDF)
+ * 2: Main modals (EditItemModal, NotificationModal, ProfileModal, SettingsModal, AdminCenterModal, Report PDF)
  * 3: Sub-views inside a category (FloorMap selected room, Cloud drawer sub-view)
  * 4: Category views -> back to Dashboard home
  */

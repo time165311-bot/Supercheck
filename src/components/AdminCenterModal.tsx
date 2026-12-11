@@ -31,7 +31,7 @@ import {
 } from 'lucide-react';
 import { AnimatedModal } from './AnimatedModal';
 import {
-  AuraDataSnapshot,
+  WardDataSnapshot,
   CheckItemState,
   DrugItem,
   EquipmentItem,
@@ -54,7 +54,14 @@ import {
 } from '../services/firebase';
 import { testGasConnection } from '../services/api';
 import { PinProtectionState } from '../context/DataContext';
-import { GAS_SCRIPT_V5, ROOMS } from '../constants/initialData';
+import {
+  GAS_SCRIPT_V5,
+  ROOMS,
+  getActiveDefaultEquipmentMasterText,
+  parsePipeEquipmentMasterText,
+  buildDefaultEquipmentMasterItems,
+} from '../constants/initialData';
+import { formatAnyExpDisplayBE } from '../utils/dateUtils';
 import { compressImageForFirestore } from '../utils/helpers';
 import {
   DEFAULT_WARD_ID,
@@ -85,6 +92,13 @@ export interface MasterDataRowEdit {
   qtyText: string;
   expText: string;
   img?: string;
+  orderNo?: string;
+  assetCode?: string;
+  sapCode?: string;
+  spec?: string;
+  price?: string;
+  location?: string;
+  statusNote?: string;
   originalItem: DrugItem | EquipmentItem;
 }
 
@@ -95,6 +109,15 @@ export interface MasterDataBulkImportInput {
     name: string;
     qty: string;
     exp: string;
+    orderNo?: string;
+    assetCode?: string;
+    sapCode?: string;
+    spec?: string;
+    price?: string;
+    location?: string;
+    statusNote?: string;
+    status?: string;
+    roomId?: string;
   }>;
 }
 
@@ -132,7 +155,7 @@ interface AdminCenterModalProps {
   ) => Promise<{ ok: boolean; error?: string }>;
   wardSnapshots: WardSystemSnapshot[];
   onCaptureSnapshot: (label: string) => Promise<WardSystemSnapshot | void> | void;
-  onRestoreSnapshot: (snapshot: AuraDataSnapshot) => Promise<boolean>;
+  onRestoreSnapshot: (snapshot: WardDataSnapshot) => Promise<boolean>;
   superAdminToken: string | null;
   pinConfig: PinProtectionState;
   trashItems: TrashItemRecord[];
@@ -167,6 +190,9 @@ interface AdminCenterModalProps {
   onImportBackupJson: (payload: WardBackupPayload) => Promise<{ ok: boolean; message: string }>;
   onResetBagToStandard22?: () => Promise<{ ok: boolean; error?: string; deletedCount?: number; writtenCount?: number; offlineFallback?: boolean }>;
   onResetCartToStandard44?: () => Promise<{ ok: boolean; error?: string; deletedCount?: number; writtenCount?: number; offlineFallback?: boolean }>;
+  onResetEquipmentToStandard?: (
+    customMasterText?: string
+  ) => Promise<{ ok: boolean; error?: string; deletedCount?: number; writtenCount?: number; offlineFallback?: boolean }>;
   onUsersChange?: (updatedUsers: User[]) => void;
   onUpdateRole?: (userId: string, role: Role, targetUser?: User) => void;
   wardMembers?: WardMemberRecord[];
@@ -207,19 +233,39 @@ function formatThaiTimestamp(iso?: string): string {
   });
 }
 
-function parseBulkLines(rawText: string): Array<{ name: string; qty: string; exp: string }> {
+function parseBulkLines(
+  rawText: string
+): MasterDataBulkImportInput['items'] {
+  if (rawText.includes('|')) {
+    return parsePipeEquipmentMasterText(rawText).map((item) => ({
+      name: item.name,
+      qty: String(item.qty || '1'),
+      exp: String(item.exp || ''),
+      orderNo: item.orderNo,
+      assetCode: item.assetCode,
+      sapCode: item.sapCode,
+      spec: item.spec,
+      price: item.price,
+      location: item.location,
+      statusNote: item.statusNote,
+      status: item.status,
+      roomId: item.roomId,
+    }));
+  }
   const lines = rawText
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-  return lines.map((line) => {
-    const sep = line.includes('\t') ? '\t' : ',';
-    const parts = line.split(sep).map((p) => p.trim());
-    const name = parts[0] || '';
-    const qty = parts[1] || '1';
-    const exp = parts[2] || '';
-    return { name, qty, exp };
-  }).filter((it) => Boolean(it.name));
+  return lines
+    .map((line) => {
+      const sep = line.includes('\t') ? '\t' : ',';
+      const parts = line.split(sep).map((p) => p.trim());
+      const name = parts[0] || '';
+      const qty = parts[1] || '1';
+      const exp = parts[2] || '';
+      return { name, qty, exp };
+    })
+    .filter((it) => Boolean(it.name));
 }
 
 export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
@@ -257,6 +303,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   emergencyWeekDates,
   onResetBagToStandard22,
   onResetCartToStandard44,
+  onResetEquipmentToStandard,
   onUsersChange,
   onUpdateRole,
   wardMembers = [],
@@ -370,6 +417,13 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   const [confirmResetCart, setConfirmResetCart] = useState(false);
   const [resettingCart, setResettingCart] = useState(false);
   const [cartResetFeedback, setCartResetFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [confirmResetEquipment, setConfirmResetEquipment] = useState(false);
+  const [resettingEquipment, setResettingEquipment] = useState(false);
+  const [eqResetFeedback, setEqResetFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [showMasterEqEditor, setShowMasterEqEditor] = useState(false);
+  const [draftMasterEqText, setDraftMasterEqText] = useState<string>(() =>
+    getActiveDefaultEquipmentMasterText()
+  );
   const [systemBanner, setSystemBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
@@ -467,6 +521,13 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
           qtyText: String(it.qty ?? it.unitText ?? '1'),
           expText: String(it.exp ?? ''),
           img: it.img || undefined,
+          orderNo: it.orderNo || it.orderNumber || it.no,
+          assetCode: it.assetCode || it.code,
+          sapCode: it.sapCode || it.sap,
+          spec: it.spec,
+          price: it.price,
+          location: it.location,
+          statusNote: it.statusNote || it.note,
           originalItem: it,
         });
       });
@@ -487,7 +548,13 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
         return (
           row.name.toLowerCase().includes(q) ||
           roomLabel.toLowerCase().includes(q) ||
-          row.expText.toLowerCase().includes(q)
+          row.expText.toLowerCase().includes(q) ||
+          (row.orderNo || '').toLowerCase().includes(q) ||
+          (row.assetCode || '').toLowerCase().includes(q) ||
+          (row.sapCode || '').toLowerCase().includes(q) ||
+          (row.spec || '').toLowerCase().includes(q) ||
+          (row.location || '').toLowerCase().includes(q) ||
+          (row.statusNote || '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -556,6 +623,9 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
       setConfirmRemoveMemberUid(null);
       setConfirmRestoreSnapId(null);
       setConfirmResetBag(false);
+      setConfirmResetCart(false);
+      setConfirmResetEquipment(false);
+      setDraftMasterEqText(getActiveDefaultEquipmentMasterText());
     }
   }, [isOpen, wardAppRules, sheetUrl, apiUrl]);
 
@@ -919,17 +989,20 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
     try {
       const wb = XLSX.utils.book_new();
 
-      const drugRows = (drugs || []).map((d, idx) => ({
-        ลำดับ: idx + 1,
-        ID: d.id,
-        ชื่อยา: d.name,
-        หมวดหมู่: d.category,
-        คงเหลือ: Number(d.remaining ?? 0),
-        ขั้นต่ำ: Number(d.minStock ?? 0),
-        หน่วย: d.unit || 'ชิ้น',
-        EXP: d.expDate || d.exp || '',
-        หมายเหตุ: d.note || '',
-      }));
+      const drugRows = (drugs || []).map((d, idx) => {
+        const rawExp = d.expDate || d.exp || '';
+        return {
+          ลำดับ: idx + 1,
+          ID: d.id,
+          ชื่อยา: d.name,
+          หมวดหมู่: d.category,
+          คงเหลือ: Number(d.remaining ?? 0),
+          ขั้นต่ำ: Number(d.minStock ?? 0),
+          หน่วย: d.unit || 'ชิ้น',
+          EXP: formatAnyExpDisplayBE(rawExp) || rawExp,
+          หมายเหตุ: d.note || '',
+        };
+      });
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(drugRows), 'คลังยา');
 
       (['bag', 'cart'] as const).forEach((cat) => {
@@ -942,7 +1015,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
               กลุ่ม: gName,
               ชื่อรายการ: it.name,
               จำนวน: it.qty ?? it.unitText ?? '1',
-              EXP: it.exp || '',
+              EXP: formatAnyExpDisplayBE(it.exp) || it.exp || '',
               หมายเหตุ: it.note || '',
             });
           });
@@ -954,12 +1027,18 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
       Object.entries(equipment || {}).forEach(([roomId, items]) => {
         (items || []).forEach((it) => {
           roomRows.push({
+            ลำดับ: it.orderNo || it.orderNumber || it.no || '',
             ID: it.id || '',
             ห้อง: roomId,
+            หมายเลขพัสดุ: it.assetCode || it.code || '',
+            รหัสSAP: it.sapCode || it.sap || '',
             ชื่อครุภัณฑ์: it.name,
+            สเปก: it.spec || '',
+            ราคา: it.price || '',
+            สถานที่ตั้งจริง: it.location || '',
+            สถานะสำรวจ: it.statusNote || it.note || it.status || '',
             จำนวน: it.qty ?? it.unitText ?? '1',
-            EXP: it.exp || '',
-            รหัสครุภัณฑ์: it.code || '',
+            EXP: formatAnyExpDisplayBE(it.exp) || it.exp || '',
           });
         });
       });
@@ -1359,7 +1438,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                   value={bulkRawText}
                   onChange={(e) => setBulkRawText(e.target.value)}
                   placeholder={
-                    'ตัวอย่าง (วางจาก Excel หรือพิมพ์ทีละบรรทัด):\nAdrenaline 1 mg/ml, 10, 2027-08-31\nAtropine 0.6 mg/ml, 5, 2027-05-15\nAmbu bag Adult, 1'
+                    'รองรับทั้ง Excel/CSV (ชื่อ, จำนวน, วันหมดอายุ)\nหรือรูปแบบครุภัณฑ์ 91 รายการ:\n1. เครื่องดมยาครบชุด | พัสดุ: ... | SAP: - | สเปก: ... | ราคา: ... | ที่ตั้ง: OR1 | สถานะ: ใช้งานได้'
                   }
                   className={`w-full px-3 py-2 rounded-lg border text-xs font-mono outline-none ${
                     isDark
@@ -1514,7 +1593,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                             </label>
                           </td>
 
-                          {/* Name inline input */}
+                          {/* Name inline input + room equipment 8-field sub-line */}
                           <td className="py-1.5 px-2">
                             <input
                               type="text"
@@ -1527,6 +1606,20 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                                   : 'bg-transparent border-transparent focus:border-blue-500 focus:bg-white text-slate-900'
                               }`}
                             />
+                            {row.categoryType === 'room' &&
+                              (row.orderNo || row.assetCode || row.sapCode || row.location || row.statusNote) && (
+                                <div className={`px-2 text-[10px] truncate max-w-[260px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                  {[
+                                    row.orderNo ? `#${row.orderNo}` : null,
+                                    row.assetCode && row.assetCode !== '-' ? row.assetCode : null,
+                                    row.sapCode && row.sapCode !== '-' ? `SAP:${row.sapCode}` : null,
+                                    row.location,
+                                    row.statusNote,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </div>
+                              )}
                           </td>
 
                           {/* Category & Group badge */}
@@ -1565,7 +1658,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                             <input
                               type="text"
                               value={curExp}
-                              placeholder="YYYY-MM-DD"
+                              placeholder="วว/ดด/พ.ศ."
                               onChange={(e) => stageRowEdit(row, { expText: e.target.value })}
                               className={`w-full min-w-[122px] px-2 py-1 rounded border text-xs tabular-nums outline-none ${
                                 isDark
@@ -1573,6 +1666,11 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                                   : 'bg-white border-slate-200 focus:border-blue-500 text-slate-900'
                               }`}
                             />
+                            {curExp && (
+                              <div className={`text-[10px] px-1 mt-0.5 tabular-nums ${isDark ? 'text-blue-300' : 'text-blue-600'}`}>
+                                พ.ศ.: {formatAnyExpDisplayBE(curExp) || curExp}
+                              </div>
+                            )}
                           </td>
 
                           {/* Quick Delete */}
@@ -2251,7 +2349,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                 {
                   key: 'lockStaffDeleteItems' as const,
                   title: 'ล็อกการลบรายการอุปกรณ์และยาของเจ้าหน้าที่',
-                  desc: 'ซ่อนปุ่มลบรายการและบล็อกคำสั่งลบบน Aura Assistant',
+                  desc: 'ซ่อนปุ่มลบรายการและปิดการใช้งานคำสั่งลบสำหรับเจ้าหน้าที่',
                   value: wardPermissionLocks.lockStaffDeleteItems,
                 },
                 {
@@ -3030,6 +3128,127 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                   </p>
                 )}
               </div>
+
+              {/* Default Equipment Master (91 รายการ) & Atomic Load */}
+              {(() => {
+                const parsedMasterItems = buildDefaultEquipmentMasterItems(draftMasterEqText);
+                return (
+                  <div
+                    className={`p-3.5 rounded-xl border space-y-2.5 lg:col-span-2 ${
+                      isDark ? 'bg-indigo-950/20 border-indigo-500/30' : 'bg-indigo-50/60 border-indigo-200'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                          ชุดข้อมูลครุภัณฑ์มาตรฐาน (Default Equipment Master) · คลินิกงานบริการผู้ป่วยในวิสัญญี
+                        </p>
+                        <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                          เก็บในชุดตั้งต้นปัจจุบัน <b>{parsedMasterItems.length}</b> รายการ — บันทึก Snapshot อัตโนมัติก่อนโหลดลงห้อง {wardId}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setShowMasterEqEditor((prev) => !prev)}
+                          className={`px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${
+                            isDark
+                              ? 'border-white/15 bg-white/5 hover:bg-white/10 text-slate-200'
+                              : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700'
+                          }`}
+                        >
+                          {showMasterEqEditor ? 'ซ่อนตัวแก้ไข 91 รายการ' : 'แก้ไข / วางรายการ (91 รายการ)'}
+                        </button>
+                        {confirmResetEquipment ? (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={resettingEquipment || !onResetEquipmentToStandard || parsedMasterItems.length === 0}
+                              onClick={async () => {
+                                if (!onResetEquipmentToStandard) return;
+                                setResettingEquipment(true);
+                                setEqResetFeedback(null);
+                                setSystemBanner(null);
+                                try {
+                                  const res = await onResetEquipmentToStandard(draftMasterEqText);
+                                  const msg = res.ok
+                                    ? res.offlineFallback
+                                      ? `โหลดครุภัณฑ์มาตรฐาน ${res.writtenCount ?? parsedMasterItems.length} รายการลง Offline Cache ในเครื่องเรียบร้อยแล้ว`
+                                      : `โหลดครุภัณฑ์มาตรฐาน ${res.writtenCount ?? parsedMasterItems.length} รายการเรียบร้อยแล้ว (ลบชุดเก่า ${res.deletedCount ?? 0} รายการ)`
+                                    : res.error || 'ไม่สามารถโหลดข้อมูลครุภัณฑ์มาตรฐานได้';
+                                  setEqResetFeedback({ type: res.ok ? 'ok' : 'err', text: msg });
+                                  setSystemBanner({ type: res.ok ? 'ok' : 'err', text: msg });
+                                } catch (err: any) {
+                                  const msg = err?.message || 'เกิดข้อผิดพลาดในการโหลดข้อมูลครุภัณฑ์มาตรฐาน';
+                                  setEqResetFeedback({ type: 'err', text: msg });
+                                  setSystemBanner({ type: 'err', text: msg });
+                                } finally {
+                                  setResettingEquipment(false);
+                                  setConfirmResetEquipment(false);
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                            >
+                              {resettingEquipment ? 'กำลังเขียน...' : 'ยืนยันโหลด'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmResetEquipment(false)}
+                              className="px-2 py-1.5 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                            >
+                              ยกเลิก
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!onResetEquipmentToStandard || parsedMasterItems.length === 0}
+                            onClick={() => setConfirmResetEquipment(true)}
+                            className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                          >
+                            โหลดข้อมูลครุภัณฑ์มาตรฐาน (91 รายการ)
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {showMasterEqEditor && (
+                      <div className="space-y-2 pt-1">
+                        <textarea
+                          rows={6}
+                          value={draftMasterEqText}
+                          onChange={(e) => setDraftMasterEqText(e.target.value)}
+                          placeholder="1. เครื่องดมยาครบชุด | พัสดุ: ... | SAP: - | สเปก: ... | ราคา: ... | ที่ตั้ง: ตึก 15 ชั้น 3 ห้อง 320-2 | สถานะ: ส่งคืน 25/8/66"
+                          className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none ${
+                            isDark
+                              ? 'bg-black/40 border-white/15 text-white focus:border-indigo-400'
+                              : 'bg-white border-slate-300 text-slate-900 focus:border-indigo-500'
+                          }`}
+                        />
+                        <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          ตรวจพบ <b>{parsedMasterItems.length}</b> รายการจากข้อความด้านบน (เมื่อกด &quot;โหลดข้อมูลครุภัณฑ์มาตรฐาน (91 รายการ)&quot; ระบบจะบันทึกชุดมาตรฐานนี้ไว้และอัปเดตลงห้องปัจจุบันทันที)
+                        </p>
+                      </div>
+                    )}
+
+                    {eqResetFeedback && (
+                      <p
+                        className={`text-[11px] font-medium px-2.5 py-1.5 rounded-lg ${
+                          eqResetFeedback.type === 'ok'
+                            ? isDark
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-emerald-50 text-emerald-700'
+                            : isDark
+                            ? 'bg-rose-500/15 text-rose-300'
+                            : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {eqResetFeedback.text}
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* JSON & Excel Export / Import */}
               <div className={`border rounded-xl p-4 space-y-2.5 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>

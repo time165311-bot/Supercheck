@@ -20,7 +20,7 @@ import {
   WardMemberRole,
   WardAppRules,
   WardSystemSnapshot,
-  AuraDataSnapshot,
+  WardDataSnapshot,
 } from '../types';
 import {
   auth,
@@ -50,6 +50,9 @@ import {
   migrateWardCodeInFirebase,
   saveWardMemberRole,
   getIsQuotaExceeded,
+  resolveCanonicalUid,
+  getStoredLineProfile,
+  isAuthorizedMemberSession,
 } from '../services/firebase';
 import { getChannelStorageKeys } from '../utils/helpers';
 import { logAuditEvent } from '../services/auditLogger';
@@ -233,7 +236,7 @@ export interface DataContextType {
   ) => Promise<{ ok: boolean; error?: string }>;
   wardSnapshots: WardSystemSnapshot[];
   recordWardSnapshot: (
-    snap: AuraDataSnapshot,
+    snap: WardDataSnapshot,
     createdBy?: string
   ) => Promise<WardSystemSnapshot>;
   removeWardSnapshot: (id: string) => Promise<void>;
@@ -307,33 +310,38 @@ function buildEmptyListsSkeleton(): Record<'bag' | 'cart' | string, ListConfig> 
 }
 
 export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [currentAuthUid, setCurrentAuthUid] = useState<string | null>(() => auth.currentUser?.uid || null);
+  const initialCanonicalUid = isAuthorizedMemberSession(auth.currentUser)
+    ? resolveCanonicalUid(auth.currentUser?.uid) || null
+    : null;
+  const initialLineProfile = getStoredLineProfile();
+  const [currentAuthUid, setCurrentAuthUid] = useState<string | null>(initialCanonicalUid);
 
   // Strict UID-isolated personal operator profile (loaded from Firestore / UID-scoped cache)
   const [userProfile, setUserProfileState] = useState<User | null>(() => {
-    const uid = auth.currentUser?.uid;
-    return uid ? getCachedUserProfileForUid(uid) : null;
+    return initialCanonicalUid ? getCachedUserProfileForUid(initialCanonicalUid) : null;
   });
   const [userName, setUserNameState] = useState<string>(() => {
-    const uid = auth.currentUser?.uid;
-    const cached = uid ? getCachedUserProfileForUid(uid) : null;
-    return cached?.displayName || cached?.name || auth.currentUser?.displayName || '';
+    const cached = initialCanonicalUid ? getCachedUserProfileForUid(initialCanonicalUid) : null;
+    return (
+      cached?.displayName ||
+      cached?.name ||
+      (auth.currentUser?.isAnonymous ? initialLineProfile?.displayName : auth.currentUser?.displayName) ||
+      ''
+    );
   });
   const [userPosition, setUserPositionState] = useState<string>(() => {
-    const uid = auth.currentUser?.uid;
-    const cached = uid ? getCachedUserProfileForUid(uid) : null;
+    const cached = initialCanonicalUid ? getCachedUserProfileForUid(initialCanonicalUid) : null;
     return cached?.position || 'พยาบาลวิสัญญี';
   });
 
   // Known ward codes strictly isolated per UID (never pre-populates ANES-MASTER for new accounts)
   const [channels, setChannels] = useState<WardChannel[]>(() => {
-    const uid = auth.currentUser?.uid;
-    return uid ? normalizeUidWardList(getKnownWardsForUid(uid)) : [];
+    return initialCanonicalUid ? normalizeUidWardList(getKnownWardsForUid(initialCanonicalUid)) : [];
   });
 
   // Active workspace scope ID (personal or selected ward; empty until user authenticates)
   const [activeChannelId, setActiveChannelIdState] = useState<string>(() => {
-    if (!auth.currentUser?.uid) return '';
+    if (!initialCanonicalUid) return '';
     return getActiveWardIdFromStorage();
   });
   const [wardSyncReady, setWardSyncReady] = useState<boolean>(false);
@@ -342,7 +350,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [wardMembers, setWardMembers] = useState<WardMemberRecord[]>([]);
 
   const [channelData, setChannelData] = useState<ChannelData>(() => {
-    const initialWardId = auth.currentUser?.uid ? getActiveWardIdFromStorage() : '';
+    const initialWardId = initialCanonicalUid ? getActiveWardIdFromStorage() : '';
     if (!initialWardId) {
       return {
         lists: buildEmptyListsSkeleton(),
@@ -495,10 +503,12 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     };
   }, [flushLocalStoragePersist, flushPendingRemotePatch]);
 
-  // Sync DataContext strictly with Firebase Auth UID transitions
+  // Sync DataContext strictly with canonical Firebase/LINE UID transitions
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
-      const uid = fbUser?.uid || null;
+    const applyAuthUser = (fbUser: import('firebase/auth').User | null) => {
+      const validSession = isAuthorizedMemberSession(fbUser);
+      const line = getStoredLineProfile();
+      const uid = validSession ? resolveCanonicalUid(fbUser?.uid) || null : null;
       setCurrentAuthUid(uid);
       if (!uid) {
         setChannels([]);
@@ -514,14 +524,19 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const uidWards = normalizeUidWardList(getKnownWardsForUid(uid));
       setChannels(uidWards);
 
+      const fallbackDisplayName =
+        (fbUser?.isAnonymous ? line?.displayName : fbUser?.displayName) ||
+        fbUser?.email?.split('@')[0] ||
+        '';
+
       const cached = getCachedUserProfileForUid(uid);
       if (cached) {
         setUserProfileState(cached);
-        setUserNameState(cached.displayName || cached.name || fbUser?.displayName || '');
+        setUserNameState(cached.displayName || cached.name || fallbackDisplayName);
         setUserPositionState(cached.position || 'พยาบาลวิสัญญี');
       } else {
         setUserProfileState(null);
-        setUserNameState(fbUser?.displayName || fbUser?.email?.split('@')[0] || '');
+        setUserNameState(fallbackDisplayName);
         setUserPositionState('พยาบาลวิสัญญี');
       }
 
@@ -529,9 +544,22 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (activeFromStorage) {
         setActiveChannelIdState(activeFromStorage);
       }
-    });
+    };
 
-    return () => unsubscribe();
+    const unsubscribe = onAuthStateChanged(auth, applyAuthUser);
+    const onLineAuthUpdated = () => {
+      applyAuthUser(auth.currentUser);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('line_auth_updated', onLineAuthUpdated);
+    }
+
+    return () => {
+      unsubscribe();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('line_auth_updated', onLineAuthUpdated);
+      }
+    };
   }, []);
 
   // Listen to UID ward list & profile updates dispatched by useAuth / SettingsModal
@@ -1132,7 +1160,9 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         });
       }
 
-      const uid = auth.currentUser?.uid || currentAuthUid;
+      const uid =
+        currentAuthUid ||
+        (isAuthorizedMemberSession(auth.currentUser) ? resolveCanonicalUid(auth.currentUser?.uid) : '');
       if (!isPersonal && uid) {
         setChannels((prev) => {
           const hasWard = prev.some((c) => resolveWardId(c.id) === targetWardId);
@@ -1196,7 +1226,9 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     const nextChannels = normalizeUidWardList([...channels, newChan]);
     setChannels(nextChannels);
-    const uid = auth.currentUser?.uid || currentAuthUid;
+    const uid =
+      currentAuthUid ||
+      (isAuthorizedMemberSession(auth.currentUser) ? resolveCanonicalUid(auth.currentUser?.uid) : '');
     if (uid) {
       saveKnownWardsForUid(uid, nextChannels);
       void saveJoinedWardsToFirebase(nextChannels, {
@@ -1245,7 +1277,9 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       channels.filter((c) => resolveWardId(c.id) !== resolved)
     );
     setChannels(nextChannels);
-    const uid = auth.currentUser?.uid || currentAuthUid;
+    const uid =
+      currentAuthUid ||
+      (isAuthorizedMemberSession(auth.currentUser) ? resolveCanonicalUid(auth.currentUser?.uid) : '');
     if (uid) {
       saveKnownWardsForUid(uid, nextChannels);
       void saveJoinedWardsToFirebase(nextChannels, {
@@ -1280,7 +1314,9 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       resolveWardId(c.id) === resolved ? { ...c, name: trimmed } : c
     );
     setChannels(nextChannels);
-    const uid = auth.currentUser?.uid || currentAuthUid;
+    const uid =
+      currentAuthUid ||
+      (isAuthorizedMemberSession(auth.currentUser) ? resolveCanonicalUid(auth.currentUser?.uid) : '');
     if (uid) {
       saveKnownWardsForUid(uid, nextChannels);
       void saveJoinedWardsToFirebase(nextChannels, {
@@ -1378,11 +1414,14 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         };
       }
 
-      const uid = auth.currentUser?.uid || currentAuthUid;
+      const uid =
+        currentAuthUid ||
+        (isAuthorizedMemberSession(auth.currentUser) ? resolveCanonicalUid(auth.currentUser?.uid) : '');
       if (uid) {
         await saveWardMemberRole(targetCode, uid, 'admin', {
-          displayName: userName || auth.currentUser?.displayName || 'Admin',
-          email: auth.currentUser?.email || null,
+          displayName:
+            userName || getStoredLineProfile()?.displayName || auth.currentUser?.displayName || 'Admin',
+          email: null,
           avatarUrl: userProfile?.avatarUrl ?? userProfile?.avatar ?? null,
         }).catch(() => false);
       }
@@ -1527,7 +1566,6 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             [getChannelWeekDatesKey(resolvedOld), getChannelWeekDatesKey(resolvedNew)],
             [oldKeys.EQ, newKeys.EQ],
             [oldKeys.DRUGS, newKeys.DRUGS],
-            [oldKeys.CHAT_HISTORY, newKeys.CHAT_HISTORY],
             [
               resolvedOld === DEFAULT_WARD_ID
                 ? 'anesthesia_cleared_flags'
@@ -1559,7 +1597,9 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         createdAt: oldChan?.createdAt || new Date().toISOString(),
       };
 
-      const uid = auth.currentUser?.uid || currentAuthUid;
+      const uid =
+        currentAuthUid ||
+        (isAuthorizedMemberSession(auth.currentUser) ? resolveCanonicalUid(auth.currentUser?.uid) : '');
       const hasOldInList = channels.some((c) => resolveWardId(c.id) === resolvedOld);
       const nextChannels = normalizeUidWardList(
         hasOldInList
@@ -2238,7 +2278,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, [activeChannelId, canAccessAdmin]);
 
   const recordWardSnapshot = useCallback(
-    async (snap: AuraDataSnapshot, createdBy?: string): Promise<WardSystemSnapshot> => {
+    async (snap: WardDataSnapshot, createdBy?: string): Promise<WardSystemSnapshot> => {
       const wardId = resolveWardId(snap.channelId || activeChannelId);
       const storageKey = `anesthesia_ward_snapshots_${wardId}`;
 
@@ -2378,8 +2418,13 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     position: string,
     avatar?: string
   ): Promise<User> => {
-    const uid = auth.currentUser?.uid || currentAuthUid || '';
-    const trimmedName = name.trim() || auth.currentUser?.displayName || 'เจ้าหน้าที่วิสัญญี';
+    const uid =
+      currentAuthUid ||
+      (isAuthorizedMemberSession(auth.currentUser) ? resolveCanonicalUid(auth.currentUser?.uid) : '') ||
+      '';
+    const storedLine = auth.currentUser?.isAnonymous ? getStoredLineProfile() : null;
+    const trimmedName =
+      name.trim() || storedLine?.displayName || auth.currentUser?.displayName || 'เจ้าหน้าที่วิสัญญี';
     const trimmedPos = position.trim() || 'พยาบาลวิสัญญี';
     const nextAvatar = avatar !== undefined ? avatar : userProfile?.avatarUrl ?? userProfile?.avatar ?? null;
 
@@ -2387,7 +2432,16 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       ...(userProfile || {
         id: uid || 'local_operator',
         uid: uid || undefined,
-        email: auth.currentUser?.email || undefined,
+        ...(storedLine?.userId
+          ? {
+              lineUserId: storedLine.userId,
+              authProvider: 'line' as const,
+            }
+          : {
+              email: auth.currentUser?.email || undefined,
+              authProvider: 'google' as const,
+            }),
+        firebaseUid: auth.currentUser?.uid,
         username: (auth.currentUser?.email || uid || 'staff').split('@')[0],
         role: 'user',
         active: true,
@@ -2482,9 +2536,16 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 export const useDataContext = (): DataContextType => {
   const context = useContext(DataContext);
   if (!context) {
-    const uid = auth.currentUser?.uid || '';
+    const uid = isAuthorizedMemberSession(auth.currentUser)
+      ? resolveCanonicalUid(auth.currentUser?.uid)
+      : '';
     const cached = uid ? getCachedUserProfileForUid(uid) : null;
-    const fallbackName = cached?.displayName || cached?.name || auth.currentUser?.displayName || '';
+    const line = getStoredLineProfile();
+    const fallbackName =
+      cached?.displayName ||
+      cached?.name ||
+      (auth.currentUser?.isAnonymous ? line?.displayName : auth.currentUser?.displayName) ||
+      '';
     const fallbackPos = cached?.position || 'พยาบาลวิสัญญี';
     return {
       userName: fallbackName,

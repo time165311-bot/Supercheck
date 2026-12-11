@@ -1,12 +1,14 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { User as FirebaseAuthUser } from 'firebase/auth';
-import { Loader2, LogOut, Moon, Sun } from 'lucide-react';
+import { Loader2, Moon, Sun } from 'lucide-react';
+import type { LineProfilePayload } from '../services/firebase';
 import { sanitizeWardCode } from '../utils/wardUtils';
 
 interface LoginScreenProps {
   theme: 'light' | 'dark';
   onToggleTheme?: () => void;
   firebaseUser: FirebaseAuthUser | null;
+  lineProfile?: LineProfilePayload | null;
   savedProfile?: {
     displayName?: string;
     position?: string;
@@ -16,6 +18,7 @@ interface LoginScreenProps {
   isAdmin?: boolean;
   initialWardCode?: string;
   onGoogleSignIn: () => Promise<FirebaseAuthUser | null>;
+  onLineSignIn?: (profile: LineProfilePayload) => Promise<FirebaseAuthUser | null>;
   onConfirmWorkspace: (params: {
     name: string;
     position: string;
@@ -48,14 +51,36 @@ const GoogleGLogo: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }
   </svg>
 );
 
+const LineLogo: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+    <path
+      fill="#FFFFFF"
+      d="M19.365 9.863c.349 0 .63.285.63.631 0 .345-.281.63-.63.63H17.61v1.125h1.755c.349 0 .63.283.63.63 0 .344-.281.629-.63.629h-2.386c-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.63-.63h2.386c.346 0 .627.285.627.63 0 .349-.281.63-.63.63H17.61v1.125h1.755zm-3.855 3.016c0 .27-.174.51-.432.596-.064.021-.133.031-.199.031-.211 0-.391-.09-.51-.25l-2.443-3.317v2.94c0 .344-.279.629-.631.629-.346 0-.626-.285-.626-.629V8.108c0-.27.173-.51.43-.595.06-.023.136-.033.194-.033.195 0 .375.104.495.254l2.462 3.33V8.108c0-.345.282-.63.63-.63.345 0 .63.285.63.63v4.771zm-5.741 0c0 .344-.282.629-.631.629-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.63-.63.346 0 .628.285.628.63v4.771zm-2.466.629H4.917c-.345 0-.63-.285-.63-.629V8.108c0-.345.285-.63.63-.63.348 0 .63.285.63.63v4.141h1.756c.348 0 .629.283.629.63 0 .344-.282.629-.629.629M24 10.314C24 4.943 18.615.572 12 .572S0 4.943 0 10.314c0 4.811 4.27 8.842 10.035 9.608.391.082.923.258 1.058.59.12.301.079.766.038 1.08l-.164 1.02c-.045.301-.24 1.186 1.049.645 1.291-.539 6.916-4.078 9.436-6.975C23.176 14.393 24 12.458 24 10.314"
+    />
+  </svg>
+);
+
+function decodeBase64UrlUtf8(input: string): string {
+  const b64 = input.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+  const binary = atob(b64 + pad);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   theme,
   onToggleTheme,
   firebaseUser,
+  lineProfile = null,
   savedProfile = null,
   authReady,
   isAdmin = false,
   onGoogleSignIn,
+  onLineSignIn,
   onConfirmWorkspace,
   onSwitchGoogleAccount,
   authLoading = false,
@@ -64,23 +89,167 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const isDark = theme === 'dark';
   const [wardCode, setWardCode] = useState('');
   const [formError, setFormError] = useState('');
+  const [lineError, setLineError] = useState('');
+  const [lineLoading, setLineLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const popupRef = useRef<Window | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+
+  const isLineActive = Boolean(firebaseUser?.isAnonymous && lineProfile?.userId);
+  const hasAuthenticatedAccount = Boolean(
+    firebaseUser && (!firebaseUser.isAnonymous || Boolean(lineProfile?.userId))
+  );
 
   const effectiveDisplayName =
     savedProfile?.displayName?.trim() ||
+    (isLineActive ? lineProfile?.displayName?.trim() : undefined) ||
     firebaseUser?.displayName?.trim() ||
     firebaseUser?.email?.split('@')[0] ||
     'เจ้าหน้าที่วิสัญญี';
   const effectivePosition =
-    savedProfile?.position?.trim() || (isAdmin ? 'หัวหน้าพยาบาลวิสัญญี' : 'พยาบาลวิสัญญี');
+    savedProfile?.position?.trim() ||
+    (!isLineActive && isAdmin ? 'หัวหน้าพยาบาลวิสัญญี' : 'พยาบาลวิสัญญี');
   const effectiveAvatar =
-    savedProfile?.avatarUrl !== undefined ? savedProfile.avatarUrl : firebaseUser?.photoURL || null;
+    savedProfile?.avatarUrl !== undefined
+      ? savedProfile.avatarUrl
+      : (isLineActive ? lineProfile?.pictureUrl : undefined) || firebaseUser?.photoURL || null;
+
+  const stopPopupPoll = () => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    popupRef.current = null;
+  };
+
+  const completeLineProfileSignIn = async (profile: LineProfilePayload) => {
+    setLineError('');
+    setLineLoading(true);
+    try {
+      if (onLineSignIn) {
+        await onLineSignIn(profile);
+      }
+    } catch (err: any) {
+      setLineError(err?.message || 'ไม่สามารถเชื่อมต่อ LINE กับระบบได้');
+    } finally {
+      setLineLoading(false);
+    }
+  };
+
+  // Handle redirect-mode URL hash (#line_profile=... or #line_auth_error=...) on mount
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const rawHash = window.location.hash || '';
+    if (!rawHash.includes('line_profile=') && !rawHash.includes('line_auth_error=')) {
+      return;
+    }
+
+    const params = new URLSearchParams(rawHash.replace(/^#/, ''));
+    const encodedProfile = params.get('line_profile');
+    const hashErr = params.get('line_auth_error');
+
+    const cleanUrl = `${window.location.pathname}${window.location.search}`;
+    window.history.replaceState(null, '', cleanUrl);
+
+    if (hashErr) {
+      setLineError(hashErr);
+      return;
+    }
+
+    if (encodedProfile) {
+      try {
+        const parsed = JSON.parse(decodeBase64UrlUtf8(encodedProfile)) as LineProfilePayload;
+        if (parsed?.userId) {
+          void completeLineProfileSignIn(parsed);
+        } else {
+          setLineError('ข้อมูลโปรไฟล์ LINE ไม่สมบูรณ์');
+        }
+      } catch {
+        setLineError('ไม่สามารถอ่านข้อมูลการเข้าสู่ระบบจาก LINE ได้');
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Listen to postMessage from LINE OAuth popup window
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as
+        | { type?: string; profile?: LineProfilePayload; message?: string }
+        | undefined;
+      if (!data || typeof data !== 'object') return;
+
+      if (data.type === 'LINE_AUTH_SUCCESS' && data.profile?.userId) {
+        stopPopupPoll();
+        void completeLineProfileSignIn(data.profile);
+      } else if (data.type === 'LINE_AUTH_ERROR') {
+        stopPopupPoll();
+        setLineLoading(false);
+        setLineError(data.message || 'การเข้าสู่ระบบด้วย LINE ถูกยกเลิกหรือไม่สำเร็จ');
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      stopPopupPoll();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onLineSignIn]);
+
+  const handleLineLoginClick = () => {
+    setLineError('');
+    setFormError('');
+    setLineLoading(true);
+
+    const width = 460;
+    const height = 680;
+    const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
+    const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
+
+    const popup = window.open(
+      '/api/auth/line/login?mode=popup',
+      'line_oauth_login',
+      `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`
+    );
+
+    if (!popup || popup.closed || typeof popup.closed === 'undefined') {
+      // Redirect fallback when popup is blocked (e.g. mobile in-app browser)
+      window.location.assign('/api/auth/line/login?mode=redirect');
+      return;
+    }
+
+    popupRef.current = popup;
+    stopPopupPoll();
+    popupRef.current = popup;
+
+    pollTimerRef.current = window.setInterval(() => {
+      if (!popupRef.current || popupRef.current.closed) {
+        stopPopupPoll();
+        void fetch('/api/auth/line/me', { credentials: 'include' })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((json) => {
+            if (json?.authenticated && json?.profile?.userId) {
+              void completeLineProfileSignIn(json.profile as LineProfilePayload);
+            } else {
+              setLineLoading(false);
+            }
+          })
+          .catch(() => {
+            setLineLoading(false);
+          });
+      }
+    }, 450);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
 
-    if (!firebaseUser) return;
+    if (!hasAuthenticatedAccount) return;
 
     const trimmed = wardCode.trim();
     const isPersonal = !trimmed;
@@ -115,6 +284,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     : 'bg-transparent border-slate-300 text-slate-900 focus:border-slate-900';
   const primaryBtnCls =
     'keep-white-surface bg-zinc-900 hover:bg-zinc-800 text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 font-semibold';
+  const isBusy = authLoading || lineLoading;
+  const visibleError = lineError || authError;
 
   return (
     <div
@@ -147,22 +318,42 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <div className="py-8 flex items-center justify-center">
             <Loader2 className={`w-6 h-6 animate-spin ${isDark ? 'text-slate-400' : 'text-slate-600'}`} />
           </div>
-        ) : !firebaseUser ? (
-          /* STEP 1: GOOGLE SIGN-IN ONLY */
-          <div className="w-full space-y-4 pt-2">
-            {authError && (
+        ) : !hasAuthenticatedAccount ? (
+          /* STEP 1: LINE LOGIN (PRIMARY) + GOOGLE SIGN-IN */
+          <div className="w-full space-y-3.5 pt-2">
+            {visibleError && (
               <div
                 className={`px-3.5 py-2.5 rounded-xl text-xs text-center ${
                   isDark ? 'bg-rose-500/10 text-rose-300' : 'bg-rose-50 text-rose-700'
                 }`}
               >
-                {authError}
+                {visibleError}
               </div>
             )}
 
             <button
               type="button"
-              disabled={authLoading}
+              disabled={isBusy}
+              onClick={handleLineLoginClick}
+              className="w-full min-h-[50px] py-3 px-6 rounded-full font-semibold text-sm transition flex items-center justify-center gap-3 cursor-pointer disabled:opacity-50 bg-[#06C755] hover:bg-[#05B34C] text-white shadow-sm"
+            >
+              {lineLoading ? (
+                <Loader2 className="w-5 h-5 animate-spin shrink-0 text-white" />
+              ) : (
+                <LineLogo className="w-5 h-5 shrink-0" />
+              )}
+              <span>{lineLoading ? 'กำลังเชื่อมต่อ LINE...' : 'เข้าสู่ระบบด้วย LINE'}</span>
+            </button>
+
+            <div className="flex items-center gap-3 py-1">
+              <div className={`h-px flex-1 ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+              <span className={`text-xs ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>หรือ</span>
+              <div className={`h-px flex-1 ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+            </div>
+
+            <button
+              type="button"
+              disabled={isBusy}
               onClick={() => void onGoogleSignIn()}
               className={`w-full min-h-[50px] py-3 px-6 rounded-full font-semibold text-sm transition flex items-center justify-center gap-3 cursor-pointer disabled:opacity-50 border ${
                 isDark
@@ -205,14 +396,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     {effectiveDisplayName}
                   </p>
                   <p className={`text-xs truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    {firebaseUser.email}
+                    {isLineActive ? 'เข้าสู่ระบบด้วย LINE' : firebaseUser?.email}
                   </p>
                 </div>
               </div>
 
               <button
                 type="button"
-                disabled={authLoading || submitting}
+                disabled={isBusy || submitting}
                 onClick={() => void onSwitchGoogleAccount()}
                 className={`text-xs font-medium transition cursor-pointer hover:underline shrink-0 ${
                   isDark ? 'text-slate-400 hover:text-white' : 'text-slate-500 hover:text-slate-900'
@@ -239,20 +430,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               />
             </div>
 
-            {(formError || authError) && (
+            {(formError || visibleError) && (
               <div
                 className={`px-3 py-2 rounded-xl text-xs text-center ${
                   isDark ? 'bg-rose-500/10 text-rose-300' : 'bg-rose-50 text-rose-700'
                 }`}
               >
-                {formError || authError}
+                {formError || visibleError}
               </div>
             )}
 
             {/* Theme-based Primary Button */}
             <button
               type="submit"
-              disabled={submitting || authLoading}
+              disabled={submitting || isBusy}
               className={`w-full min-h-[50px] py-3 px-6 rounded-xl text-sm font-semibold transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shadow-sm ${primaryBtnCls}`}
             >
               {submitting ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : null}

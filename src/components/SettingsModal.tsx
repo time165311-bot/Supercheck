@@ -16,6 +16,8 @@ import { clearOperatorAuthStorage } from '../hooks/useAuth';
 import {
   auth,
   fetchUserProfileFromFirebase,
+  isAuthorizedMemberSession,
+  resolveCanonicalUid,
   saveUserToFirebase,
 } from '../services/firebase';
 import {
@@ -153,7 +155,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
 
-    const uid = currentUser?.uid || currentUser?.id || auth.currentUser?.uid || '';
+    const canonicalUid = isAuthorizedMemberSession(auth.currentUser)
+      ? resolveCanonicalUid(auth.currentUser?.uid)
+      : '';
+    const uid = currentUser?.uid || currentUser?.id || canonicalUid || '';
     const activeName =
       currentUser?.displayName ||
       currentUser?.name ||
@@ -191,7 +196,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }, 40);
 
     let cancelled = false;
-    if (uid && auth.currentUser?.uid === uid) {
+    if (uid && canonicalUid === uid) {
       void fetchUserProfileFromFirebase(uid).then((fsProfile) => {
         if (cancelled || !fsProfile?.exists) return;
         if (fsProfile.displayName) setTempName(fsProfile.displayName);
@@ -294,7 +299,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setShowAvatarPicker(false);
     setRawImageForCrop(null);
     if (currentUser) {
-      const uid = currentUser.uid || currentUser.id || auth.currentUser?.uid || '';
+      const canonicalUid = isAuthorizedMemberSession(auth.currentUser)
+        ? resolveCanonicalUid(auth.currentUser?.uid)
+        : '';
+      const uid = currentUser.uid || currentUser.id || canonicalUid || '';
       const updatedUser: User = {
         ...currentUser,
         avatar: '',
@@ -413,7 +421,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setNotice(null);
 
     const trimmedPos = tempPosition || 'พยาบาลวิสัญญี';
-    const uid = auth.currentUser?.uid || currentUser?.uid || currentUser?.id || '';
+    const canonicalUid = isAuthorizedMemberSession(auth.currentUser)
+      ? resolveCanonicalUid(auth.currentUser?.uid)
+      : '';
+    const uid = canonicalUid || currentUser?.uid || currentUser?.id || '';
 
     let nextSignature = signature;
     if (hasDrawnStrokeRef.current && signCanvasRef.current) {

@@ -5,6 +5,7 @@ import {
   setPersistence,
   GoogleAuthProvider,
   onAuthStateChanged,
+  signInAnonymously,
   signInWithPopup,
   signOut,
   type User as FirebaseAuthUser,
@@ -41,7 +42,6 @@ import {
   WardChannel,
   WardPermissionLocks,
   TrashItemRecord,
-  WardAiMemoryItem,
   WardMemberRecord,
   WardMemberRole,
   WardAppRules,
@@ -74,7 +74,161 @@ export async function signInWithGooglePopup(): Promise<FirebaseAuthUser> {
   return result.user;
 }
 
+export interface LineProfilePayload {
+  userId: string;
+  displayName: string;
+  pictureUrl?: string;
+}
+
+export const LINE_PROFILE_STORAGE_KEY = 'anesthesia_line_profile';
+
+export function getStoredLineProfile(): LineProfilePayload | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LINE_PROFILE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LineProfilePayload>;
+    const userId = String(parsed?.userId || '').trim();
+    if (!userId) return null;
+    return {
+      userId,
+      displayName: String(parsed?.displayName || 'เจ้าหน้าที่วิสัญญี').trim().slice(0, 150),
+      ...(typeof parsed?.pictureUrl === 'string' && parsed.pictureUrl.trim()
+        ? { pictureUrl: parsed.pictureUrl.trim() }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredLineProfile(profile: LineProfilePayload): LineProfilePayload {
+  const clean: LineProfilePayload = {
+    userId: String(profile.userId || '').trim(),
+    displayName: String(profile.displayName || 'เจ้าหน้าที่วิสัญญี').trim().slice(0, 150),
+    ...(typeof profile.pictureUrl === 'string' && profile.pictureUrl.trim()
+      ? { pictureUrl: profile.pictureUrl.trim() }
+      : {}),
+  };
+  if (typeof window !== 'undefined' && clean.userId) {
+    try {
+      localStorage.setItem(LINE_PROFILE_STORAGE_KEY, JSON.stringify(clean));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  return clean;
+}
+
+export function clearStoredLineProfile(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(LINE_PROFILE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function resolveCanonicalUid(fallbackFbUid?: string | null): string {
+  const current = auth.currentUser;
+  const line = getStoredLineProfile();
+  if (current) {
+    if (current.isAnonymous && line?.userId) {
+      return line.userId;
+    }
+    return current.uid;
+  }
+  if (line?.userId) return line.userId;
+  return fallbackFbUid ? String(fallbackFbUid).trim() : '';
+}
+
+export function isAuthorizedMemberSession(fbUser?: FirebaseAuthUser | null): boolean {
+  const u = fbUser ?? auth.currentUser;
+  if (!u) return false;
+  if (u.emailVerified) return true;
+  return Boolean(u.isAnonymous && getStoredLineProfile()?.userId);
+}
+
+export async function signInWithLineAndFirebase(
+  rawProfile: LineProfilePayload
+): Promise<{ fbUser: FirebaseAuthUser; lineProfile: LineProfilePayload }> {
+  const cleanLine = saveStoredLineProfile(rawProfile);
+  if (!cleanLine.userId) {
+    throw new Error('ไม่พบรหัสผู้ใช้ LINE (userId)');
+  }
+
+  // If currently signed in with a non-anonymous provider (e.g. Google), reset first
+  if (auth.currentUser && !auth.currentUser.isAnonymous) {
+    await signOut(auth).catch(() => {});
+  }
+
+  let fbUser = auth.currentUser;
+  if (!fbUser) {
+    const cred = await signInAnonymously(auth);
+    fbUser = cred.user;
+  }
+
+  const targetId = normalizeFirestoreDocId(cleanLine.userId, 'usr');
+  const nowIso = new Date().toISOString();
+  const userRef = doc(db, 'users', targetId);
+
+  let existingData: Record<string, any> | null = null;
+  try {
+    const snap = await getDocFromServer(userRef).catch(() => getDoc(userRef));
+    existingData = snap.exists() ? (snap.data() as Record<string, any>) : null;
+  } catch {
+    existingData = null;
+  }
+
+  const displayName = cleanLine.displayName || existingData?.displayName || 'เจ้าหน้าที่วิสัญญี';
+  const pictureUrl = cleanLine.pictureUrl || existingData?.pictureUrl || existingData?.avatarUrl || null;
+  const position =
+    typeof existingData?.position === 'string' && existingData.position.trim()
+      ? existingData.position.trim().slice(0, 150)
+      : 'พยาบาลวิสัญญี';
+
+  const rootPayload = sanitizeForFirestore({
+    id: targetId,
+    uid: targetId,
+    lineUserId: targetId,
+    firebaseUid: fbUser.uid,
+    authProvider: 'line',
+    email: null,
+    username: targetId.slice(0, 80),
+    name: displayName,
+    displayName,
+    position,
+    pictureUrl,
+    avatar: pictureUrl,
+    avatarUrl: pictureUrl,
+    role: 'user',
+    active: true,
+    must: false,
+    created:
+      typeof existingData?.created === 'string' && existingData.created.trim()
+        ? existingData.created
+        : nowIso,
+    last: nowIso,
+    updatedAt: nowIso,
+  });
+
+  await setDoc(userRef, rootPayload, { merge: true });
+  await setDoc(
+    doc(db, 'users', targetId, 'profile', 'data'),
+    sanitizeForFirestore({
+      displayName,
+      role: position,
+      avatarUrl: pictureUrl,
+      updatedAt: nowIso,
+    }),
+    { merge: true }
+  );
+
+  return { fbUser, lineProfile: cleanLine };
+}
+
 export async function signOutFirebase(): Promise<void> {
+  clearStoredLineProfile();
   await signOut(auth);
 }
 
@@ -316,7 +470,7 @@ function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: isOffline ? 'Firestore is currently in offline mode' : errMsg,
     authInfo: {
-      userId: auth.currentUser?.uid ?? null,
+      userId: resolveCanonicalUid(auth.currentUser?.uid) || auth.currentUser?.uid || null,
       email: auth.currentUser?.email ?? null,
       emailVerified: auth.currentUser?.emailVerified ?? null,
       isAnonymous: auth.currentUser?.isAnonymous ?? null,
@@ -375,7 +529,7 @@ const EQUIPMENT_ALLOWED_KEYS = new Set([
   'location', 'img', 'no', 'exp', 'note', 'type', 'category', 'groupName', 'roomId',
   'barcode', 'serialNumber', 'subExps', 'subItemQuantities', 'checkType',
   'subItems', 'unitText', 'initialQtyText', 'channelId', 'wardId',
-  'orderNumber', 'assetCode', 'sapCode', 'brandModel', 'status', 'isMarked', 'updatedAt',
+  'orderNumber', 'orderNo', 'assetCode', 'sapCode', 'brandModel', 'status', 'statusNote', 'isMarked', 'updatedAt',
 ]);
 
 const DRUG_ALLOWED_KEYS = new Set([
@@ -416,7 +570,7 @@ const EQUIPMENT_STRING_LIMITS: Record<string, number> = {
   date: 100,
   qty: 100,
   tax: 50,
-  price: 50,
+  price: 100,
   location: 200,
   no: 50,
   exp: 1000,
@@ -432,10 +586,12 @@ const EQUIPMENT_STRING_LIMITS: Record<string, number> = {
   initialQtyText: 100,
   channelId: 128,
   orderNumber: 50,
+  orderNo: 50,
   assetCode: 150,
   sapCode: 150,
   brandModel: 500,
-  status: 50,
+  status: 100,
+  statusNote: 500,
 };
 
 const DRUG_STRING_LIMITS: Record<string, number> = {
@@ -1044,7 +1200,7 @@ export async function saveWardWorkspacePatchToFirebase(
         await setDoc(wardRef, fullCreate);
         verifiedServerWards.add(resolved);
       } else if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
-        const snap = await getDocFromServer(wardRef).catch(() => null);
+        const snap = await getDocFromServer(wardRef).catch(() => getDoc(wardRef).catch(() => null));
         const existingData = snap?.exists() ? snap.data() || {} : {};
         const rebuilt = sanitizeWardPatch(resolved, { ...existingData, ...patch, id: resolved });
         await setDoc(wardRef, rebuilt);
@@ -1822,6 +1978,188 @@ export async function resetWardCrashCartWithWriteBatch(
   }
 }
 
+/**
+ * Atomic Reset / Bulk Apply Standard Room Equipment (writeBatch + Offline Cache Fallback):
+ * Deletes existing room equipment documents in `wards/{wardId}/equipment` (type === 'room'),
+ * resets room check states cleanly, clears equipmentCleared flag, and writes the new master items.
+ */
+export async function resetWardEquipmentWithWriteBatch(
+  wardId: string,
+  equipmentByRoom: Record<string, EquipmentItem[]>
+): Promise<{
+  ok: boolean;
+  deletedCount: number;
+  writtenCount: number;
+  cleanedTombstones: string[];
+  quotaFallback?: boolean;
+  error?: string;
+}> {
+  const resolved = resolveWardId(wardId || getActiveWardIdFromStorage()) || DEFAULT_WARD_ID;
+  const path = `wards/${resolved}`;
+  const standardItems: EquipmentItem[] = [];
+
+  Object.entries(equipmentByRoom || {}).forEach(([roomId, roomItems]) => {
+    (roomItems || []).forEach((item, idx) => {
+      const ord = String(item.orderNo || item.orderNumber || item.no || idx + 1).trim();
+      const safeId =
+        item.id ||
+        `EQ-${roomId.toUpperCase()}-${ord.replace(/[^a-zA-Z0-9_-]/g, '') || idx + 1}`;
+      standardItems.push({
+        ...item,
+        id: safeId,
+        type: 'room',
+        roomId: item.roomId || roomId,
+        wardId: resolved,
+      });
+    });
+  });
+
+  if (getIsQuotaExceeded()) {
+    return {
+      ok: false,
+      deletedCount: 0,
+      writtenCount: standardItems.length,
+      cleanedTombstones: [],
+      quotaFallback: true,
+      error: 'โควตาการเขียน Firestore เต็มชั่วคราว (สลับไปใช้ Offline Cache)',
+    };
+  }
+
+  try {
+    const initialized = await ensureWardWorkspaceInitialized(resolved);
+    if (!initialized || (initialized as any)?.offlineFallback) {
+      return {
+        ok: false,
+        deletedCount: 0,
+        writtenCount: standardItems.length,
+        cleanedTombstones: [],
+        quotaFallback: getIsQuotaExceeded(),
+        error: 'ไม่สามารถเตรียมพื้นที่เก็บข้อมูลห้องวอร์ดบน Firestore ได้',
+      };
+    }
+
+    const eqSnap = await getDocs(
+      query(collection(db, 'wards', resolved, 'equipment'), where('wardId', '==', resolved))
+    );
+    const oldRoomDocs = eqSnap.docs.filter((d) => {
+      const data = d.data() || {};
+      const t = String(data.type || 'room').toLowerCase();
+      return t !== 'bag' && t !== 'cart';
+    });
+    const deletedIdSet = new Set<string>(oldRoomDocs.map((d) => d.id));
+
+    const wardRef = doc(db, 'wards', resolved);
+    let wardSnap;
+    try {
+      wardSnap = await getDocFromServer(wardRef);
+    } catch {
+      wardSnap = await getDoc(wardRef);
+    }
+    const existingWardData = wardSnap.exists() ? wardSnap.data() || {} : {};
+    const existingGlobalChecks =
+      existingWardData.globalChecks && typeof existingWardData.globalChecks === 'object'
+        ? { ...existingWardData.globalChecks }
+        : {};
+    const rawTombstones: string[] = Array.isArray(existingWardData.deletedItemIds)
+      ? existingWardData.deletedItemIds
+      : [];
+
+    const cleanedTombstones = rawTombstones.filter((tok) => {
+      const s = String(tok || '').trim();
+      if (!s) return false;
+      if (deletedIdSet.has(s) || deletedIdSet.has(s.replace(/^id:/i, ''))) return false;
+      if (
+        s.startsWith('sig:room|') ||
+        s.startsWith('name:room|') ||
+        s.startsWith('code:room|') ||
+        s.startsWith('key:eq_') ||
+        s.startsWith('id:EQ-') ||
+        s.startsWith('id:eq_') ||
+        s.startsWith('EQ-') ||
+        s.startsWith('eq_')
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    // Clear previous per-room equipment check states while keeping bag & cart checks intact
+    const nextGlobalChecks: Record<string, any> = {};
+    if (existingGlobalChecks.bag) nextGlobalChecks.bag = existingGlobalChecks.bag;
+    if (existingGlobalChecks.cart) nextGlobalChecks.cart = existingGlobalChecks.cart;
+
+    const wardSaved = await saveWardWorkspacePatchToFirebase(resolved, {
+      globalChecks: nextGlobalChecks,
+      deletedItemIds: cleanedTombstones,
+      equipmentCleared: false,
+      equipmentSeeded: true,
+    });
+    if (!wardSaved) {
+      return {
+        ok: false,
+        deletedCount: 0,
+        writtenCount: standardItems.length,
+        cleanedTombstones,
+        quotaFallback: getIsQuotaExceeded(),
+        error: getIsQuotaExceeded()
+          ? 'โควตาการเขียน Firestore เต็มชั่วคราว'
+          : 'ไม่สามารถอัปเดตสถานะครุภัณฑ์ลง Firestore ได้',
+      };
+    }
+
+    const cleanPayloads = standardItems.map((item, idx) =>
+      sanitizeEquipmentForFirestore(
+        item,
+        item.id || `EQ-${String(idx + 1).padStart(3, '0')}`,
+        resolved
+      )
+    );
+    const newIdSet = new Set(cleanPayloads.map((p) => p.id));
+    const docsToDelete = oldRoomDocs.filter((d) => !newIdSet.has(d.id));
+
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+    docsToDelete.forEach((d) => {
+      ops.push((batch) => batch.delete(d.ref));
+    });
+    cleanPayloads.forEach((cleanPayload) => {
+      ops.push((batch) => {
+        batch.set(doc(db, 'wards', resolved, 'equipment', cleanPayload.id), cleanPayload);
+      });
+    });
+
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + 400).forEach((applyOp) => applyOp(batch));
+      await Promise.race([
+        batch.commit(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Firestore write timeout (Offline fallback)')), 12000)
+        ),
+      ]);
+    }
+
+    return {
+      ok: true,
+      deletedCount: oldRoomDocs.length,
+      writtenCount: standardItems.length,
+      cleanedTombstones,
+    };
+  } catch (e: any) {
+    if (isQuotaExceededError(e)) {
+      markQuotaExceeded(e?.message);
+    }
+    console.warn(`[firebase] resetWardEquipmentWithWriteBatch(${path}) failed:`, e);
+    return {
+      ok: false,
+      deletedCount: 0,
+      writtenCount: standardItems.length,
+      cleanedTombstones: [],
+      quotaFallback: isQuotaExceededError(e) || getIsQuotaExceeded(),
+      error: e?.message || 'เกิดข้อผิดพลาดในการโหลดข้อมูลครุภัณฑ์มาตรฐานบน Firestore',
+    };
+  }
+}
+
 export async function deleteChannelDrugItemInFirebase(wardId: string, id: string): Promise<boolean> {
   if (!isValidFirestoreDocId(id)) return false;
   const resolved = resolveWardId(wardId);
@@ -2009,6 +2347,10 @@ export interface FirestoreUserProfileResult {
   signatureDataUrl: string | null;
   joinedWards: WardChannel[];
   ringColor?: string;
+  lineUserId?: string;
+  pictureUrl?: string;
+  firebaseUid?: string;
+  authProvider?: 'google' | 'line';
   created?: string;
   last?: string;
 }
@@ -2053,9 +2395,15 @@ function normalizeJoinedWardsList(rawList: unknown): WardChannel[] {
 export async function fetchUserProfileFromFirebase(
   uid?: string | null
 ): Promise<FirestoreUserProfileResult | null> {
-  const fbUid = auth.currentUser?.uid;
-  const targetUid = uid || fbUid;
-  if (!targetUid || !fbUid || targetUid !== fbUid) return null;
+  const fbUser = auth.currentUser;
+  const fbUid = fbUser?.uid;
+  const lineProfile = getStoredLineProfile();
+  const canonicalUid = resolveCanonicalUid(fbUid);
+  const targetUid = uid || canonicalUid;
+  const isAllowedTarget =
+    Boolean(fbUid && targetUid) &&
+    (targetUid === fbUid || (Boolean(fbUser?.isAnonymous) && lineProfile?.userId === targetUid));
+  if (!isAllowedTarget) return null;
 
   const safeUid = normalizeFirestoreDocId(targetUid, 'usr');
   const rootRef = doc(db, 'users', safeUid);
@@ -2112,16 +2460,21 @@ export async function fetchUserProfileFromFirebase(
         ? profileData.joinedWards
         : rootData?.joinedWards;
 
+    const isLineProfile = rootData?.authProvider === 'line' || typeof rootData?.lineUserId === 'string';
     return {
       exists: true,
       displayName: typeof displayNameRaw === 'string' && displayNameRaw.trim() ? displayNameRaw.trim() : undefined,
       position: typeof positionRaw === 'string' && positionRaw.trim() ? positionRaw.trim() : undefined,
-      role: rootData?.role === 'admin' ? 'admin' : 'user',
+      role: !isLineProfile && rootData?.role === 'admin' ? 'admin' : 'user',
       avatarUrl: typeof rawAvatar === 'string' && rawAvatar.trim() ? rawAvatar.trim() : null,
       signatureDataUrl:
         typeof rawSignature === 'string' && rawSignature.trim() ? rawSignature.trim() : null,
       joinedWards: normalizeJoinedWardsList(rawJoinedWards),
       ringColor: typeof rootData?.ringColor === 'string' ? rootData.ringColor : undefined,
+      lineUserId: typeof rootData?.lineUserId === 'string' ? rootData.lineUserId : undefined,
+      pictureUrl: typeof rootData?.pictureUrl === 'string' ? rootData.pictureUrl : undefined,
+      firebaseUid: typeof rootData?.firebaseUid === 'string' ? rootData.firebaseUid : undefined,
+      authProvider: isLineProfile ? 'line' : 'google',
       created: typeof rootData?.created === 'string' ? rootData.created : undefined,
       last: typeof rootData?.last === 'string' ? rootData.last : undefined,
     };
@@ -2136,21 +2489,36 @@ export async function saveUserToFirebase(
   options?: { joinedWards?: WardChannel[]; allowRoleUpdate?: boolean }
 ): Promise<boolean> {
   if (getIsQuotaExceeded()) return false;
-  const fbUid = auth.currentUser?.uid;
+  const fbUser = auth.currentUser;
+  const fbUid = fbUser?.uid;
   if (!fbUid) {
     return false;
   }
-  const targetId = normalizeFirestoreDocId(fbUid, 'usr');
+  const storedLine = fbUser?.isAnonymous ? getStoredLineProfile() : null;
+  const rawCanonical =
+    user.lineUserId ||
+    storedLine?.userId ||
+    (user.authProvider === 'line' ? user.id || user.uid : '') ||
+    fbUid;
+  const targetId = normalizeFirestoreDocId(rawCanonical, 'usr');
+  const isLineAccount = Boolean(fbUser?.isAnonymous && (storedLine?.userId || user.lineUserId));
   const path = `users/${targetId}`;
   const profilePath = `users/${targetId}/profile/data`;
 
   const displayName =
-    String(user.displayName || user.name || auth.currentUser?.displayName || auth.currentUser?.email?.split('@')[0] || 'เจ้าหน้าที่วิสัญญี')
+    String(
+      user.displayName ||
+        user.name ||
+        storedLine?.displayName ||
+        fbUser?.displayName ||
+        fbUser?.email?.split('@')[0] ||
+        'เจ้าหน้าที่วิสัญญี'
+    )
       .trim()
       .slice(0, 150) || 'เจ้าหน้าที่วิสัญญี';
   const position = String(user.position || 'พยาบาลวิสัญญี').trim().slice(0, 150) || 'พยาบาลวิสัญญี';
 
-  const rawAvatar = user.avatarUrl !== undefined ? user.avatarUrl : user.avatar;
+  const rawAvatar = user.avatarUrl !== undefined ? user.avatarUrl : user.avatar ?? storedLine?.pictureUrl;
   const cleanAvatar =
     typeof rawAvatar === 'string' && rawAvatar.trim() && rawAvatar.length <= 490000
       ? rawAvatar.trim()
@@ -2167,13 +2535,13 @@ export async function saveUserToFirebase(
     joinedWardsSource !== undefined ? normalizeJoinedWardsList(joinedWardsSource) : undefined;
 
   const nowIso = new Date().toISOString();
-  const safeEmail = (user.email || auth.currentUser?.email || '').trim().slice(0, 200) || null;
+  const safeEmail = isLineAccount ? null : (user.email || fbUser?.email || '').trim().slice(0, 200) || null;
   const safeUsername =
-    String(user.username || (auth.currentUser?.email || fbUid).split('@')[0] || 'staff')
+    String(user.username || (isLineAccount ? targetId : (fbUser?.email || fbUid).split('@')[0]) || 'staff')
       .trim()
       .slice(0, 80) || 'staff';
   const safeCreated =
-    String(user.created || auth.currentUser?.metadata?.creationTime || nowIso)
+    String(user.created || fbUser?.metadata?.creationTime || nowIso)
       .trim()
       .slice(0, 100) || nowIso;
   const safeRingColor =
@@ -2181,8 +2549,9 @@ export async function saveUserToFirebase(
       ? user.ringColor.trim().slice(0, 50)
       : undefined;
   const isBootstrappedOwner =
-    Boolean(auth.currentUser?.emailVerified) &&
-    (auth.currentUser?.email || '').toLowerCase().trim() === 'time165311@gmail.com';
+    !isLineAccount &&
+    Boolean(fbUser?.emailVerified) &&
+    (fbUser?.email || '').toLowerCase().trim() === 'time165311@gmail.com';
 
   let activePath = path;
 
@@ -2198,7 +2567,15 @@ export async function saveUserToFirebase(
 
     const rootPayload: Record<string, any> = {
       id: targetId,
-      uid: fbUid,
+      uid: targetId,
+      firebaseUid: fbUid,
+      authProvider: isLineAccount ? 'line' : 'google',
+      ...(isLineAccount
+        ? {
+            lineUserId: targetId,
+            pictureUrl: cleanAvatar,
+          }
+        : {}),
       email: safeEmail,
       username: safeUsername,
       name: displayName,
@@ -2218,7 +2595,9 @@ export async function saveUserToFirebase(
     };
 
     const existingRole = existingData?.role;
-    if (!existingData) {
+    if (isLineAccount) {
+      rootPayload.role = 'user';
+    } else if (!existingData) {
       rootPayload.role = isBootstrappedOwner || user.role === 'admin' ? 'admin' : 'user';
     } else if (options?.allowRoleUpdate || isBootstrappedOwner) {
       rootPayload.role = isBootstrappedOwner || user.role === 'admin' ? 'admin' : 'user';
@@ -2252,14 +2631,18 @@ export async function saveJoinedWardsToFirebase(
   profileFallback?: { displayName?: string; position?: string; avatarUrl?: string | null; signatureDataUrl?: string | null }
 ): Promise<boolean> {
   if (getIsQuotaExceeded()) return false;
-  const fbUid = auth.currentUser?.uid;
+  const fbUser = auth.currentUser;
+  const fbUid = fbUser?.uid;
   if (!fbUid) return false;
-  const targetId = normalizeFirestoreDocId(fbUid, 'usr');
+  const storedLine = fbUser?.isAnonymous ? getStoredLineProfile() : null;
+  const isLineAccount = Boolean(fbUser?.isAnonymous && storedLine?.userId);
+  const targetId = normalizeFirestoreDocId(resolveCanonicalUid(fbUid), 'usr');
   const cleanJoinedWards = normalizeJoinedWardsList(joinedWards);
   const nowIso = new Date().toISOString();
   const isBootstrappedOwner =
-    Boolean(auth.currentUser?.emailVerified) &&
-    (auth.currentUser?.email || '').toLowerCase().trim() === 'time165311@gmail.com';
+    !isLineAccount &&
+    Boolean(fbUser?.emailVerified) &&
+    (fbUser?.email || '').toLowerCase().trim() === 'time165311@gmail.com';
 
   try {
     const userRef = doc(db, 'users', targetId);
@@ -2270,8 +2653,9 @@ export async function saveJoinedWardsToFirebase(
         profileFallback?.displayName ||
           existingData?.displayName ||
           existingData?.name ||
-          auth.currentUser?.displayName ||
-          auth.currentUser?.email?.split('@')[0] ||
+          storedLine?.displayName ||
+          fbUser?.displayName ||
+          fbUser?.email?.split('@')[0] ||
           'เจ้าหน้าที่วิสัญญี'
       )
         .trim()
@@ -2283,7 +2667,10 @@ export async function saveJoinedWardsToFirebase(
 
     const rootPatch: Record<string, any> = {
       id: targetId,
-      uid: fbUid,
+      uid: targetId,
+      firebaseUid: fbUid,
+      authProvider: isLineAccount ? 'line' : 'google',
+      ...(isLineAccount ? { lineUserId: targetId } : {}),
       name: displayName,
       displayName,
       position,
@@ -2292,16 +2679,16 @@ export async function saveJoinedWardsToFirebase(
       updatedAt: nowIso,
     };
     if (!existingData) {
-      rootPatch.email = (auth.currentUser?.email || '').trim().slice(0, 200) || null;
+      rootPatch.email = isLineAccount ? null : (fbUser?.email || '').trim().slice(0, 200) || null;
       rootPatch.username =
-        String((auth.currentUser?.email || fbUid).split('@')[0] || 'staff')
+        String(isLineAccount ? targetId : (fbUser?.email || fbUid).split('@')[0] || 'staff')
           .trim()
           .slice(0, 80) || 'staff';
       rootPatch.role = isBootstrappedOwner ? 'admin' : 'user';
       rootPatch.active = true;
       rootPatch.must = false;
       rootPatch.created =
-        String(auth.currentUser?.metadata?.creationTime || nowIso)
+        String(fbUser?.metadata?.creationTime || nowIso)
           .trim()
           .slice(0, 100) || nowIso;
     }
@@ -2561,9 +2948,12 @@ export async function migrateWardCodeInFirebase(
     verifiedServerWards.add(newWardId);
 
     // Ensure current signed-in user has member/admin record on the new ward before protected subcollection writes
-    if (auth.currentUser) {
-      const uid = normalizeFirestoreDocId(auth.currentUser.uid, 'usr');
+    if (auth.currentUser && isAuthorizedMemberSession(auth.currentUser)) {
+      const storedLine = auth.currentUser.isAnonymous ? getStoredLineProfile() : null;
+      const isLine = Boolean(auth.currentUser.isAnonymous && storedLine?.userId);
+      const uid = normalizeFirestoreDocId(resolveCanonicalUid(auth.currentUser.uid), 'usr');
       const isOwner =
+        !isLine &&
         Boolean(auth.currentUser.emailVerified) &&
         (auth.currentUser.email || '').toLowerCase().trim() === 'time165311@gmail.com';
       try {
@@ -2573,9 +2963,16 @@ export async function migrateWardCodeInFirebase(
             uid,
             wardId: newWardId,
             role: isOwner ? 'admin' : 'staff',
-            displayName: auth.currentUser.displayName || auth.currentUser.email || 'Admin',
-            email: auth.currentUser.email || null,
-            avatarUrl: auth.currentUser.photoURL || null,
+            displayName:
+              (isLine ? storedLine?.displayName : auth.currentUser.displayName) ||
+              auth.currentUser.email ||
+              'Admin',
+            email: null,
+            avatarUrl:
+              (isLine ? storedLine?.pictureUrl : auth.currentUser.photoURL) || null,
+            firebaseUid: auth.currentUser.uid,
+            authProvider: isLine ? 'line' : 'google',
+            ...(isLine ? { lineUserId: uid } : {}),
             isOnline: true,
             updatedAt: new Date().toISOString(),
           })
@@ -3332,125 +3729,6 @@ export async function deleteTrashItemInFirebase(
   }
 }
 
-// --- WARD AI MEMORY / CUSTOM GLOSSARY (wards/{wardId}/ai_memory) ---
-
-function computeMemoryPhraseHash(phrase: string): string {
-  const normalized = phrase.trim().toLowerCase().replace(/\s+/g, ' ');
-  let hash = 2166136261;
-  for (let i = 0; i < normalized.length; i++) {
-    hash ^= normalized.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `mem_${(hash >>> 0).toString(16).padStart(8, '0')}`;
-}
-
-export async function saveWardAiMemoryToFirebase(
-  wardId: string,
-  entry: {
-    id?: string;
-    triggerPhrase: string;
-    meaning: string;
-    category?: string;
-    ruleType?: string;
-    createdBy?: string;
-  }
-): Promise<{ ok: boolean; item?: WardAiMemoryItem; error?: string }> {
-  if (getIsQuotaExceeded()) {
-    return { ok: false, error: 'โควตาคลาวด์เต็มชั่วคราว (ใช้โหมดแคชออฟไลน์)' };
-  }
-  const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
-  const triggerPhrase = String(entry.triggerPhrase || '').trim().slice(0, 200);
-  const meaning = String(entry.meaning || '').trim().slice(0, 500);
-  if (!triggerPhrase || !meaning) {
-    return { ok: false, error: 'กรุณาระบุคำศัพท์และความหมายให้ครบถ้วน' };
-  }
-
-  const memId = normalizeFirestoreDocId(
-    entry.id || computeMemoryPhraseHash(triggerPhrase),
-    'mem'
-  );
-  const nowIso = new Date().toISOString();
-  const cleanPayload: WardAiMemoryItem = {
-    id: memId,
-    wardId: resolved,
-    triggerPhrase,
-    meaning,
-    ...(entry.category ? { category: String(entry.category).trim().slice(0, 100) } : {}),
-    ...(entry.ruleType ? { ruleType: String(entry.ruleType).trim().slice(0, 50) } : {}),
-    ...(entry.createdBy ? { createdBy: String(entry.createdBy).trim().slice(0, 150) } : {}),
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  };
-
-  try {
-    const initialized = await ensureWardWorkspaceInitialized(resolved);
-    if (!initialized) {
-      return { ok: false, error: 'ไม่สามารถเตรียมพื้นที่เก็บข้อมูลห้องวอร์ดบน Firestore ได้' };
-    }
-    const sanitized = sanitizeForFirestore(cleanPayload);
-    await setDoc(doc(db, 'wards', resolved, 'ai_memory', memId), sanitized, { merge: true });
-    return { ok: true, item: cleanPayload };
-  } catch (e: any) {
-    if (isQuotaExceededError(e)) markQuotaExceeded(e?.message);
-    console.warn(`[firebase] saveWardAiMemoryToFirebase(wards/${resolved}/ai_memory/${memId}) skipped:`, e);
-    return { ok: false, error: e?.message || 'ไม่สามารถบันทึกความจำวอร์ดลง Firestore ได้' };
-  }
-}
-
-export async function fetchWardAiMemoryFromFirebase(wardId: string): Promise<WardAiMemoryItem[]> {
-  const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
-  try {
-    const q = query(collection(db, 'wards', resolved, 'ai_memory'), where('wardId', '==', resolved));
-    const snap = await getDocs(q);
-    const items: WardAiMemoryItem[] = [];
-    snap.forEach((d) => items.push({ ...d.data(), id: d.id } as WardAiMemoryItem));
-    items.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-    return items;
-  } catch {
-    return [];
-  }
-}
-
-export function subscribeWardAiMemory(
-  wardId: string,
-  callback: (items: WardAiMemoryItem[]) => void
-): () => void {
-  const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
-  if (!resolved) return () => {};
-  const path = `wards/${resolved}/ai_memory`;
-  try {
-    const q = query(collection(db, 'wards', resolved, 'ai_memory'), where('wardId', '==', resolved));
-    return onSnapshot(
-      q,
-      (snap) => {
-        const items: WardAiMemoryItem[] = [];
-        snap.forEach((d) => items.push({ ...d.data(), id: d.id } as WardAiMemoryItem));
-        items.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-        callback(items);
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, path);
-      }
-    );
-  } catch {
-    return () => {};
-  }
-}
-
-export async function deleteWardAiMemoryInFirebase(
-  wardId: string,
-  memoryId: string
-): Promise<boolean> {
-  const resolved = resolveWardId(wardId || getActiveWardIdFromStorage());
-  if (!isValidFirestoreDocId(memoryId)) return false;
-  try {
-    await deleteDoc(doc(db, 'wards', resolved, 'ai_memory', memoryId));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // --- WARD MEMBER PERMISSIONS (wards/{wardId}/members/{uid}) ---
 
 const WARD_OWNER_BOOTSTRAP_EMAIL = 'time165311@gmail.com';
@@ -3463,11 +3741,16 @@ export async function upsertWardMemberPresence(
 ): Promise<boolean> {
   if (getIsQuotaExceeded()) return false;
   const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified) return false;
+  if (!isAuthorizedMemberSession(fbUser) || !fbUser) return false;
   const resolved = resolveWardId(wardId);
   if (!resolved) return false;
 
-  const safeUid = normalizeFirestoreDocId(fbUser.uid, 'usr');
+  const storedLine = fbUser.isAnonymous ? getStoredLineProfile() : null;
+  const isLineAccount = Boolean(fbUser.isAnonymous && storedLine?.userId);
+  const canonicalUid = isLineAccount
+    ? storedLine!.userId
+    : user?.lineUserId || user?.uid || user?.id || fbUser.uid;
+  const safeUid = normalizeFirestoreDocId(canonicalUid, 'usr');
   const memberRef = doc(db, 'wards', resolved, 'members', safeUid);
   const path = `wards/${resolved}/members/${safeUid}`;
   const nowIso = new Date().toISOString();
@@ -3476,6 +3759,7 @@ export async function upsertWardMemberPresence(
     String(
       user?.displayName ||
         user?.name ||
+        storedLine?.displayName ||
         fbUser.displayName ||
         fbUser.email?.split('@')[0] ||
         'เจ้าหน้าที่วิสัญญี'
@@ -3484,7 +3768,8 @@ export async function upsertWardMemberPresence(
       .slice(0, 150) || 'เจ้าหน้าที่วิสัญญี';
   const rawPosition = typeof user?.position === 'string' ? user.position.trim() : '';
   const cleanPosition = rawPosition ? rawPosition.slice(0, 150) : undefined;
-  const rawAvatar = user?.avatarUrl !== undefined ? user.avatarUrl : user?.avatar;
+  const rawAvatar =
+    user?.avatarUrl !== undefined ? user.avatarUrl : user?.avatar ?? storedLine?.pictureUrl;
   const cleanAvatar =
     typeof rawAvatar === 'string' && rawAvatar.trim() && rawAvatar.length <= 490000
       ? rawAvatar.trim()
@@ -3496,6 +3781,9 @@ export async function upsertWardMemberPresence(
       ...(cleanPosition ? { position: cleanPosition } : {}),
       email: null,
       avatarUrl: cleanAvatar,
+      firebaseUid: fbUser.uid,
+      authProvider: isLineAccount ? 'line' : 'google',
+      ...(isLineAccount ? { lineUserId: safeUid } : {}),
       isOnline,
       updatedAt: nowIso,
     });
@@ -3528,7 +3816,8 @@ export async function upsertWardMemberPresence(
     }
 
     const isOwnerOrPersonal =
-      (fbUser.email || '').toLowerCase().trim() === WARD_OWNER_BOOTSTRAP_EMAIL ||
+      (!isLineAccount &&
+        (fbUser.email || '').toLowerCase().trim() === WARD_OWNER_BOOTSTRAP_EMAIL) ||
       isPersonalScopeId(resolved);
     const initialRole: WardMemberRole = isOwnerOrPersonal ? 'admin' : 'staff';
 
@@ -3540,6 +3829,9 @@ export async function upsertWardMemberPresence(
       position: cleanPosition || 'พยาบาลวิสัญญี',
       email: null,
       avatarUrl: cleanAvatar,
+      firebaseUid: fbUser.uid,
+      authProvider: isLineAccount ? 'line' : 'google',
+      ...(isLineAccount ? { lineUserId: safeUid } : {}),
       isOnline,
       updatedAt: nowIso,
     });
@@ -3560,9 +3852,9 @@ export async function markWardMemberOffline(
 ): Promise<boolean> {
   if (getIsQuotaExceeded()) return false;
   const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified) return false;
+  if (!isAuthorizedMemberSession(fbUser) || !fbUser) return false;
   const resolved = resolveWardId(wardId);
-  const safeUid = normalizeFirestoreDocId(uid || fbUser.uid, 'usr');
+  const safeUid = normalizeFirestoreDocId(uid || resolveCanonicalUid(fbUser.uid), 'usr');
   if (!resolved || !safeUid) return false;
 
   const memberRef = doc(db, 'wards', resolved, 'members', safeUid);
@@ -3570,6 +3862,7 @@ export async function markWardMemberOffline(
   try {
     await updateDoc(memberRef, {
       isOnline: false,
+      firebaseUid: fbUser.uid,
       lastSeen: serverTimestamp(),
       updatedAt: new Date().toISOString(),
     });
@@ -3593,7 +3886,7 @@ export async function saveWardMemberRole(
   }
 ): Promise<boolean> {
   const fbUser = auth.currentUser;
-  if (!fbUser || !fbUser.emailVerified) return false;
+  if (!isAuthorizedMemberSession(fbUser) || !fbUser) return false;
   const resolved = resolveWardId(wardId);
   if (!resolved || !targetUid) return false;
 
@@ -3630,6 +3923,11 @@ export async function saveWardMemberRole(
       ...(position ? { position } : {}),
       email: null,
       avatarUrl,
+      ...(typeof existingData?.firebaseUid === 'string' ? { firebaseUid: existingData.firebaseUid } : {}),
+      ...(typeof existingData?.lineUserId === 'string' ? { lineUserId: existingData.lineUserId } : {}),
+      ...(existingData?.authProvider === 'line' || existingData?.authProvider === 'google'
+        ? { authProvider: existingData.authProvider }
+        : {}),
       updatedAt: nowIso,
     };
     await setDoc(memberRef, sanitizeForFirestore(payload), { merge: true });
@@ -3647,7 +3945,7 @@ export function subscribeWardMemberDoc(
 ): () => void {
   const resolved = resolveWardId(wardId);
   const safeUid = uid ? normalizeFirestoreDocId(uid, 'usr') : '';
-  if (!resolved || !safeUid || !auth.currentUser || !auth.currentUser.emailVerified) {
+  if (!resolved || !safeUid || !isAuthorizedMemberSession(auth.currentUser)) {
     callback(null);
     return () => {};
   }
@@ -3669,6 +3967,9 @@ export function subscribeWardMemberDoc(
           position: typeof data.position === 'string' ? data.position : undefined,
           email: typeof data.email === 'string' ? data.email : null,
           avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : null,
+          lineUserId: typeof data.lineUserId === 'string' ? data.lineUserId : undefined,
+          firebaseUid: typeof data.firebaseUid === 'string' ? data.firebaseUid : undefined,
+          authProvider: data.authProvider === 'line' ? 'line' : data.authProvider === 'google' ? 'google' : undefined,
           isOnline: typeof data.isOnline === 'boolean' ? data.isOnline : undefined,
           lastSeen: data.lastSeen ?? data.updatedAt,
           updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
@@ -3690,7 +3991,7 @@ export function subscribeWardMembers(
   callback: (members: WardMemberRecord[]) => void
 ): () => void {
   const resolved = resolveWardId(wardId);
-  if (!resolved || !auth.currentUser || !auth.currentUser.emailVerified) {
+  if (!resolved || !isAuthorizedMemberSession(auth.currentUser)) {
     callback([]);
     return () => {};
   }
@@ -3711,6 +4012,9 @@ export function subscribeWardMembers(
             position: typeof data.position === 'string' ? data.position : undefined,
             email: typeof data.email === 'string' ? data.email : null,
             avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : null,
+            lineUserId: typeof data.lineUserId === 'string' ? data.lineUserId : undefined,
+            firebaseUid: typeof data.firebaseUid === 'string' ? data.firebaseUid : undefined,
+            authProvider: data.authProvider === 'line' ? 'line' : data.authProvider === 'google' ? 'google' : undefined,
             isOnline: typeof data.isOnline === 'boolean' ? data.isOnline : undefined,
             lastSeen: data.lastSeen ?? data.updatedAt,
             updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,

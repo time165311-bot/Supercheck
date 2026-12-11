@@ -85,6 +85,7 @@ interface ModernDashboardProps {
   unreadBadgeCount?: number;
   canAccessAdmin?: boolean;
   onOpenAdminCenter?: () => void;
+  isTopHeaderVisible?: boolean;
 }
 
 const CATEGORY_ORDER: Array<'medicine' | 'equipment' | 'bag' | 'cart'> = [
@@ -122,6 +123,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
   unreadBadgeCount,
   canAccessAdmin = false,
   onOpenAdminCenter,
+  isTopHeaderVisible = true,
 }) => {
   const { activeChannel, wardAppRules } = useDataContext();
   const isDarkMode = theme ? theme === 'dark' : true;
@@ -720,7 +722,11 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
         
         {/* 0. Sticky Top Navigation Header (sticky top-0 z-40) */}
         <header
-          className={`sticky top-0 z-40 lg:col-span-2 w-full min-w-0 px-4 sm:px-5 py-2.5 rounded-2xl border shadow-xs transition-colors duration-150 ${
+          className={`sticky top-0 z-40 lg:col-span-2 w-full min-w-0 px-4 sm:px-5 py-2.5 rounded-2xl border shadow-xs transition-colors duration-150 lg:transition-all lg:duration-300 lg:ease-out ${
+            isTopHeaderVisible
+              ? 'lg:translate-y-0 lg:opacity-100'
+              : 'lg:-translate-y-4 lg:opacity-0 lg:pointer-events-none'
+          } ${
             isDarkMode
               ? 'bg-[#1E1F20] border-white/10 text-[#E3E3E3]'
               : 'bg-white border-slate-200 text-slate-900'
@@ -733,78 +739,14 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
             </div>
 
             <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0">
-              {/* Desktop Quick Action: Barcode Scan (xl+ only, Flat Minimal) */}
-              {onOpenBarcodeScan && (
-                <button
-                  type="button"
-                  onClick={onOpenBarcodeScan}
-                  className={`hidden xl:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
-                    isDarkMode
-                      ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
-                      : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
-                  }`}
-                  title="สแกนบาร์โค้ดด่วน"
-                >
-                  <ScanLine size={14} className={isDarkMode ? 'text-zinc-300 shrink-0 pointer-events-none' : 'text-slate-600 shrink-0 pointer-events-none'} />
-                  <span className="pointer-events-none">สแกน</span>
-                </button>
-              )}
 
-              {/* Desktop Quick Action: PDF Report Preview (xl+ only, Flat Minimal) */}
-              {onOpenReport && (
-                <button
-                  type="button"
-                  onClick={onOpenReport}
-                  className={`hidden xl:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
-                    isDarkMode
-                      ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
-                      : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
-                  }`}
-                  title="พรีวิวรายงานและพิมพ์เอกสาร (PDF)"
-                >
-                  <FileText size={14} className={isDarkMode ? 'text-zinc-300 shrink-0 pointer-events-none' : 'text-slate-600 shrink-0 pointer-events-none'} />
-                  <span className="pointer-events-none">รายงาน PDF</span>
-                </button>
-              )}
-
-              {/* Desktop Quick Action: Open Google Sheets (xl+ only, Flat Minimal) */}
-              {canExportSheets && (sheetUrl?.trim() ? (
-                <a
-                  href={sheetUrl.trim()}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={`hidden xl:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
-                    isDarkMode
-                      ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
-                      : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
-                  }`}
-                  title="เปิด Google Sheets"
-                >
-                  <FileSpreadsheet size={14} className={isDarkMode ? 'text-zinc-300 shrink-0 pointer-events-none' : 'text-slate-600 shrink-0 pointer-events-none'} />
-                  <span className="pointer-events-none">Google Sheets</span>
-                </a>
-              ) : onOpenSheets ? (
-                <button
-                  type="button"
-                  onClick={onOpenSheets}
-                  className={`hidden xl:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
-                    isDarkMode
-                      ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
-                      : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
-                  }`}
-                  title="ตั้งค่าและเปิด Google Sheets"
-                >
-                  <FileSpreadsheet size={14} className={isDarkMode ? 'text-zinc-300 shrink-0 pointer-events-none' : 'text-slate-600 shrink-0 pointer-events-none'} />
-                  <span className="pointer-events-none">Google Sheets</span>
-                </button>
-              ) : null)}
 
               {/* Notification Bell */}
               {onOpenNotifications && (
                 <button
                   type="button"
                   onClick={onOpenNotifications}
-                  className={`relative w-9 h-9 rounded-full border transition-colors cursor-pointer shrink-0 flex items-center justify-center ${
+                  className={`relative w-9 h-9 rounded-full border transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 flex items-center justify-center ${
                     isDarkMode
                       ? 'bg-[#282A2C] hover:bg-[#333537] border-white/10 text-[#E3E3E3]'
                       : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
@@ -825,7 +767,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                 <button
                   type="button"
                   onClick={onOpenAdminCenter}
-                  className={`h-9 px-2.5 sm:px-3 rounded-full border font-bold text-xs transition-colors cursor-pointer shrink-0 flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                  className={`h-9 px-2.5 sm:px-3 rounded-full border font-bold text-xs transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 flex items-center justify-center gap-1.5 whitespace-nowrap ${
                     isDarkMode
                       ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-100'
                       : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-900 text-white'
@@ -843,7 +785,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                 <button
                   type="button"
                   onClick={onOpenProfile}
-                  className={`w-9 h-9 xl:w-auto xl:h-9 p-0.5 xl:pl-1.5 xl:pr-3 rounded-full border transition-colors cursor-pointer shrink-0 flex items-center justify-center xl:gap-2 ${
+                  className={`w-9 h-9 xl:w-auto xl:h-9 p-0.5 xl:pl-1.5 xl:pr-3 rounded-full border transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 flex items-center justify-center xl:gap-2 ${
                     isDarkMode
                       ? 'bg-[#282A2C] hover:bg-[#333537] border-white/10 text-[#E3E3E3]'
                       : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
@@ -868,7 +810,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                 <button
                   type="button"
                   onClick={onOpenMenu || onOpenDrawer}
-                  className={`hidden md:flex w-9 h-9 rounded-full border items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                  className={`hidden md:flex w-9 h-9 rounded-full border items-center justify-center transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 ${
                     isDarkMode
                       ? 'bg-[#282A2C] hover:bg-[#333537] border-white/10 text-[#E3E3E3]'
                       : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'

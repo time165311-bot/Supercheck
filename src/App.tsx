@@ -23,7 +23,6 @@ import {
 } from './components/SwiperInspectionCarousel';
 import { EmergencyChecklistView } from './components/EmergencyChecklistView';
 import { DrugInventoryView } from './components/DrugInventoryView';
-import { AuraAssistant } from './components/AuraAssistant';
 import { ChannelSelectorModal } from './components/ChannelSelectorModal';
 import { PinUnlockModal } from './components/PinUnlockModal';
 import { WardMembersPanel } from './components/WardMembersPanel';
@@ -50,7 +49,7 @@ import {
 } from './utils/alertUtils';
 import { useChannelSync, persistClearedFlags } from './hooks/useChannelSync';
 import { useAuth } from './hooks/useAuth';
-import { useAuraActions, normalizeCheckResultStatus } from './hooks/useAuraActions';
+import { useInventoryActions, normalizeCheckResultStatus } from './hooks/useInventoryActions';
 import { useScanner } from './hooks/useScanner';
 import { useNavigationHistoryRoot, useHistoryLayer } from './hooks/useNavigationHistory';
 import { formatWardMemberPresence } from './utils/timeFormat';
@@ -82,6 +81,8 @@ import {
   ROOMS,
   buildStandard22BagListConfig,
   buildStandard44CrashCartListConfig,
+  buildDefaultEquipmentMasterMap,
+  saveCustomDefaultEquipmentMasterText,
 } from './constants/initialData';
 import {
   CheckItemState,
@@ -122,6 +123,8 @@ import {
   Settings,
   Search,
   Users,
+  FileSpreadsheet,
+  ScanLine,
 } from 'lucide-react';
 
 import {
@@ -147,9 +150,12 @@ import {
   uploadOptimizedImageToFirebaseStorage,
   resetWardEmergencyBagWithWriteBatch,
   resetWardCrashCartWithWriteBatch,
+  resetWardEquipmentWithWriteBatch,
   subscribeQuotaStatus,
   clearQuotaExceededFlag,
   getQuotaExceededInfo,
+  resolveCanonicalUid,
+  isAuthorizedMemberSession,
   type FirestoreQuotaStatus,
   type CloudConnectivityResult,
 } from './services/firebase';
@@ -327,12 +333,12 @@ export default function App() {
     images?: Array<{ url: string; label?: string }>;
     currentIndex?: number;
   } | null>(null);
-  const [isAuraOpen, setIsAuraOpen] = useState(false);
-  const [hasUnreadAuraMessage, setHasUnreadAuraMessage] = useState(false);
 
   // Active Operator Profile (Strictly isolated per Firebase UID; cleared on logout)
   const [currentUser, setCurrentUser] = useState<User>(() => {
-    const activeUid = auth.currentUser?.uid || null;
+    const activeUid = isAuthorizedMemberSession(auth.currentUser)
+      ? resolveCanonicalUid(auth.currentUser?.uid) || null
+      : null;
     const cachedUser = getCachedUserProfileForUid(activeUid);
     if (cachedUser && activeUid) {
       const resolvedName = (cachedUser.displayName || cachedUser.name || '').trim();
@@ -374,6 +380,7 @@ export default function App() {
 
   const {
     firebaseUser,
+    lineProfile,
     firestoreProfile,
     authReady,
     isAuthenticated,
@@ -386,6 +393,7 @@ export default function App() {
     authError,
     confirmWorkspaceSetup,
     signInWithGoogle,
+    signInWithLine,
     signOut,
     fetchAdminPasscodeStatus,
     setupMasterPasscode,
@@ -723,7 +731,8 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [isDrawerOpen]);
 
-  const activePresenceUid = firebaseUser?.uid || auth.currentUser?.uid || currentUser?.uid || null;
+  const activePresenceUid =
+    currentUser?.uid || resolveCanonicalUid(firebaseUser?.uid || auth.currentUser?.uid) || null;
   const wardOnlineCount = useMemo(() => {
     if (!wardMembers || wardMembers.length === 0) {
       return activePresenceUid ? 1 : 0;
@@ -786,7 +795,6 @@ export default function App() {
 
   const handleLogout = useCallback(async () => {
     clearLingeringSubModals();
-    setIsAuraOpen(false);
     setIsOfficialReportOpen(false);
     setIsHaAuditModalOpen(false);
     await signOut();
@@ -881,9 +889,6 @@ export default function App() {
 
   const handleRoomDrawerOpenChange = (open: boolean) => {
     setIsRoomDrawerOpen(open);
-    if (!open) {
-      setSelectedRoomId(null);
-    }
     setIsBottomBarVisible(true);
     setIsTopHeaderVisible(true);
   };
@@ -1695,7 +1700,7 @@ export default function App() {
     });
   };
 
-  // AuraAssistant handlers extracted cleanly to src/hooks/useAuraActions.ts (initialized below after formattedBagItems/formattedCartItems)
+  // Inventory actions initialized via useInventoryActions below
 
   // Update Note for Defective Item
   const handleUpdateNote = (categoryOrRoomId: string, itemKey: string, note: string) => {
@@ -2192,13 +2197,17 @@ export default function App() {
             ...updatedItem,
             name: prevItem.name,
             code: prevItem.code,
+            assetCode: prevItem.assetCode,
             sap: prevItem.sap,
+            sapCode: prevItem.sapCode,
             qty: prevItem.qty,
             unitText: prevItem.unitText,
             spec: prevItem.spec,
+            orderNo: prevItem.orderNo,
             orderNumber: prevItem.orderNumber,
             no: prevItem.no,
             roomId: prevItem.roomId || sourceRoomId,
+            location: prevItem.location,
             subItems: prevItem.subItems,
             subItemQuantities: prevItem.subItemQuantities,
           }
@@ -3062,6 +3071,168 @@ export default function App() {
     updateChannelData,
   ]);
 
+  // 🔄 Atomic Reset/Import Default Equipment Master (คลินิกงานบริการผู้ป่วยในวิสัญญี) with Offline Cache Fallback
+  const handleResetEquipmentToStandard = useCallback(
+    async (
+      customMasterText?: string
+    ): Promise<{
+      ok: boolean;
+      error?: string;
+      deletedCount?: number;
+      writtenCount?: number;
+      offlineFallback?: boolean;
+    }> => {
+      const currentEqCount = Object.values(equipment || {}).reduce(
+        (sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0),
+        0
+      );
+      if (!canEditStructure && !hasAdminAccess && currentEqCount > 0) {
+        triggerGameToast('ผู้ดูแลระบบล็อกสิทธิ์การแก้ไขโครงสร้างครุภัณฑ์ไว้');
+        return { ok: false, error: 'ผู้ดูแลระบบล็อกสิทธิ์การแก้ไขโครงสร้างครุภัณฑ์ไว้' };
+      }
+
+      if (customMasterText !== undefined && customMasterText.trim()) {
+        saveCustomDefaultEquipmentMasterText(customMasterText);
+      }
+
+      const channelId = resolveWardId(activeChannelId);
+      const isMaster = isDefaultWard(channelId);
+      const chKeys = getChannelStorageKeys(channelId);
+      const masterEquipmentMap = buildDefaultEquipmentMasterMap(customMasterText);
+      const expectedCount = Object.values(masterEquipmentMap).reduce(
+        (sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0),
+        0
+      );
+
+      if (expectedCount === 0) {
+        triggerGameToast('ไม่พบรายการครุภัณฑ์ในชุดข้อมูลมาตรฐาน');
+        return { ok: false, error: 'ไม่พบรายการครุภัณฑ์ในชุดข้อมูลมาตรฐาน' };
+      }
+
+      // Capture recovery snapshot before resetting equipment
+      try {
+        await recordWardSnapshot(
+          {
+            id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            label: `ก่อนโหลดข้อมูลครุภัณฑ์มาตรฐาน (${expectedCount} รายการ)`,
+            createdAt: new Date().toISOString(),
+            channelId,
+            drugs: JSON.parse(JSON.stringify(drugs)),
+            equipment: JSON.parse(JSON.stringify(equipment)),
+            lists: JSON.parse(JSON.stringify(lists)),
+            globalChecks: JSON.parse(JSON.stringify(globalChecks)),
+            emergencyWeekDates: JSON.parse(JSON.stringify(emergencyWeekDates)),
+          },
+          currentUser?.displayName || currentUser?.name || 'Admin'
+        );
+      } catch {
+        // non-blocking
+      }
+
+      const res = await resetWardEquipmentWithWriteBatch(channelId, masterEquipmentMap);
+      const isOfflineFallback = !res.ok;
+
+      const cleanedTombstones = res.ok
+        ? res.cleanedTombstones
+        : getDeletedItemIds(channelId).filter((tok) => {
+            const s = String(tok || '').trim();
+            if (!s) return false;
+            if (
+              s.startsWith('sig:room|') ||
+              s.startsWith('name:room|') ||
+              s.startsWith('code:room|') ||
+              s.startsWith('key:eq_') ||
+              s.startsWith('id:EQ-') ||
+              s.startsWith('id:eq_') ||
+              s.startsWith('EQ-') ||
+              s.startsWith('eq_')
+            ) {
+              return false;
+            }
+            return true;
+          });
+
+      if (isOfflineFallback) {
+        try {
+          localStorage.setItem(`anesthesia_offline_override_ts_${channelId}`, String(Date.now()));
+        } catch {}
+      }
+
+      setDeletedItemIds(channelId, cleanedTombstones);
+      setEquipment(masterEquipmentMap);
+      setStored(chKeys.EQ, masterEquipmentMap);
+      if (isMaster) setStored(STORAGE_KEYS.EQ, masterEquipmentMap);
+
+      updateChannelData((prev) => {
+        const nextChecks: Record<string, Record<string, CheckItemState>> = {};
+        if (prev.globalChecks?.bag) nextChecks.bag = prev.globalChecks.bag;
+        if (prev.globalChecks?.cart) nextChecks.cart = prev.globalChecks.cart;
+        setStored(getChannelChecksKey(channelId), nextChecks);
+        setStored(getChannelDbKey(channelId), {
+          lists: prev.lists,
+          globalChecks: nextChecks,
+          emergencyWeekDates: prev.emergencyWeekDates || {},
+          deletedItemIds: cleanedTombstones,
+          equipmentCleared: false,
+        });
+        return {
+          globalChecks: nextChecks,
+          deletedItemIds: cleanedTombstones,
+          equipmentCleared: false,
+        };
+      });
+
+      await persistClearedFlags({ equipmentCleared: false }, channelId).catch(() => {});
+      reRenderData();
+
+      void logAuditEvent({
+        action: 'RESTORE',
+        targetCollection: 'equipment',
+        targetId: channelId,
+        itemName: `โหลดข้อมูลครุภัณฑ์มาตรฐาน (${expectedCount} รายการ)`,
+        category: 'ครุภัณฑ์ห้องผ่าตัด',
+        oldValue: `ลบรายการเดิม ${res.deletedCount || 0} รายการ`,
+        newValue: isOfflineFallback
+          ? `บันทึกครุภัณฑ์ ${expectedCount} รายการลง Offline Cache`
+          : `บันทึกครุภัณฑ์ ${res.writtenCount} รายการ`,
+        details: {
+          channelId,
+          deletedCount: res.deletedCount || 0,
+          writtenCount: res.writtenCount || expectedCount,
+          offlineFallback: isOfflineFallback,
+        },
+        currentUser,
+      });
+
+      triggerGameToast(
+        isOfflineFallback
+          ? `โหลดครุภัณฑ์มาตรฐาน ${expectedCount} รายการลง Offline Cache ในเครื่องแล้ว`
+          : `โหลดครุภัณฑ์มาตรฐาน ${res.writtenCount || expectedCount} รายการลงฐานข้อมูลแล้ว`
+      );
+      return {
+        ok: true,
+        deletedCount: res.deletedCount || 0,
+        writtenCount: res.writtenCount || expectedCount,
+        offlineFallback: isOfflineFallback,
+      };
+    },
+    [
+      activeChannelId,
+      canEditStructure,
+      currentUser,
+      drugs,
+      emergencyWeekDates,
+      equipment,
+      globalChecks,
+      hasAdminAccess,
+      lists,
+      reRenderData,
+      recordWardSnapshot,
+      triggerGameToast,
+      updateChannelData,
+    ]
+  );
+
   // Calculate Expiry Alerts (Strict Asia/Bangkok UTC+7 + Buddhist Era normalization + Sub-item subExps)
   const expiryAlerts = useMemo<ExpiryAlertItem[]>(() => {
     return getAllExpiryAlerts(lists, wardAppRules.expiryAlertDays || 90);
@@ -3256,20 +3427,20 @@ export default function App() {
         }
 
         rows.push({
-          no: it.no || count++,
-          code: it.code || '-',
-          sap: it.sap || '-',
+          no: it.orderNo || it.orderNumber || it.no || count++,
+          code: it.assetCode || it.code || '-',
+          sap: it.sapCode || it.sap || '-',
           name: it.name,
           spec: it.spec || '-',
           source: it.source || 'เงินบำรุง',
-          date: it.date || '-',
+          date: formatAnyExpDisplayBE(it.date) || it.date || '-',
           qty: it.qty || 1,
           unitText: it.unitText,
           tax: it.tax || 7,
           price: it.price || '-',
-          location: r.n,
+          location: it.location || r.n,
           res: res,
-          note: st?.note || '',
+          note: st?.note || it.statusNote || it.note || '',
         });
       });
     });
@@ -3564,34 +3735,14 @@ export default function App() {
   ]);
 
   const {
-    handleAuraBulkAutoCheck,
-    handleAuraClearInventory,
-    executeAuraClearInventory,
-    executeDeleteAllEquipment,
-    createAuraSnapshot,
-    restoreAuraSnapshot,
-    handleAuraDirectClear,
-    handleAuraUpdateItem,
-    handleAuraBatchUpdateItems,
-    handleAuraSaveWardMemory,
-    handleAuraDeleteSpecificItems,
-    handleAuraAddNewItem,
-    handleAutoFillChecks,
-    handleRestockRequest,
-    handleAttachEquipmentPhotos,
-    handleBulkImportEquipment,
-    handleAuraDeduplicate,
-    handleAuraRemoveExpired,
-    handleAuraRestockDirectItems,
-    handleAuraManageChecks,
-    handleAuraAssignPhotoToItems,
-    handleAuraBatchImportToCategory,
-  } = useAuraActions({
+    handleClearInventory,
+    executeClearInventory,
+    createSnapshot,
+    restoreSnapshot,
+  } = useInventoryActions({
     activeChannelId,
-    activeChannel,
-    currentView,
     currentUser,
-    apiUrl,
+    canDelete,
     drugs,
     setDrugs,
     equipment,
@@ -3602,26 +3753,20 @@ export default function App() {
     setGlobalChecks,
     emergencyWeekDates,
     setEmergencyWeekDates,
-    formattedBagItems,
-    formattedCartItems,
-    setHistoryRecords,
     setPendingClearCategory,
     reRenderData,
-    canDelete,
-    canEditStructure,
-    canExportSheets,
   });
 
   // Unified Snapshot Capture & Admin Master Data Handlers
   const handleCaptureSystemSnapshot = useCallback(
     async (label: string) => {
-      const snap = createAuraSnapshot(label);
+      const snap = createSnapshot(label);
       return await recordWardSnapshot(
         snap,
         currentUser?.displayName || currentUser?.name || 'Admin'
       );
     },
-    [createAuraSnapshot, recordWardSnapshot, currentUser]
+    [createSnapshot, recordWardSnapshot, currentUser]
   );
 
   const handleBatchSaveMasterData = useCallback(
@@ -3685,6 +3830,19 @@ export default function App() {
                   ? {
                       name: ed.name.trim() || arr[idx].name,
                       qty: ed.qtyText.trim() || '1',
+                      ...(ed.orderNo !== undefined
+                        ? { orderNo: ed.orderNo, orderNumber: ed.orderNo, no: ed.orderNo }
+                        : {}),
+                      ...(ed.assetCode !== undefined
+                        ? { assetCode: ed.assetCode, code: ed.assetCode }
+                        : {}),
+                      ...(ed.sapCode !== undefined ? { sapCode: ed.sapCode, sap: ed.sapCode } : {}),
+                      ...(ed.spec !== undefined ? { spec: ed.spec } : {}),
+                      ...(ed.price !== undefined ? { price: ed.price } : {}),
+                      ...(ed.location !== undefined ? { location: ed.location } : {}),
+                      ...(ed.statusNote !== undefined
+                        ? { statusNote: ed.statusNote, note: ed.statusNote }
+                        : {}),
                     }
                   : {}),
                 exp: ed.expText.trim() || undefined,
@@ -3831,19 +3989,29 @@ export default function App() {
           await persistClearedFlags({ drugsCleared: false }, channelId).catch(() => {});
           await saveChannelBatchDrugsToFirebase(channelId, newDrugs).catch(() => {});
         } else if (input.categoryType === 'room') {
-          const roomId = input.groupOrRoom || 'or1';
-          const newEqItems: EquipmentItem[] = input.items.map((it, idx) => ({
-            id: `eq_${roomId}_bulk_${nowStamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
-            name: it.name,
-            qty: it.qty || '1',
-            ...(it.exp ? { exp: it.exp } : {}),
-            type: 'room',
-            roomId,
-          }));
-          const nextEq: Record<string, EquipmentItem[]> = {
-            ...equipment,
-            [roomId]: [...(equipment[roomId] || []), ...newEqItems],
-          };
+          const defaultRoomId = input.groupOrRoom || 'or1';
+          const nextEq: Record<string, EquipmentItem[]> = { ...equipment };
+          const newEqItems: EquipmentItem[] = input.items.map((it, idx) => {
+            const targetRoomId = it.roomId || defaultRoomId;
+            const built: EquipmentItem = {
+              id: `eq_${targetRoomId}_bulk_${nowStamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+              name: it.name,
+              qty: it.qty || '1',
+              ...(it.exp ? { exp: it.exp } : {}),
+              ...(it.orderNo ? { orderNo: it.orderNo, orderNumber: it.orderNo, no: it.orderNo } : {}),
+              ...(it.assetCode ? { assetCode: it.assetCode, code: it.assetCode } : {}),
+              ...(it.sapCode ? { sapCode: it.sapCode, sap: it.sapCode } : {}),
+              ...(it.spec ? { spec: it.spec } : {}),
+              ...(it.price ? { price: it.price } : {}),
+              ...(it.location ? { location: it.location } : {}),
+              ...(it.statusNote ? { statusNote: it.statusNote, note: it.statusNote } : {}),
+              ...(it.status ? { status: it.status } : {}),
+              type: 'room',
+              roomId: targetRoomId,
+            };
+            nextEq[targetRoomId] = [...(nextEq[targetRoomId] || []), built];
+            return built;
+          });
           setEquipment(nextEq);
           setStored(chKeys.EQ, nextEq);
           if (isMaster) setStored(STORAGE_KEYS.EQ, nextEq);
@@ -4271,15 +4439,6 @@ export default function App() {
     onClose: () => setIsOfficialReportOpen(false),
   });
   useHistoryLayer({
-    id: 'modal:aura-assistant',
-    isOpen: isAuraOpen,
-    priority: 2,
-    onClose: () => {
-      setIsAuraOpen(false);
-      window.dispatchEvent(new Event('close_aura_chat'));
-    },
-  });
-  useHistoryLayer({
     id: 'modal:profile',
     isOpen: isProfileOpen,
     priority: 2,
@@ -4348,11 +4507,10 @@ export default function App() {
     id: 'subview:floormap-room',
     isOpen:
       (currentView === 'room_check' || currentView === 'eq_overview') &&
-      (isRoomDrawerOpen || Boolean(selectedRoomId)),
+      isRoomDrawerOpen,
     priority: 3,
     onClose: () => {
       setIsRoomDrawerOpen(false);
-      setSelectedRoomId(null);
     },
   });
 
@@ -4407,7 +4565,6 @@ export default function App() {
     zoomedImgUrl ||
     isChannelModalOpen ||
     isAdminCenterOpen ||
-    isAuraOpen ||
     isHaAuditModalOpen ||
     scannedItemResult ||
     pendingClearCategory ||
@@ -4427,10 +4584,12 @@ export default function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         firebaseUser={firebaseUser}
+        lineProfile={lineProfile}
         savedProfile={firestoreProfile}
         authReady={authReady}
         isAdmin={isAdmin}
         onGoogleSignIn={signInWithGoogle}
+        onLineSignIn={signInWithLine}
         onConfirmWorkspace={handleConfirmWorkspace}
         onSwitchGoogleAccount={signOut}
         authLoading={authLoading}
@@ -4513,7 +4672,7 @@ export default function App() {
             </div>
           </div>
         )}
-        {/* Clean Single Sticky Sub-view Header (< หน้าหลัก | Title | Search + Filter Dropdown | W1-W5 + Actions | ≡ Menu Button) */}
+        {/* Minimalist Single Sticky Sub-view Header */}
         {currentView !== 'home' && (() => {
           const isSearchableSubView =
             currentView === 'drug_check' ||
@@ -4521,42 +4680,42 @@ export default function App() {
             currentView === 'cart_check';
           const searchPlaceholder =
             currentView === 'drug_check'
-              ? 'ค้นหาชื่อยา, สารน้ำ, รหัสบาร์โค้ด...'
-              : 'ค้นหาชื่ออุปกรณ์, รหัส, ตำแหน่ง...';
+              ? 'ค้นหาชื่อยา, สารน้ำ, บาร์โค้ด...'
+              : 'ค้นหาอุปกรณ์, ตำแหน่ง...';
           return (
             <div
-              className={`sticky top-0 z-40 flex items-center justify-between gap-2 flex-wrap xl:flex-nowrap bg-white/95 dark:bg-[#1E1F20]/95 backdrop-blur-md px-3 sm:px-4 py-2 mb-4 rounded-2xl border border-slate-200 dark:border-white/10 shadow-xs transition-opacity duration-200 ${
+              className={`sticky top-0 z-40 flex items-center justify-between gap-2.5 flex-wrap xl:flex-nowrap bg-white/95 dark:bg-[#131314]/95 backdrop-blur-md -mx-4 sm:-mx-6 xl:-mx-8 px-4 sm:px-6 xl:px-8 py-2.5 mb-4 border-b border-slate-200/80 dark:border-white/10 transition-opacity duration-200 lg:transition-all lg:duration-200 lg:ease-out ${
                 isRoomDrawerOpen || isExternalModalOpen
                   ? 'opacity-0 pointer-events-none'
-                  : 'opacity-100 pointer-events-auto'
+                  : isTopHeaderVisible
+                  ? 'opacity-100 pointer-events-auto lg:translate-y-0'
+                  : 'opacity-100 pointer-events-auto lg:-translate-y-3 lg:opacity-0 lg:pointer-events-none'
               }`}
             >
-              <button
-                onClick={handleUiBackToHome}
-                type="button"
-                className="order-1 flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-800 dark:text-[#E3E3E3] font-bold text-xs sm:text-sm transition-colors cursor-pointer active:opacity-80 border border-slate-200 dark:border-white/10 shrink-0 whitespace-nowrap"
-              >
-                <ChevronLeft className="w-4 h-4 text-blue-600 dark:text-[#A8C7FA] stroke-[2.5] pointer-events-none" />
-                <span className="pointer-events-none">หน้าหลัก</span>
-              </button>
+              <div className="order-1 flex items-center gap-2.5 min-w-0">
+                <button
+                  onClick={handleUiBackToHome}
+                  type="button"
+                  className="flex items-center gap-1 px-2 py-1.5 -ml-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-[#C4C7C5] dark:hover:text-[#E3E3E3] dark:hover:bg-[#282A2C] font-semibold text-xs sm:text-sm transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <ChevronLeft className="w-4 h-4 stroke-[2.25] pointer-events-none" />
+                  <span className="pointer-events-none">หน้าหลัก</span>
+                </button>
 
-              <h1
-                className={`order-2 text-sm sm:text-base font-bold text-slate-800 dark:text-[#E3E3E3] truncate px-1 sm:px-2 min-w-0 ${
-                  isSearchableSubView
-                    ? 'flex-1 text-center xl:flex-initial xl:text-left xl:shrink-0'
-                    : 'flex-1 text-center'
-                }`}
-              >
-                {currentView === 'drug_check' && '💊 คลังยา & สารน้ำ'}
-                {currentView === 'room_check' && '🩺 ครุภัณฑ์ประจำห้องผ่าตัด'}
-                {currentView === 'bag_check' && '🎒 กระเป๋าฉุกเฉิน'}
-                {currentView === 'cart_check' && '🛒 รถฉุกเฉิน'}
-                {currentView === 'eq_overview' && '📋 ภาพรวมครุภัณฑ์วิสัญญี'}
-              </h1>
+                <span className="h-4 w-px bg-slate-200 dark:bg-white/10 shrink-0 hidden sm:block" aria-hidden="true" />
+
+                <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-[#E3E3E3] truncate min-w-0">
+                  {currentView === 'drug_check' && 'คลังยา & สารน้ำ'}
+                  {currentView === 'room_check' && 'ครุภัณฑ์ห้องผ่าตัด'}
+                  {currentView === 'bag_check' && 'กระเป๋าฉุกเฉิน'}
+                  {currentView === 'cart_check' && 'รถฉุกเฉิน'}
+                  {currentView === 'eq_overview' && 'ภาพรวมครุภัณฑ์วิสัญญี'}
+                </h1>
+              </div>
 
               {isSearchableSubView && (
                 <>
-                  <div className="order-4 w-full xl:order-3 xl:flex-1 xl:min-w-[220px] xl:max-w-[360px] flex items-center gap-1.5 min-w-0">
+                  <div className="order-4 w-full xl:order-3 xl:flex-1 xl:min-w-[200px] xl:max-w-[300px] flex items-center gap-1.5 min-w-0">
                     <div className="relative flex-1 min-w-0">
                       <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#8E918F]" />
                       <input
@@ -4564,7 +4723,7 @@ export default function App() {
                         value={subViewSearchQuery}
                         onChange={(e) => setSubViewSearchQuery(e.target.value)}
                         placeholder={searchPlaceholder}
-                        className="w-full h-9 pl-8.5 pr-8 rounded-xl bg-slate-100/90 dark:bg-[#282A2C] border border-slate-200 dark:border-white/10 text-slate-900 dark:text-[#E3E3E3] text-xs font-medium outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] transition placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
+                        className="w-full h-8.5 pl-8.5 pr-8 rounded-xl bg-slate-100/80 dark:bg-[#1E1F20] border border-transparent focus:border-slate-300 dark:focus:border-white/20 text-slate-900 dark:text-[#E3E3E3] text-xs font-medium outline-none transition placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
                       />
                       {subViewSearchQuery && (
                         <button
@@ -4582,7 +4741,7 @@ export default function App() {
 
                   <div
                     ref={handleSubViewActionsHostRef}
-                    className="order-5 w-full xl:w-auto xl:order-4 flex items-center justify-between xl:justify-end gap-1.5 flex-wrap xl:flex-nowrap min-w-0 shrink-0"
+                    className="order-5 w-full xl:w-auto xl:order-4 flex items-center justify-between xl:justify-end gap-2 flex-wrap xl:flex-nowrap min-w-0 shrink-0"
                   />
                 </>
               )}
@@ -4592,11 +4751,11 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setIsAdminCenterOpen(true)}
-                    className="flex h-9 px-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-white dark:text-zinc-100 border border-zinc-900 dark:border-zinc-700 items-center justify-center gap-1.5 font-bold text-xs transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                    className="flex h-8.5 px-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-transparent hover:bg-slate-100 dark:hover:bg-[#282A2C] text-slate-700 dark:text-[#C4C7C5] items-center justify-center gap-1.5 font-semibold text-xs transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                     title="ศูนย์ควบคุมหลังบ้าน (Admin Center)"
                     aria-label="ศูนย์ควบคุมหลังบ้าน"
                   >
-                    <Shield className="w-3.5 h-3.5 text-white dark:text-zinc-200 pointer-events-none" />
+                    <Shield className="w-3.5 h-3.5 pointer-events-none" />
                     <span className="hidden sm:inline pointer-events-none">หลังบ้าน</span>
                   </button>
                 )}
@@ -4607,7 +4766,7 @@ export default function App() {
                     e.stopPropagation();
                     setIsDrawerOpen(true);
                   }}
-                  className="hidden md:flex w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 items-center justify-center transition-colors cursor-pointer shrink-0 active:scale-95"
+                  className="hidden md:flex w-8.5 h-8.5 rounded-xl hover:bg-slate-100 dark:hover:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] items-center justify-center transition-colors cursor-pointer shrink-0"
                   title="เปิดเมนูระบบและตั้งค่า"
                   aria-label="เปิดเมนูระบบ"
                 >
@@ -4620,202 +4779,211 @@ export default function App() {
 
         {/* 1. HOME DASHBOARD */}
         {currentView === 'home' && (
-          <ModernDashboard
-            currentUser={currentUser}
-            drugs={drugs}
-            equipment={equipment}
-            lists={lists}
-            globalChecks={globalChecks}
-            expiryAlerts={expiryAlerts}
-            unreadBadgeCount={unreadNotificationCount}
-            theme={theme}
-            onToggleTheme={toggleTheme}
-            activeCategory={activeCategory}
-            activeCategoryIndex={activeCategoryIndex}
-            onSelectCategory={(cat, idx) => setCategoryAndIndex(cat, idx)}
-            onOpenChannelSelector={() => setIsChannelModalOpen(true)}
-            onNavigate={(view) => {
-              if (view === 'drug_check') {
-                setCategoryAndIndex('medicine', 0);
-              } else if (view === 'room_check' || view === 'eq_overview') {
-                setSelectedRoomId(null);
+          <div key="home" className="animate-fade-in">
+            <ModernDashboard
+              currentUser={currentUser}
+              drugs={drugs}
+              equipment={equipment}
+              lists={lists}
+              globalChecks={globalChecks}
+              expiryAlerts={expiryAlerts}
+              unreadBadgeCount={unreadNotificationCount}
+              theme={theme}
+              onToggleTheme={toggleTheme}
+              activeCategory={activeCategory}
+              activeCategoryIndex={activeCategoryIndex}
+              onSelectCategory={(cat, idx) => setCategoryAndIndex(cat, idx)}
+              onOpenChannelSelector={() => setIsChannelModalOpen(true)}
+              onNavigate={(view) => {
+                if (view === 'drug_check') {
+                  setCategoryAndIndex('medicine', 0);
+                } else if (view === 'room_check' || view === 'eq_overview') {
+                  setSelectedRoomId(null);
+                  setCategoryAndIndex('equipment', 1);
+                } else if (view === 'bag_check') {
+                  setCategoryAndIndex('bag', 2);
+                } else if (view === 'cart_check') {
+                  setCategoryAndIndex('cart', 3);
+                }
+                changeView(view as any);
+              }}
+              onSelectRoom={(roomId) => {
+                setSelectedRoomId(roomId);
                 setCategoryAndIndex('equipment', 1);
-              } else if (view === 'bag_check') {
-                setCategoryAndIndex('bag', 2);
-              } else if (view === 'cart_check') {
-                setCategoryAndIndex('cart', 3);
-              }
-              changeView(view as any);
-            }}
-            onSelectRoom={(roomId) => {
-              setSelectedRoomId(roomId);
-              setCategoryAndIndex('equipment', 1);
-              setIsRoomDrawerOpen(true);
-              setCurrentView('room_check');
-            }}
-            onOpenNotifications={() => {
-              markAlertsAsRead(expiryAlerts);
-              setAlertSyncTick((t) => t + 1);
-              setIsNotificationOpen(true);
-            }}
-            onOpenProfile={() => setIsSettingsOpen(true)}
-            onOpenDrawer={() => setIsDrawerOpen(true)}
-            onOpenMenu={() => setIsDrawerOpen(true)}
-            onOpenReport={() => {
-              setReportCategory('eq');
-              setIsOfficialReportOpen(true);
-            }}
-            onOpenSheets={() => {
-              if (canAccessAdmin) {
-                setAdminCenterInitialTab('backup');
-                setIsAdminCenterOpen(true);
-              } else {
-                setDrawerView('main');
-                setIsDrawerOpen(true);
-              }
-            }}
-            sheetUrl={sheetUrl}
-            onToggleCheck={handleToggleCheck}
-            onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
-            overallStats={overallStats}
-            canExportSheets={canExportSheets}
-            canAccessAdmin={canAccessAdmin}
-            onOpenAdminCenter={() => setIsAdminCenterOpen(true)}
-          />
+                setIsRoomDrawerOpen(typeof window !== 'undefined' && window.innerWidth < 1024);
+                setCurrentView('room_check');
+              }}
+              onOpenNotifications={() => {
+                markAlertsAsRead(expiryAlerts);
+                setAlertSyncTick((t) => t + 1);
+                setIsNotificationOpen(true);
+              }}
+              onOpenProfile={() => setIsSettingsOpen(true)}
+              onOpenDrawer={() => setIsDrawerOpen(true)}
+              onOpenMenu={() => setIsDrawerOpen(true)}
+              onOpenReport={() => {
+                setReportCategory('eq');
+                setIsOfficialReportOpen(true);
+              }}
+              onOpenSheets={() => {
+                if (canAccessAdmin) {
+                  setAdminCenterInitialTab('backup');
+                  setIsAdminCenterOpen(true);
+                } else {
+                  setDrawerView('main');
+                  setIsDrawerOpen(true);
+                }
+              }}
+              sheetUrl={sheetUrl}
+              onToggleCheck={handleToggleCheck}
+              onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
+              overallStats={overallStats}
+              canExportSheets={canExportSheets}
+              canAccessAdmin={canAccessAdmin}
+              onOpenAdminCenter={() => setIsAdminCenterOpen(true)}
+              isTopHeaderVisible={isTopHeaderVisible}
+            />
+          </div>
         )}
 
         {/* 2. DRUG & INVENTORY CHECK */}
         {currentView === 'drug_check' && (
-          <DrugInventoryView
-            currentUser={currentUser}
-            onBack={handleUiBackToHome}
-            sheetUrl={sheetUrl}
-            apiUrl={apiUrl}
-            drugs={drugs}
-            onDrugsChange={handleDrugsChange}
-            onOpenPreview={() => {
-              setReportCategory('drug');
-              setReportInitialWeekDates(emergencyWeekDates.drug);
-              setIsOfficialReportOpen(true);
-            }}
-            canDelete={canDelete}
-            canEditStructure={canEditStructure}
-            expiryAlertDays={wardAppRules.expiryAlertDays || 90}
-            searchQuery={subViewSearchQuery}
-            onSearchQueryChange={setSubViewSearchQuery}
-            checks={globalChecks['drug'] || {}}
-            onToggleCheck={(itemKey, result, itemName, week, isMass, custom) =>
-              handleToggleCheck('drug', itemKey, result, itemName, week, isMass, custom)
-            }
-            onUpdateNote={(itemKey, note) => handleUpdateNote('drug', itemKey, note)}
-            weekDates={emergencyWeekDates.drug}
-            onWeekDatesChange={(dates) => {
-              setEmergencyWeekDates((prev) => {
-                const updated = { ...prev, drug: dates };
-                setStored(getChannelWeekDatesKey(activeChannelId), updated);
-                return updated;
-              });
-            }}
-            onClearWeekChecks={(week) => handleClearEmergencyWeek('drug', week)}
-            onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('drug', week, itemTargets)}
-            onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
-            onZoomImage={(imgUrl) => setZoomedImgUrl(imgUrl)}
-            filterHost={subViewFilterHost}
-            actionsHost={subViewActionsHost}
-          />
+          <div key="drug_check" className="animate-fade-in">
+            <DrugInventoryView
+              currentUser={currentUser}
+              onBack={handleUiBackToHome}
+              sheetUrl={sheetUrl}
+              apiUrl={apiUrl}
+              drugs={drugs}
+              onDrugsChange={handleDrugsChange}
+              onOpenPreview={() => {
+                setReportCategory('drug');
+                setReportInitialWeekDates(emergencyWeekDates.drug);
+                setIsOfficialReportOpen(true);
+              }}
+              canDelete={canDelete}
+              canEditStructure={canEditStructure}
+              expiryAlertDays={wardAppRules.expiryAlertDays || 90}
+              searchQuery={subViewSearchQuery}
+              onSearchQueryChange={setSubViewSearchQuery}
+              checks={globalChecks['drug'] || {}}
+              onToggleCheck={(itemKey, result, itemName, week, isMass, custom) =>
+                handleToggleCheck('drug', itemKey, result, itemName, week, isMass, custom)
+              }
+              onUpdateNote={(itemKey, note) => handleUpdateNote('drug', itemKey, note)}
+              weekDates={emergencyWeekDates.drug}
+              onWeekDatesChange={(dates) => {
+                setEmergencyWeekDates((prev) => {
+                  const updated = { ...prev, drug: dates };
+                  setStored(getChannelWeekDatesKey(activeChannelId), updated);
+                  return updated;
+                });
+              }}
+              onClearWeekChecks={(week) => handleClearEmergencyWeek('drug', week)}
+              onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('drug', week, itemTargets)}
+              onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
+              onZoomImage={(imgUrl) => setZoomedImgUrl(imgUrl)}
+              filterHost={subViewFilterHost}
+              actionsHost={subViewActionsHost}
+            />
+          </div>
         )}
 
         {/* 3. EMERGENCY BAG CHECK (กระเป๋าฉุกเฉิน Checklist View) */}
         {currentView === 'bag_check' && (
-          <EmergencyChecklistView
-            type="bag"
-            title="ตรวจเช็กกระเป๋าฉุกเฉิน (Emergency Bag)"
-            subtitle="ตรวจสอบอุปกรณ์และยาฉุกเฉินประจำกระเป๋า"
-            listConfig={lists.bag}
-            checks={globalChecks['bag'] || {}}
-            onToggleCheck={(itemKey, result, itemName, week, isMass, custom) =>
-              handleToggleCheck('bag', itemKey, result, itemName, week, isMass, custom)
-            }
-            onUpdateNote={(itemKey, note) => handleUpdateNote('bag', itemKey, note)}
-            onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
-            onZoomImage={(imgUrl) => setZoomedImgUrl(imgUrl)}
-            onBack={handleUiBackToHome}
-            onAddItem={(newItem) => handleAddItem('bag', newItem)}
-            onDeleteItem={handleDeleteItem}
-            onEditItem={(item) => handleEditItem('bag', item)}
-            weekDates={emergencyWeekDates.bag}
-            onWeekDatesChange={(dates) => {
-              setEmergencyWeekDates((prev) => {
-                const updated = { ...prev, bag: dates };
-                setStored(getChannelWeekDatesKey(activeChannelId), updated);
-                return updated;
-              });
-            }}
-            onSaveByWeek={(week, dates) => handleSaveEmergencyAndPreview('bag', week, dates)}
-            onClearWeekChecks={(week) => handleClearEmergencyWeek('bag', week)}
-            onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('bag', week, itemTargets)}
-            isSavingReport={isSavingReport}
-            onClearAll={handleAuraClearInventory}
-            onResetBagToStandard22={canEditStructure ? handleResetBagToStandard22 : undefined}
-            isVisible={isBottomBarVisible}
-            canDelete={canDelete}
-            canEditStructure={canEditStructure}
-            focusItemRequest={pendingFocusAlertItem}
-            onFocusItemHandled={() => setPendingFocusAlertItem(null)}
-            searchQuery={subViewSearchQuery}
-            onSearchQueryChange={setSubViewSearchQuery}
-            filterHost={subViewFilterHost}
-            actionsHost={subViewActionsHost}
-          />
+          <div key="bag_check" className="animate-fade-in">
+            <EmergencyChecklistView
+              type="bag"
+              title="ตรวจเช็กกระเป๋าฉุกเฉิน (Emergency Bag)"
+              subtitle="ตรวจสอบอุปกรณ์และยาฉุกเฉินประจำกระเป๋า"
+              listConfig={lists.bag}
+              checks={globalChecks['bag'] || {}}
+              onToggleCheck={(itemKey, result, itemName, week, isMass, custom) =>
+                handleToggleCheck('bag', itemKey, result, itemName, week, isMass, custom)
+              }
+              onUpdateNote={(itemKey, note) => handleUpdateNote('bag', itemKey, note)}
+              onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
+              onZoomImage={(imgUrl) => setZoomedImgUrl(imgUrl)}
+              onBack={handleUiBackToHome}
+              onAddItem={(newItem) => handleAddItem('bag', newItem)}
+              onDeleteItem={handleDeleteItem}
+              onEditItem={(item) => handleEditItem('bag', item)}
+              weekDates={emergencyWeekDates.bag}
+              onWeekDatesChange={(dates) => {
+                setEmergencyWeekDates((prev) => {
+                  const updated = { ...prev, bag: dates };
+                  setStored(getChannelWeekDatesKey(activeChannelId), updated);
+                  return updated;
+                });
+              }}
+              onSaveByWeek={(week, dates) => handleSaveEmergencyAndPreview('bag', week, dates)}
+              onClearWeekChecks={(week) => handleClearEmergencyWeek('bag', week)}
+              onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('bag', week, itemTargets)}
+              isSavingReport={isSavingReport}
+              onClearAll={handleClearInventory}
+              onResetBagToStandard22={canEditStructure ? handleResetBagToStandard22 : undefined}
+              isVisible={isBottomBarVisible}
+              canDelete={canDelete}
+              canEditStructure={canEditStructure}
+              focusItemRequest={pendingFocusAlertItem}
+              onFocusItemHandled={() => setPendingFocusAlertItem(null)}
+              searchQuery={subViewSearchQuery}
+              onSearchQueryChange={setSubViewSearchQuery}
+              filterHost={subViewFilterHost}
+              actionsHost={subViewActionsHost}
+            />
+          </div>
         )}
 
         {/* 4. CRASH CART CHECK (รถฉุกเฉิน Checklist View) */}
         {currentView === 'cart_check' && (
-          <EmergencyChecklistView
-            type="cart"
-            title="ตรวจเช็กรถฉุกเฉิน (Crash Cart)"
-            subtitle="ตรวจสอบอุปกรณ์และยาประจำรถเข็นฉุกเฉินแต่ละชั้น"
-            listConfig={lists.cart}
-            checks={globalChecks['cart'] || {}}
-            onToggleCheck={(itemKey, result, itemName, week, isMass, custom) =>
-              handleToggleCheck('cart', itemKey, result, itemName, week, isMass, custom)
-            }
-            onUpdateNote={(itemKey, note) => handleUpdateNote('cart', itemKey, note)}
-            onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
-            onZoomImage={(imgUrl) => setZoomedImgUrl(imgUrl)}
-            onBack={handleUiBackToHome}
-            onAddItem={(newItem) => handleAddItem('cart', newItem)}
-            onDeleteItem={handleDeleteItem}
-            onEditItem={(item) => handleEditItem('cart', item)}
-            weekDates={emergencyWeekDates.cart}
-            onWeekDatesChange={(dates) => {
-              setEmergencyWeekDates((prev) => {
-                const updated = { ...prev, cart: dates };
-                setStored(getChannelWeekDatesKey(activeChannelId), updated);
-                return updated;
-              });
-            }}
-            onSaveByWeek={(week, dates) => handleSaveEmergencyAndPreview('cart', week, dates)}
-            onClearWeekChecks={(week) => handleClearEmergencyWeek('cart', week)}
-            onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('cart', week, itemTargets)}
-            isSavingReport={isSavingReport}
-            onClearAll={handleAuraClearInventory}
-            onResetCartToStandard44={handleResetCartToStandard44}
-            isVisible={isBottomBarVisible}
-            canDelete={canDelete}
-            canEditStructure={canEditStructure}
-            focusItemRequest={pendingFocusAlertItem}
-            onFocusItemHandled={() => setPendingFocusAlertItem(null)}
-            searchQuery={subViewSearchQuery}
-            onSearchQueryChange={setSubViewSearchQuery}
-            filterHost={subViewFilterHost}
-            actionsHost={subViewActionsHost}
-          />
+          <div key="cart_check" className="animate-fade-in">
+            <EmergencyChecklistView
+              type="cart"
+              title="ตรวจเช็กรถฉุกเฉิน (Crash Cart)"
+              subtitle="ตรวจสอบอุปกรณ์และยาประจำรถเข็นฉุกเฉินแต่ละชั้น"
+              listConfig={lists.cart}
+              checks={globalChecks['cart'] || {}}
+              onToggleCheck={(itemKey, result, itemName, week, isMass, custom) =>
+                handleToggleCheck('cart', itemKey, result, itemName, week, isMass, custom)
+              }
+              onUpdateNote={(itemKey, note) => handleUpdateNote('cart', itemKey, note)}
+              onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
+              onZoomImage={(imgUrl) => setZoomedImgUrl(imgUrl)}
+              onBack={handleUiBackToHome}
+              onAddItem={(newItem) => handleAddItem('cart', newItem)}
+              onDeleteItem={handleDeleteItem}
+              onEditItem={(item) => handleEditItem('cart', item)}
+              weekDates={emergencyWeekDates.cart}
+              onWeekDatesChange={(dates) => {
+                setEmergencyWeekDates((prev) => {
+                  const updated = { ...prev, cart: dates };
+                  setStored(getChannelWeekDatesKey(activeChannelId), updated);
+                  return updated;
+                });
+              }}
+              onSaveByWeek={(week, dates) => handleSaveEmergencyAndPreview('cart', week, dates)}
+              onClearWeekChecks={(week) => handleClearEmergencyWeek('cart', week)}
+              onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('cart', week, itemTargets)}
+              isSavingReport={isSavingReport}
+              onClearAll={handleClearInventory}
+              onResetCartToStandard44={handleResetCartToStandard44}
+              isVisible={isBottomBarVisible}
+              canDelete={canDelete}
+              canEditStructure={canEditStructure}
+              focusItemRequest={pendingFocusAlertItem}
+              onFocusItemHandled={() => setPendingFocusAlertItem(null)}
+              searchQuery={subViewSearchQuery}
+              onSearchQueryChange={setSubViewSearchQuery}
+              filterHost={subViewFilterHost}
+              actionsHost={subViewActionsHost}
+            />
+          </div>
         )}
 
         {/* 5. ROOM EQUIPMENT CHECK (ผังห้องผ่าตัด FLOOR MAP - Clean Unified Layout) */}
         {(currentView === 'room_check' || currentView === 'eq_overview') && (
-          <div className="space-y-4 animate-in fade-in duration-300">
+          <div key="room_check" className="space-y-4 animate-fade-in">
             <FloorMap
               rooms={ROOMS}
               selectedRoomId={selectedRoomId}
@@ -4833,7 +5001,10 @@ export default function App() {
               onEditEquipment={handleEditRoomEquipment}
               canEditStructure={canEditStructure}
               onDeleteEquipment={canDelete ? handleDeleteRoomEquipment : undefined}
-              onClearAllEquipment={canDelete ? () => handleAuraClearInventory('ครุภัณฑ์') : undefined}
+              onClearAllEquipment={canDelete ? () => handleClearInventory('ครุภัณฑ์') : undefined}
+              onResetEquipmentToStandard={
+                canEditStructure || hasAdminAccess ? handleResetEquipmentToStandard : undefined
+              }
             />
           </div>
         )}
@@ -4857,7 +5028,7 @@ export default function App() {
           {/* Separate Solid Dimming Backdrop (never shares opacity with sheet panel) */}
           <div
             aria-hidden="true"
-            className={`fixed inset-0 bg-black/55 transition-opacity duration-200 ease-out ${
+            className={`fixed inset-0 bg-black/55 transition-opacity duration-300 ease-out ${
               isDrawerMounted
                 ? 'opacity-100 pointer-events-auto'
                 : 'opacity-0 pointer-events-none'
@@ -4870,7 +5041,7 @@ export default function App() {
           />
 
           <div
-            className={`relative z-10 w-full max-w-lg md:max-w-[400px] md:w-[380px] max-h-[88dvh] md:h-full md:max-h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-[2rem] flex flex-col border-t border-x md:border-t-0 md:border-l md:border-y-0 shadow-2xl overflow-hidden transition-transform duration-200 ease-out will-change-transform select-none pointer-events-auto bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 ${
+            className={`relative z-10 w-full max-w-lg md:max-w-[400px] md:w-[380px] max-h-[88dvh] md:h-full md:max-h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-[2rem] flex flex-col border-t border-x md:border-t-0 md:border-l md:border-y-0 shadow-2xl overflow-hidden transition-transform duration-300 ease-out will-change-transform select-none pointer-events-auto bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 ${
               isDrawerMounted
                 ? 'translate-y-0 md:translate-x-0'
                 : 'translate-y-full md:translate-y-0 md:translate-x-full'
@@ -4993,7 +5164,7 @@ export default function App() {
                     e.stopPropagation();
                     setDrawerView('friends');
                   }}
-                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
+                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-all duration-200 cursor-pointer active:scale-[0.98] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <div className="p-2 rounded-xl border shrink-0 bg-white border-slate-200 text-slate-700 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
@@ -5027,7 +5198,7 @@ export default function App() {
                       void fetchStorageUsage();
                     }
                   }}
-                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
+                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-all duration-200 cursor-pointer active:scale-[0.98] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <div className="p-2 rounded-xl border shrink-0 bg-white border-slate-200 text-slate-700 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
@@ -5065,6 +5236,94 @@ export default function App() {
                   </div>
                 </button>
 
+                {/* เครื่องมือและรายงาน (Tools & Export) */}
+                <div className="pt-2 pb-1">
+                  <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider px-1">
+                    เครื่องมือและรายงาน (Tools & Export)
+                  </span>
+                </div>
+
+                {/* Barcode Scan */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsDrawerOpen(false);
+                    setIsBarcodeScannerOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-all duration-200 cursor-pointer active:scale-[0.98] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="p-2 rounded-xl border shrink-0 bg-white border-slate-200 text-slate-700 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
+                      <Barcode size={18} />
+                    </div>
+                    <div className="text-left min-w-0">
+                      <div className="truncate">สแกนบาร์โค้ดด่วน</div>
+                      <div className="text-[11px] font-normal truncate text-slate-500 dark:text-slate-400">
+                        สแกนรหัสเวชภัณฑ์และครุภัณฑ์
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight size={18} className="text-slate-400 dark:text-slate-500 shrink-0" />
+                </button>
+
+                {/* PDF Report */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsDrawerOpen(false);
+                    setReportCategory('eq');
+                    setIsOfficialReportOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-all duration-200 cursor-pointer active:scale-[0.98] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="p-2 rounded-xl border shrink-0 bg-white border-slate-200 text-slate-700 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
+                      <FileText size={18} />
+                    </div>
+                    <div className="text-left min-w-0">
+                      <div className="truncate">รายงาน PDF / พรีวิว</div>
+                      <div className="text-[11px] font-normal truncate text-slate-500 dark:text-slate-400">
+                        ออกรายงานมาตรฐานและพิมพ์เอกสาร A4
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight size={18} className="text-slate-400 dark:text-slate-500 shrink-0" />
+                </button>
+
+                {/* Google Sheets */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsDrawerOpen(false);
+                    if (sheetUrl?.trim()) {
+                      window.open(sheetUrl.trim(), '_blank');
+                    } else if (canAccessAdmin) {
+                      setAdminCenterInitialTab('backup');
+                      setIsAdminCenterOpen(true);
+                    } else {
+                      setDrawerView('main');
+                      setIsDrawerOpen(true);
+                    }
+                  }}
+                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-all duration-200 cursor-pointer active:scale-[0.98] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="p-2 rounded-xl border shrink-0 bg-white border-slate-200 text-slate-700 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
+                      <FileSpreadsheet size={18} />
+                    </div>
+                    <div className="text-left min-w-0">
+                      <div className="truncate">Google Sheets</div>
+                      <div className="text-[11px] font-normal truncate text-slate-500 dark:text-slate-400">
+                        เปิดชีตบันทึกข้อมูลออนไลน์
+                      </div>
+                    </div>
+                  </div>
+                  <ExternalLink size={16} className="text-slate-400 dark:text-slate-500 shrink-0" />
+                </button>
+
                 {/* 4. สลับธีม */}
                 <button
                   type="button"
@@ -5073,7 +5332,7 @@ export default function App() {
                     e.stopPropagation();
                     toggleTheme();
                   }}
-                  className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
+                  className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-semibold border transition-all duration-200 cursor-pointer active:scale-[0.98] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
                 >
                   <div className="flex items-center gap-3.5">
                     {isDark ? <Moon size={18} className="text-slate-300" /> : <Sun size={18} className="text-slate-700" />}
@@ -5089,7 +5348,7 @@ export default function App() {
                     e.stopPropagation();
                     void handleLogout();
                   }}
-                  className="w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl text-sm font-semibold border transition-colors cursor-pointer active:scale-[0.99] bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:hover:bg-rose-900/60 dark:text-rose-300 dark:border-rose-800/60"
+                  className="w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl text-sm font-semibold border transition-all duration-200 cursor-pointer active:scale-[0.98] bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:hover:bg-rose-900/60 dark:text-rose-300 dark:border-rose-800/60"
                 >
                   <LogOut size={18} />
                   <span>ออกจากระบบ / เปลี่ยนผู้ใช้งาน</span>
@@ -5509,7 +5768,7 @@ export default function App() {
         canExportSheets={canExportSheets}
       />
 
-      {/* FULLSCREEN IMAGE LIGHTBOX PREVIEW MODAL (Aura Chat & Staging Attachments) */}
+      {/* FULLSCREEN IMAGE LIGHTBOX PREVIEW MODAL */}
       {previewImage && (
         <div
           className="fixed inset-0 z-[60] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
@@ -5717,7 +5976,7 @@ export default function App() {
               </div>
             </div>
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              น้องออร่าได้รับคำสั่งให้ล้างรายการทั้งหมดในหมวด <span className="font-bold text-rose-600 dark:text-rose-400">"{pendingClearCategory}"</span> คุณแน่ใจหรือไม่ว่าต้องการดำเนินการ? ข้อมูลจะถูกลบและบันทึกใน Audit Log
+              คุณต้องการล้างรายการทั้งหมดในหมวด <span className="font-bold text-rose-600 dark:text-rose-400">"{pendingClearCategory}"</span> หรือไม่? ข้อมูลจะถูกลบและบันทึกใน Audit Log
             </p>
             <div className="flex gap-3 pt-2">
               <button
@@ -5730,7 +5989,7 @@ export default function App() {
                 onClick={() => {
                   const targetCat = pendingClearCategory;
                   guardWithPin(`ล้างข้อมูลหมวด "${targetCat}"`, () => {
-                    void executeAuraClearInventory(targetCat);
+                    void executeClearInventory(targetCat);
                   });
                 }}
                 className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold transition shadow-lg shadow-rose-600/30 cursor-pointer"
@@ -5994,7 +6253,8 @@ export default function App() {
           }}
           onLogout={handleLogout}
           onUpdateAvatar={(newAvatar) => {
-            const targetUid = currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+            const targetUid =
+              currentUser.uid || resolveCanonicalUid(firebaseUser?.uid || auth.currentUser?.uid) || '';
             const updated: User = {
               ...currentUser,
               avatar: newAvatar || undefined,
@@ -6004,13 +6264,15 @@ export default function App() {
             if (targetUid) saveCachedUserProfileForUid(targetUid, updated);
           }}
           onUpdatePosition={(newPos) => {
-            const targetUid = currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+            const targetUid =
+              currentUser.uid || resolveCanonicalUid(firebaseUser?.uid || auth.currentUser?.uid) || '';
             const updated: User = { ...currentUser, position: newPos };
             setCurrentUser(updated);
             if (targetUid) saveCachedUserProfileForUid(targetUid, updated);
           }}
           onUpdateSignature={(newSig) => {
-            const targetUid = currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+            const targetUid =
+              currentUser.uid || resolveCanonicalUid(firebaseUser?.uid || auth.currentUser?.uid) || '';
             const updated: User = {
               ...currentUser,
               signature: newSig || '',
@@ -6021,7 +6283,10 @@ export default function App() {
           }}
           onUpdateUser={(updated) => {
             const targetUid =
-              updated.uid || currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+              updated.uid ||
+              currentUser.uid ||
+              resolveCanonicalUid(firebaseUser?.uid || auth.currentUser?.uid) ||
+              '';
             const resolvedAvatar = updated.avatarUrl ?? updated.avatar ?? null;
             const normalized: User = {
               ...updated,
@@ -6047,7 +6312,8 @@ export default function App() {
         theme={theme}
         onUpdateAvatar={(newAvatar) => {
           if (!currentUser) return;
-          const targetUid = currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+          const targetUid =
+            currentUser.uid || resolveCanonicalUid(firebaseUser?.uid || auth.currentUser?.uid) || '';
           const updated: User = {
             ...currentUser,
             avatar: newAvatar || undefined,
@@ -6058,14 +6324,16 @@ export default function App() {
         }}
         onUpdatePosition={(newPos) => {
           if (!currentUser) return;
-          const targetUid = currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+          const targetUid =
+            currentUser.uid || resolveCanonicalUid(firebaseUser?.uid || auth.currentUser?.uid) || '';
           const updated: User = { ...currentUser, position: newPos };
           setCurrentUser(updated);
           if (targetUid) saveCachedUserProfileForUid(targetUid, updated);
         }}
         onUpdateSignature={(newSig) => {
           if (!currentUser) return;
-          const targetUid = currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+          const targetUid =
+            currentUser.uid || resolveCanonicalUid(firebaseUser?.uid || auth.currentUser?.uid) || '';
           const updated: User = {
             ...currentUser,
             signature: newSig || '',
@@ -6076,7 +6344,10 @@ export default function App() {
         }}
         onUpdateUser={(updated) => {
           const targetUid =
-            updated.uid || currentUser.uid || firebaseUser?.uid || auth.currentUser?.uid || '';
+            updated.uid ||
+            currentUser.uid ||
+            resolveCanonicalUid(firebaseUser?.uid || auth.currentUser?.uid) ||
+            '';
           const resolvedAvatar = updated.avatarUrl ?? updated.avatar ?? null;
           const normalized: User = {
             ...updated,
@@ -6156,7 +6427,7 @@ export default function App() {
         onUpdateWardAppRules={updateWardAppRules}
         wardSnapshots={wardSnapshots}
         onCaptureSnapshot={handleCaptureSystemSnapshot}
-        onRestoreSnapshot={restoreAuraSnapshot}
+        onRestoreSnapshot={restoreSnapshot}
         onRemoveWardMember={removeWardMember}
         onBatchSaveMasterData={handleBatchSaveMasterData}
         onBulkImportMasterData={handleBulkImportMasterData}
@@ -6202,6 +6473,9 @@ export default function App() {
         onImportBackupJson={handleImportBackupJson}
         onResetBagToStandard22={canEditStructure || hasAdminAccess ? handleResetBagToStandard22 : undefined}
         onResetCartToStandard44={canEditStructure || hasAdminAccess ? handleResetCartToStandard44 : undefined}
+        onResetEquipmentToStandard={
+          canEditStructure || hasAdminAccess ? handleResetEquipmentToStandard : undefined
+        }
         onUsersChange={(updatedUsers) => {
           setAllUsers(updatedUsers);
         }}
@@ -6291,118 +6565,6 @@ export default function App() {
             currentUser,
           });
         }}
-      />
-
-      {/* 🌟 AI Assistant "AURA" Voice Chat & Function Calling */}
-      <AuraAssistant
-        equipment={equipment}
-        drugs={drugs}
-        lists={lists}
-        globalChecks={globalChecks}
-        stats={overallStats}
-        currentView={currentView}
-        channels={channels}
-        trashItems={trashItems}
-        onAddItem={(type, newItem) => handleAddItem(type, newItem)}
-        onDeleteItem={(type, key) => handleDeleteItem(type, key)}
-        onBulkAutoCheck={handleAuraBulkAutoCheck}
-        onAutoFillChecks={handleAutoFillChecks}
-        onRestockRequest={handleRestockRequest}
-        onCaptureSnapshot={(label) => {
-          const snap = createAuraSnapshot(label);
-          void recordWardSnapshot(snap, currentUser?.displayName || currentUser?.name || 'Aura AI');
-          return snap;
-        }}
-        onRestoreSnapshot={restoreAuraSnapshot}
-        onDirectClearInventory={handleAuraDirectClear}
-        onDeleteAllEquipment={executeDeleteAllEquipment}
-        onDeleteSpecificItems={handleAuraDeleteSpecificItems}
-        onAddNewItem={handleAuraAddNewItem}
-        onOpenSheetsDrawer={() => {
-          if (canAccessAdmin) {
-            setAdminCenterInitialTab('backup');
-            setIsAdminCenterOpen(true);
-          } else {
-            triggerGameToast('การตั้งค่า Google Sheets อยู่ในศูนย์ผู้ดูแลระบบ');
-          }
-        }}
-        onOpenFriendsModal={() => {
-          setDrawerView('friends');
-          setIsDrawerOpen(true);
-        }}
-        wardLocks={{
-          canDelete,
-          canEditStructure,
-          canExportSheets,
-          hasAdminAccess,
-        }}
-        onUpdateInventoryItem={handleAuraUpdateItem}
-        onBatchUpdateInventoryItems={handleAuraBatchUpdateItems}
-        onSaveWardMemory={handleAuraSaveWardMemory}
-        onAttachEquipmentPhotos={handleAttachEquipmentPhotos}
-        onBulkImportEquipment={handleBulkImportEquipment}
-        onBatchImportToCategory={handleAuraBatchImportToCategory}
-        onDeduplicateItems={handleAuraDeduplicate}
-        onRemoveExpiredItems={handleAuraRemoveExpired}
-        onRestockDirectItems={handleAuraRestockDirectItems}
-        onManageItemChecks={handleAuraManageChecks}
-        onAssignPhotoToItems={handleAuraAssignPhotoToItems}
-        onSwitchWard={async (code) => {
-          const res = await switchWard(code);
-          if (res.ok) {
-            triggerGameToast(`เชื่อมต่อวอร์ด ${res.wardId} แล้ว`);
-          }
-          return res;
-        }}
-        onSetTheme={(mode) => {
-          if (mode === 'dark') setTheme('dark');
-          else if (mode === 'light') setTheme('light');
-          else toggleTheme();
-        }}
-        onRestoreTrashItem={handleRestoreTrashItem}
-        onOpenAdminCenter={() => {
-          if (canAccessAdmin) setIsAdminCenterOpen(true);
-        }}
-        onOpenReportModal={(category, week) => {
-          const targetCat = category || 'bag';
-          setReportCategory(targetCat);
-          if (week) {
-            setReportInitialWeek(week);
-          }
-          if (emergencyWeekDates[targetCat]) {
-            setReportInitialWeekDates(emergencyWeekDates[targetCat]);
-          }
-          setIsOfficialReportOpen(true);
-        }}
-        onNavigate={(view, category, roomId) => {
-          if (view === 'users') return;
-          if (view === 'room_check') {
-            setSelectedRoomId(roomId || null);
-            setCategoryAndIndex('equipment', 1);
-          } else if (view === 'bag_check') {
-            setCategoryAndIndex('bag', 2);
-          } else if (view === 'cart_check') {
-            setCategoryAndIndex('cart', 3);
-          } else if (view === 'drug_check') {
-            setCategoryAndIndex('medicine', 0);
-          } else if (category) {
-            setCategoryAndIndex(category);
-          }
-          changeView(view as any);
-        }}
-        isDarkMode={isDark}
-        isBottomBarVisible={shouldShowBottomBar}
-        isAnyModalOpen={isAnyModalActive || isKeyboardOpen}
-        hasUnreadAuraMessage={hasUnreadAuraMessage}
-        onUnreadMessage={() => setHasUnreadAuraMessage(true)}
-        onOpenChange={(open) => {
-          setIsAuraOpen(open);
-          if (open) {
-            setHasUnreadAuraMessage(false);
-          }
-        }}
-        onClearTargetInventory={handleAuraClearInventory}
-        onPreviewImage={(img) => setPreviewImage(img)}
       />
 
       {/* 📍 Channel Selector Modal */}

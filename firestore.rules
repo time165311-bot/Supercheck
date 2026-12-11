@@ -16,6 +16,14 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isLineUser() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
+    function isLineOrVerifiedUser() {
+      return isVerifiedUser() || isLineUser();
+    }
+
     function isBootstrappedAdmin() {
       return isVerifiedUser() && request.auth.token.email == 'time165311@gmail.com';
     }
@@ -34,26 +42,55 @@ service cloud.firestore {
       return wardId is string && wardId.size() >= 2 && wardId.size() <= 140 && wardId.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function canAccessWardScope(wardId) {
-      return !wardId.matches('^PERSONAL_.*') || (
-        isVerifiedUser() && (
-          wardId == ('PERSONAL__' + request.auth.uid) ||
-          wardId == ('PERSONAL_' + request.auth.uid)
+    function isLineMemberSelf(memberId) {
+      return isLineUser() &&
+        isValidId(memberId) &&
+        exists(/databases/$(database)/documents/users/$(memberId)) &&
+        get(/databases/$(database)/documents/users/$(memberId)).data.authProvider == 'line' &&
+        get(/databases/$(database)/documents/users/$(memberId)).data.lineUserId == memberId &&
+        get(/databases/$(database)/documents/users/$(memberId)).data.firebaseUid == request.auth.uid;
+    }
+
+    function isVerifiedPersonalOwner(wardId) {
+      return isVerifiedUser() && (
+        wardId == ('PERSONAL__' + request.auth.uid) ||
+        wardId == ('PERSONAL_' + request.auth.uid)
+      );
+    }
+
+    function isLinePersonalOwner(wardId) {
+      return isLineUser() && (
+        (
+          wardId.matches('^PERSONAL__[a-zA-Z0-9_\\-]+$') &&
+          isLineMemberSelf(wardId[10:wardId.size()])
+        ) || (
+          wardId.matches('^PERSONAL_[a-zA-Z0-9_\\-]+$') &&
+          !wardId.matches('^PERSONAL__.*') &&
+          isLineMemberSelf(wardId[9:wardId.size()])
         )
       );
     }
 
-    function isWardAdmin(wardId) {
-      return isAdmin() || (
-        isVerifiedUser() && (
-          wardId == ('PERSONAL__' + request.auth.uid) ||
-          wardId == ('PERSONAL_' + request.auth.uid) ||
-          (
-            exists(/databases/$(database)/documents/wards/$(wardId)/members/$(request.auth.uid)) &&
-            get(/databases/$(database)/documents/wards/$(wardId)/members/$(request.auth.uid)).data.role == 'admin'
-          )
-        )
+    function isPersonalScopeOwner(wardId) {
+      return isVerifiedPersonalOwner(wardId) || isLinePersonalOwner(wardId);
+    }
+
+    function canAccessWardScope(wardId) {
+      return isLineOrVerifiedUser() && (
+        !wardId.matches('^PERSONAL_.*') || isPersonalScopeOwner(wardId)
       );
+    }
+
+    function isWardAdmin(wardId) {
+      return isAdmin() || isPersonalScopeOwner(wardId) || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/wards/$(wardId)/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/wards/$(wardId)/members/$(request.auth.uid)).data.role == 'admin'
+      );
+    }
+
+    function isUserDocOwner(userId) {
+      return (isVerifiedUser() && request.auth.uid == userId) || isLineMemberSelf(userId);
     }
 
     function wardExists(wardId) {
@@ -95,6 +132,7 @@ service cloud.firestore {
     // Enforce bounded base64/URL image sizes (< 500,000 chars) to protect document quota
     function isValidImageSize(data) {
       return isOptionalString(data, 'img', 500000) &&
+        isOptionalString(data, 'pictureUrl', 500000) &&
         isOptionalString(data, 'avatar', 500000) &&
         isOptionalString(data, 'avatarUrl', 500000) &&
         isOptionalString(data, 'signature', 500000) &&
@@ -117,7 +155,7 @@ service cloud.firestore {
           'location', 'img', 'no', 'exp', 'note', 'type', 'category', 'groupName', 'roomId',
           'barcode', 'serialNumber', 'subExps', 'subItemQuantities', 'checkType',
           'subItems', 'unitText', 'initialQtyText', 'channelId', 'wardId',
-          'orderNumber', 'assetCode', 'sapCode', 'brandModel', 'status', 'isMarked', 'updatedAt'
+          'orderNumber', 'orderNo', 'assetCode', 'sapCode', 'brandModel', 'status', 'statusNote', 'isMarked', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 300 &&
@@ -128,7 +166,7 @@ service cloud.firestore {
         isOptionalString(data, 'date', 100) &&
         isOptionalString(data, 'qty', 100) &&
         isOptionalString(data, 'tax', 50) &&
-        isOptionalString(data, 'price', 50) &&
+        isOptionalString(data, 'price', 100) &&
         isOptionalString(data, 'location', 200) &&
         isOptionalString(data, 'no', 50) &&
         isOptionalString(data, 'exp', 1000) &&
@@ -145,10 +183,12 @@ service cloud.firestore {
         isOptionalString(data, 'channelId', 128) &&
         isOptionalString(data, 'wardId', 140) &&
         isOptionalString(data, 'orderNumber', 50) &&
+        isOptionalString(data, 'orderNo', 50) &&
         isOptionalString(data, 'assetCode', 150) &&
         isOptionalString(data, 'sapCode', 150) &&
         isOptionalString(data, 'brandModel', 500) &&
-        isOptionalString(data, 'status', 50) &&
+        isOptionalString(data, 'status', 100) &&
+        isOptionalString(data, 'statusNote', 500) &&
         isOptionalString(data, 'updatedAt', 100) &&
         isOptionalBool(data, 'isMarked') &&
         isOptionalList(data, 'subItems', 100) &&
@@ -237,6 +277,9 @@ service cloud.firestore {
         data.name is string && data.name.size() >= 1 && data.name.size() <= 150 &&
         (!('role' in data) || data.role in ['admin', 'user']) &&
         isOptionalString(data, 'uid', 128) &&
+        isOptionalString(data, 'lineUserId', 128) &&
+        isOptionalString(data, 'firebaseUid', 128) &&
+        (!('authProvider' in data) || data.authProvider in ['google', 'line']) &&
         isOptionalString(data, 'email', 200) &&
         isOptionalString(data, 'username', 80) &&
         isOptionalString(data, 'displayName', 150) &&
@@ -253,9 +296,10 @@ service cloud.firestore {
 
     function isValidUserProfile(data) {
       return data.keys().hasOnly([
-          'id', 'uid', 'email', 'username', 'name', 'displayName', 'role', 'position',
-          'signature', 'signatureDataUrl', 'active', 'must', 'created', 'last',
-          'updatedAt', 'avatar', 'avatarUrl', 'joinedWards', 'ringColor'
+          'id', 'uid', 'lineUserId', 'firebaseUid', 'authProvider', 'email', 'username',
+          'name', 'displayName', 'role', 'position', 'signature', 'signatureDataUrl',
+          'active', 'must', 'created', 'last', 'updatedAt', 'pictureUrl', 'avatar',
+          'avatarUrl', 'joinedWards', 'ringColor'
         ]) &&
         isValidUserProfileFields(data);
     }
@@ -489,11 +533,15 @@ service cloud.firestore {
     function isValidWardMember(data) {
       return data.keys().hasAll(['uid', 'wardId', 'role']) &&
         data.keys().hasOnly([
-          'uid', 'wardId', 'role', 'displayName', 'position', 'email', 'avatarUrl', 'isOnline', 'lastSeen', 'updatedAt'
+          'uid', 'wardId', 'role', 'lineUserId', 'firebaseUid', 'authProvider',
+          'displayName', 'position', 'email', 'avatarUrl', 'isOnline', 'lastSeen', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         isValidWardId(data.wardId) &&
         data.role is string && data.role in ['admin', 'staff'] &&
+        isOptionalString(data, 'lineUserId', 128) &&
+        isOptionalString(data, 'firebaseUid', 128) &&
+        (!('authProvider' in data) || data.authProvider in ['google', 'line']) &&
         isOptionalString(data, 'displayName', 150) &&
         isOptionalString(data, 'position', 150) &&
         isOptionalString(data, 'email', 200) &&
@@ -511,10 +559,18 @@ service cloud.firestore {
       allow create: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidWardDoc(incoming()) && incoming().id == wardId;
       allow update: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidWardDoc(incoming()) &&
         incoming().id == wardId &&
-        (!('id' in existing()) || incoming().id == existing().id) && (
+        (!('id' in existing()) || incoming().id == existing().id || isAdmin()) && (
+          isAdmin() ||
           (
             isWardAdmin(wardId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
+            incoming().diff(existing()).addedKeys().hasOnly([
+              'id', 'name', 'lists', 'globalChecks', 'emergencyWeekDates',
+              'deletedItemIds', 'drugsCleared', 'equipmentCleared',
+              'bagCleared', 'cartCleared',
+              'equipmentSeeded', 'drugsSeeded', 'migratedFromLegacy',
+              'pinEnabled', 'pinHash', 'pinSalt', 'sheetUrl', 'apiUrl', 'updatedAt'
+            ]) &&
+            incoming().diff(existing()).changedKeys().hasOnly([
               'id', 'name', 'lists', 'globalChecks', 'emergencyWeekDates',
               'deletedItemIds', 'drugsCleared', 'equipmentCleared',
               'bagCleared', 'cartCleared',
@@ -522,13 +578,22 @@ service cloud.firestore {
               'pinEnabled', 'pinHash', 'pinSalt', 'sheetUrl', 'apiUrl', 'updatedAt'
             ])
           ) ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'id', 'name', 'lists', 'globalChecks', 'emergencyWeekDates',
-            'deletedItemIds', 'drugsCleared', 'equipmentCleared',
-            'bagCleared', 'cartCleared',
-            'equipmentSeeded', 'drugsSeeded', 'migratedFromLegacy',
-            'sheetUrl', 'apiUrl', 'updatedAt'
-          ])
+          (
+            incoming().diff(existing()).addedKeys().hasOnly([
+              'id', 'name', 'lists', 'globalChecks', 'emergencyWeekDates',
+              'deletedItemIds', 'drugsCleared', 'equipmentCleared',
+              'bagCleared', 'cartCleared',
+              'equipmentSeeded', 'drugsSeeded', 'migratedFromLegacy',
+              'sheetUrl', 'apiUrl', 'updatedAt'
+            ]) &&
+            incoming().diff(existing()).changedKeys().hasOnly([
+              'id', 'name', 'lists', 'globalChecks', 'emergencyWeekDates',
+              'deletedItemIds', 'drugsCleared', 'equipmentCleared',
+              'bagCleared', 'cartCleared',
+              'equipmentSeeded', 'drugsSeeded', 'migratedFromLegacy',
+              'sheetUrl', 'apiUrl', 'updatedAt'
+            ])
+          )
         );
       allow delete: if isAdmin() && isValidWardId(wardId) && wardId != 'ANES-MASTER';
 
@@ -588,27 +653,35 @@ service cloud.firestore {
       }
 
       match /members/{memberId} {
-        allow get: if isVerifiedUser() && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(memberId) && (
-          request.auth.uid == memberId || isWardAdmin(wardId)
+        allow get: if isLineOrVerifiedUser() && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(memberId) && (
+          (isVerifiedUser() && request.auth.uid == memberId) ||
+          isLineMemberSelf(memberId) ||
+          isWardAdmin(wardId)
         );
-        allow list: if isVerifiedUser() && isValidWardId(wardId) && canAccessWardScope(wardId) && existing().wardId == wardId;
-        allow create: if isVerifiedUser() && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(memberId) &&
+        allow list: if isLineOrVerifiedUser() && isValidWardId(wardId) && canAccessWardScope(wardId) && existing().wardId == wardId;
+        allow create: if isLineOrVerifiedUser() && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(memberId) &&
           isValidWardMember(incoming()) &&
           incoming().uid == memberId &&
           incoming().wardId == wardId && (
             isWardAdmin(wardId) ||
-            (request.auth.uid == memberId && (incoming().role == 'staff' || (isBootstrappedAdmin() && incoming().role == 'admin')))
+            (isVerifiedUser() && request.auth.uid == memberId && (incoming().role == 'staff' || (isBootstrappedAdmin() && incoming().role == 'admin'))) ||
+            (
+              isLineMemberSelf(memberId) &&
+              incoming().firebaseUid == request.auth.uid &&
+              incoming().authProvider == 'line' &&
+              (incoming().role == 'staff' || (isLinePersonalOwner(wardId) && incoming().role == 'admin'))
+            )
           );
-        allow update: if isVerifiedUser() && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(memberId) &&
+        allow update: if isLineOrVerifiedUser() && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(memberId) &&
           isValidWardMember(incoming()) &&
           incoming().uid == existing().uid &&
           incoming().wardId == wardId && (
             isWardAdmin(wardId) ||
             (
-              request.auth.uid == memberId &&
+              ((isVerifiedUser() && request.auth.uid == memberId) || (isLineMemberSelf(memberId) && incoming().firebaseUid == request.auth.uid)) &&
               incoming().role == existing().role &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'displayName', 'position', 'email', 'avatarUrl', 'isOnline', 'lastSeen', 'updatedAt'
+                'displayName', 'position', 'email', 'avatarUrl', 'lineUserId', 'firebaseUid', 'authProvider', 'isOnline', 'lastSeen', 'updatedAt'
               ])
             )
           );
@@ -690,20 +763,35 @@ service cloud.firestore {
 
     // User Profiles (PII protected: owner or admin only, no privilege escalation, no salt/hash)
     match /users/{userId} {
-      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
-      allow list: if isVerifiedUser() && (isBootstrappedAdmin() || existing().id == request.auth.uid);
-      allow create: if isVerifiedUser() && isValidId(userId) && isValidUserProfile(incoming()) && (
-        isAdmin() ||
-        (request.auth.uid == userId && (!('role' in incoming()) || incoming().role == 'user'))
+      allow get: if isValidId(userId) && (
+        (isVerifiedUser() && (request.auth.uid == userId || isAdmin())) ||
+        (isLineUser() && (resource == null || (existing().authProvider == 'line' && existing().lineUserId == userId)))
       );
-      allow update: if isVerifiedUser() && isValidId(userId) && isValidUserProfileFields(incoming()) &&
+      allow list: if (isVerifiedUser() && (isBootstrappedAdmin() || existing().id == request.auth.uid)) ||
+        (isLineUser() && existing().authProvider == 'line' && existing().firebaseUid == request.auth.uid);
+      allow create: if isValidId(userId) && isValidUserProfile(incoming()) && (
+        isAdmin() ||
+        (isVerifiedUser() && request.auth.uid == userId && (!('role' in incoming()) || incoming().role == 'user')) ||
+        (
+          isLineUser() &&
+          incoming().id == userId &&
+          incoming().lineUserId == userId &&
+          incoming().firebaseUid == request.auth.uid &&
+          incoming().authProvider == 'line' &&
+          (!('email' in incoming()) || incoming().email == null) &&
+          (!('role' in incoming()) || incoming().role == 'user')
+        )
+      );
+      allow update: if isValidId(userId) && isValidUserProfileFields(incoming()) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'id', 'uid', 'email', 'username', 'name', 'displayName', 'role', 'position',
-          'signature', 'signatureDataUrl', 'active', 'must', 'created', 'last',
-          'updatedAt', 'avatar', 'avatarUrl', 'joinedWards', 'ringColor'
+          'id', 'uid', 'lineUserId', 'firebaseUid', 'authProvider', 'email', 'username',
+          'name', 'displayName', 'role', 'position', 'signature', 'signatureDataUrl',
+          'active', 'must', 'created', 'last', 'updatedAt', 'pictureUrl', 'avatar',
+          'avatarUrl', 'joinedWards', 'ringColor'
         ]) && (
         isAdmin() ||
         (
+          isVerifiedUser() &&
           request.auth.uid == userId &&
           incoming().id == existing().id &&
           (
@@ -712,16 +800,27 @@ service cloud.firestore {
               ? incoming().role == existing().role
               : incoming().role == 'user')
           )
+        ) ||
+        (
+          isLineUser() &&
+          existing().authProvider == 'line' &&
+          existing().lineUserId == userId &&
+          incoming().id == existing().id &&
+          incoming().lineUserId == userId &&
+          incoming().authProvider == 'line' &&
+          incoming().firebaseUid == request.auth.uid &&
+          (!('email' in incoming()) || incoming().email == null) &&
+          (!('role' in incoming()) || incoming().role == 'user')
         )
       );
       allow delete: if isAdmin() && isValidId(userId);
 
       // Dedicated UID-scoped profile document under users/{uid}/profile/data
       match /profile/{profileDocId} {
-        allow get: if isVerifiedUser() && isValidId(userId) && profileDocId == 'data' && (request.auth.uid == userId || isAdmin());
+        allow get: if isLineOrVerifiedUser() && isValidId(userId) && profileDocId == 'data' && (isUserDocOwner(userId) || isAdmin());
         allow list: if false;
-        allow create, update: if isVerifiedUser() && isValidId(userId) && profileDocId == 'data' &&
-          (request.auth.uid == userId || isAdmin()) &&
+        allow create, update: if isLineOrVerifiedUser() && isValidId(userId) && profileDocId == 'data' &&
+          (isUserDocOwner(userId) || isAdmin()) &&
           isValidUserProfileData(incoming()) &&
           exists(/databases/$(database)/documents/users/$(userId));
         allow delete: if isAdmin() && isValidId(userId) && profileDocId == 'data';
@@ -730,30 +829,30 @@ service cloud.firestore {
 
     // Legacy Master & Global Inspection Workspace Collections
     match /equipment/{itemId} {
-      allow get: if isVerifiedUser() && isValidId(itemId);
-      allow list: if isVerifiedUser();
-      allow create, update: if isVerifiedUser() && isValidId(itemId) && isValidEquipment(incoming());
+      allow get: if isLineOrVerifiedUser() && isValidId(itemId);
+      allow list: if isLineOrVerifiedUser();
+      allow create, update: if isLineOrVerifiedUser() && isValidId(itemId) && isValidEquipment(incoming());
       allow delete: if isAdmin() && isValidId(itemId);
     }
 
     match /drugs/{drugId} {
-      allow get: if isVerifiedUser() && isValidId(drugId);
-      allow list: if isVerifiedUser();
-      allow create, update: if isVerifiedUser() && isValidId(drugId) && isValidDrug(incoming());
+      allow get: if isLineOrVerifiedUser() && isValidId(drugId);
+      allow list: if isLineOrVerifiedUser();
+      allow create, update: if isLineOrVerifiedUser() && isValidId(drugId) && isValidDrug(incoming());
       allow delete: if isAdmin() && isValidId(drugId);
     }
 
     match /inspection_records/{recordId} {
-      allow get: if isVerifiedUser() && isValidId(recordId);
-      allow list: if isVerifiedUser();
-      allow create, update: if isVerifiedUser() && isValidId(recordId) && isValidInspectionRecord(incoming());
+      allow get: if isLineOrVerifiedUser() && isValidId(recordId);
+      allow list: if isLineOrVerifiedUser();
+      allow create, update: if isLineOrVerifiedUser() && isValidId(recordId) && isValidInspectionRecord(incoming());
       allow delete: if isAdmin() && isValidId(recordId);
     }
 
     match /settings/{docId} {
-      allow get: if isVerifiedUser() && isValidId(docId) && docId in ['config', 'app_state', 'channels'];
+      allow get: if isLineOrVerifiedUser() && isValidId(docId) && docId in ['config', 'app_state', 'channels'];
       allow list: if false;
-      allow create, update: if isVerifiedUser() && isValidId(docId) && isValidSettings(incoming()) && (
+      allow create, update: if isLineOrVerifiedUser() && isValidId(docId) && isValidSettings(incoming()) && (
         docId in ['app_state', 'channels'] ||
         (docId == 'config' && isAdmin())
       );
@@ -761,12 +860,12 @@ service cloud.firestore {
     }
 
     match /restock_requisitions/{reqId} {
-      allow get: if isVerifiedUser() && isValidId(reqId);
-      allow list: if isVerifiedUser();
-      allow create: if isVerifiedUser() && isValidId(reqId) && isValidRestockRequisition(incoming()) && (
+      allow get: if isLineOrVerifiedUser() && isValidId(reqId);
+      allow list: if isLineOrVerifiedUser();
+      allow create: if isLineOrVerifiedUser() && isValidId(reqId) && isValidRestockRequisition(incoming()) && (
         isAdmin() || !('status' in incoming()) || incoming().status in ['draft', 'pending']
       );
-      allow update: if isVerifiedUser() && isValidId(reqId) && isValidRestockRequisition(incoming()) && (
+      allow update: if isLineOrVerifiedUser() && isValidId(reqId) && isValidRestockRequisition(incoming()) && (
         isAdmin() ||
         (existing().status != 'received' && incoming().status in ['draft', 'pending'] && existing().status in ['draft', 'pending', 'rejected'])
       );
@@ -775,39 +874,39 @@ service cloud.firestore {
 
     // Legacy Channel-Isolated Ward Documents & Subcollections
     match /channels/{channelId} {
-      allow get: if isVerifiedUser() && isValidId(channelId);
-      allow list: if isVerifiedUser();
-      allow create, update: if isVerifiedUser() && isValidId(channelId) && isValidChannelData(incoming());
+      allow get: if isLineOrVerifiedUser() && isValidId(channelId);
+      allow list: if isLineOrVerifiedUser();
+      allow create, update: if isLineOrVerifiedUser() && isValidId(channelId) && isValidChannelData(incoming());
       allow delete: if isAdmin() && isValidId(channelId);
 
       match /equipment/{itemId} {
-        allow get: if isVerifiedUser() && isValidId(channelId) && isValidId(itemId);
-        allow list: if isVerifiedUser();
-        allow create, update: if isVerifiedUser() && isValidId(channelId) && isValidId(itemId) && isValidEquipment(incoming()) && matchesChannelScope(incoming(), channelId);
+        allow get: if isLineOrVerifiedUser() && isValidId(channelId) && isValidId(itemId);
+        allow list: if isLineOrVerifiedUser();
+        allow create, update: if isLineOrVerifiedUser() && isValidId(channelId) && isValidId(itemId) && isValidEquipment(incoming()) && matchesChannelScope(incoming(), channelId);
         allow delete: if isAdmin() && isValidId(channelId) && isValidId(itemId);
       }
 
       match /drugs/{drugId} {
-        allow get: if isVerifiedUser() && isValidId(channelId) && isValidId(drugId);
-        allow list: if isVerifiedUser();
-        allow create, update: if isVerifiedUser() && isValidId(channelId) && isValidId(drugId) && isValidDrug(incoming()) && matchesChannelScope(incoming(), channelId);
+        allow get: if isLineOrVerifiedUser() && isValidId(channelId) && isValidId(drugId);
+        allow list: if isLineOrVerifiedUser();
+        allow create, update: if isLineOrVerifiedUser() && isValidId(channelId) && isValidId(drugId) && isValidDrug(incoming()) && matchesChannelScope(incoming(), channelId);
         allow delete: if isAdmin() && isValidId(channelId) && isValidId(drugId);
       }
 
       match /inspection_records/{recordId} {
-        allow get: if isVerifiedUser() && isValidId(channelId) && isValidId(recordId);
-        allow list: if isVerifiedUser();
-        allow create, update: if isVerifiedUser() && isValidId(channelId) && isValidId(recordId) && isValidInspectionRecord(incoming()) && matchesChannelScope(incoming(), channelId);
+        allow get: if isLineOrVerifiedUser() && isValidId(channelId) && isValidId(recordId);
+        allow list: if isLineOrVerifiedUser();
+        allow create, update: if isLineOrVerifiedUser() && isValidId(channelId) && isValidId(recordId) && isValidInspectionRecord(incoming()) && matchesChannelScope(incoming(), channelId);
         allow delete: if isAdmin() && isValidId(channelId) && isValidId(recordId);
       }
 
       match /restock_requisitions/{reqId} {
-        allow get: if isVerifiedUser() && isValidId(channelId) && isValidId(reqId);
-        allow list: if isVerifiedUser();
-        allow create: if isVerifiedUser() && isValidId(channelId) && isValidId(reqId) && isValidRestockRequisition(incoming()) && matchesChannelScope(incoming(), channelId) && (
+        allow get: if isLineOrVerifiedUser() && isValidId(channelId) && isValidId(reqId);
+        allow list: if isLineOrVerifiedUser();
+        allow create: if isLineOrVerifiedUser() && isValidId(channelId) && isValidId(reqId) && isValidRestockRequisition(incoming()) && matchesChannelScope(incoming(), channelId) && (
           isAdmin() || !('status' in incoming()) || incoming().status in ['draft', 'pending']
         );
-        allow update: if isVerifiedUser() && isValidId(channelId) && isValidId(reqId) && isValidRestockRequisition(incoming()) && matchesChannelScope(incoming(), channelId) && (
+        allow update: if isLineOrVerifiedUser() && isValidId(channelId) && isValidId(reqId) && isValidRestockRequisition(incoming()) && matchesChannelScope(incoming(), channelId) && (
           isAdmin() ||
           (existing().status != 'received' && incoming().status in ['draft', 'pending'] && existing().status in ['draft', 'pending', 'rejected'])
         );
@@ -817,10 +916,12 @@ service cloud.firestore {
 
     // Immutable Append-Only Audit Log Collection (includes HA & HL7 FHIR Dispensations)
     match /audit_logs/{logId} {
-      allow get: if isVerifiedUser() && isValidId(logId) && (isAdmin() || existing().userId == request.auth.uid);
+      allow get: if isLineOrVerifiedUser() && isValidId(logId) && (
+        isAdmin() || existing().userId == request.auth.uid || isLineMemberSelf(existing().userId)
+      );
       allow list: if isVerifiedUser() && (isBootstrappedAdmin() || existing().userId == request.auth.uid);
-      allow create: if isVerifiedUser() && isValidId(logId) && isValidAuditLog(incoming()) && (
-        isAdmin() || incoming().userId == request.auth.uid
+      allow create: if isLineOrVerifiedUser() && isValidId(logId) && isValidAuditLog(incoming()) && (
+        isAdmin() || incoming().userId == request.auth.uid || isLineMemberSelf(incoming().userId)
       );
       allow update, delete: if false;
     }

@@ -1364,7 +1364,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           rows: sortedItems.map((item, idx) => ({
             name: `${idx + 1}. ${sanitizeItemName(item.name)}`,
             qty: String(item.qty || '1'),
-            exp: item.exp || item.date || '-',
+            exp: formatAnyExpDisplayBE(item.exp || item.date) || item.exp || item.date || '-',
             group: item.group || '-',
             val: item.val || (item.res && item.res.includes('ใช้งานได้') ? '✓' : '-'),
             res: item.res,
@@ -1398,7 +1398,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
             name: sanitizeItemName(item.name),
             spec: item.spec || '-',
             source: item.source || '-',
-            date: item.date || '-',
+            date: formatAnyExpDisplayBE(item.date) || item.date || '-',
             qty: String(item.qty || '1'),
             tax: String(item.tax || '7'),
             price: String(item.price || '-'),

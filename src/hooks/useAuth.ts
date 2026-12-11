@@ -1,15 +1,25 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { onAuthStateChanged, type User as FirebaseAuthUser } from 'firebase/auth';
+import {
+  onAuthStateChanged,
+  signInAnonymously,
+  type User as FirebaseAuthUser,
+} from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import {
   auth,
   db,
   signInWithGooglePopup,
+  signInWithLineAndFirebase,
   signOutFirebase,
   saveUserToFirebase,
   fetchUserProfileFromFirebase,
   markWardMemberOffline,
+  getStoredLineProfile,
+  clearStoredLineProfile,
+  resolveCanonicalUid,
+  isAuthorizedMemberSession,
   type FirestoreUserProfileResult,
+  type LineProfilePayload,
 } from '../services/firebase';
 import { clearCachedApiSessionToken } from '../services/api';
 import { STORAGE_KEYS, setStored } from '../services/storage';
@@ -51,6 +61,8 @@ function hasConfirmedWorkspace(uid?: string | null): boolean {
 
 function buildUserFromProfileSource(params: {
   fbUser: FirebaseAuthUser;
+  canonicalUid?: string;
+  lineProfile?: LineProfilePayload | null;
   isAdmin: boolean;
   fsProfile: FirestoreUserProfileResult | null;
   cachedProfile: User | null;
@@ -60,6 +72,8 @@ function buildUserFromProfileSource(params: {
 }): User {
   const {
     fbUser,
+    canonicalUid,
+    lineProfile,
     isAdmin,
     fsProfile,
     cachedProfile,
@@ -69,15 +83,19 @@ function buildUserFromProfileSource(params: {
   } = params;
   const nowIso = new Date().toISOString();
   const hasFirestoreRecord = Boolean(fsProfile?.exists);
+  const isLineSession = Boolean(fbUser.isAnonymous && lineProfile?.userId);
+  const resolvedUid = canonicalUid || (isLineSession ? lineProfile!.userId : fbUser.uid);
 
-  const fallbackGoogleName =
-    fbUser.displayName || fbUser.email?.split('@')[0] || 'เจ้าหน้าที่วิสัญญี';
+  const fallbackAccountName = isLineSession
+    ? lineProfile?.displayName || 'เจ้าหน้าที่วิสัญญี'
+    : fbUser.displayName || fbUser.email?.split('@')[0] || 'เจ้าหน้าที่วิสัญญี';
+
   const resolvedName =
     (overrideName && overrideName.trim()) ||
     (hasFirestoreRecord ? fsProfile?.displayName : undefined) ||
     cachedProfile?.displayName ||
     cachedProfile?.name ||
-    fallbackGoogleName;
+    fallbackAccountName;
 
   const defaultPos = isAdmin ? 'หัวหน้าพยาบาลวิสัญญี' : 'พยาบาลวิสัญญี';
   const resolvedPosition =
@@ -90,7 +108,7 @@ function buildUserFromProfileSource(params: {
     ? fsProfile?.avatarUrl ?? null
     : cachedProfile
     ? cachedProfile.avatarUrl ?? cachedProfile.avatar ?? null
-    : fbUser.photoURL || null;
+    : lineProfile?.pictureUrl || fbUser.photoURL || null;
 
   const resolvedSignature: string | null = hasFirestoreRecord
     ? fsProfile?.signatureDataUrl ?? null
@@ -105,16 +123,22 @@ function buildUserFromProfileSource(params: {
       : cachedProfile?.joinedWards || []);
 
   return {
-    id: fbUser.uid,
-    uid: fbUser.uid,
-    email: fbUser.email || undefined,
-    username: (fbUser.email || fbUser.uid).split('@')[0],
+    id: resolvedUid,
+    uid: resolvedUid,
+    ...(isLineSession ? { lineUserId: lineProfile?.userId } : {}),
+    firebaseUid: fbUser.uid,
+    authProvider: isLineSession ? 'line' : 'google',
+    email: isLineSession ? undefined : fbUser.email || undefined,
+    username: isLineSession ? resolvedUid : (fbUser.email || resolvedUid).split('@')[0],
     name: resolvedName,
     displayName: resolvedName,
-    role: isAdmin || fsProfile?.role === 'admin' ? 'admin' : 'user',
+    role: !isLineSession && (isAdmin || fsProfile?.role === 'admin') ? 'admin' : 'user',
     position: resolvedPosition,
     avatar: resolvedAvatar || undefined,
     avatarUrl: resolvedAvatar,
+    ...(isLineSession && (lineProfile?.pictureUrl || resolvedAvatar)
+      ? { pictureUrl: lineProfile?.pictureUrl || resolvedAvatar || undefined }
+      : {}),
     signature: resolvedSignature || undefined,
     signatureDataUrl: resolvedSignature,
     joinedWards: resolvedWards,
@@ -146,6 +170,7 @@ export interface ConfirmWorkspaceParams {
 
 export interface UseAuthResult {
   firebaseUser: FirebaseAuthUser | null;
+  lineProfile: LineProfilePayload | null;
   firestoreProfile: FirestoreUserProfileResult | null;
   authReady: boolean;
   workspaceConfirmed: boolean;
@@ -165,6 +190,7 @@ export interface UseAuthResult {
     isFirstSetup?: boolean;
   }) => Promise<AdminPasscodeActionResult & { user?: User }>;
   signInWithGoogle: () => Promise<FirebaseAuthUser | null>;
+  signInWithLine: (profile: LineProfilePayload) => Promise<FirebaseAuthUser | null>;
   signOut: () => Promise<void>;
   fetchAdminPasscodeStatus: () => Promise<boolean | null>;
   setupMasterPasscode: (passcode: string) => Promise<AdminPasscodeActionResult>;
@@ -182,20 +208,37 @@ export function useAuth(
   const onUserSyncedRef = useRef(onUserSynced);
   onUserSyncedRef.current = onUserSynced;
 
-  const [firebaseUser, setFirebaseUser] = useState<FirebaseAuthUser | null>(() => auth.currentUser);
+  const [lineProfile, setLineProfile] = useState<LineProfilePayload | null>(() =>
+    getStoredLineProfile()
+  );
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseAuthUser | null>(() =>
+    isAuthorizedMemberSession(auth.currentUser) ? auth.currentUser : null
+  );
   const [firestoreProfile, setFirestoreProfile] = useState<FirestoreUserProfileResult | null>(null);
   const firestoreProfileRef = useRef<FirestoreUserProfileResult | null>(null);
-  const lastUidRef = useRef<string | null>(auth.currentUser?.uid || null);
 
-  const [authReady, setAuthReady] = useState<boolean>(() => Boolean(auth.currentUser));
+  const initialCanonicalUid = isAuthorizedMemberSession(auth.currentUser)
+    ? resolveCanonicalUid(auth.currentUser?.uid) || null
+    : null;
+  const lastUidRef = useRef<string | null>(initialCanonicalUid);
+  const isSigningOutRef = useRef<boolean>(false);
+  const restoringLineRef = useRef<boolean>(false);
+
+  const [authReady, setAuthReady] = useState<boolean>(() =>
+    Boolean(isAuthorizedMemberSession(auth.currentUser))
+  );
   const [workspaceConfirmed, setWorkspaceConfirmed] = useState<boolean>(() =>
-    hasConfirmedWorkspace(auth.currentUser?.uid)
+    hasConfirmedWorkspace(initialCanonicalUid)
   );
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [authLoading, setAuthLoading] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const isAuthenticated = Boolean(firebaseUser && workspaceConfirmed);
+  const isAuthenticated = Boolean(
+    firebaseUser &&
+      workspaceConfirmed &&
+      (!firebaseUser.isAnonymous || Boolean(lineProfile?.userId))
+  );
 
   // Super Admin passcode unlock state (token stays strictly in memory; isAdminUnlocked flag cleared on logout)
   const [isSuperAdminUnlocked, setIsSuperAdminUnlocked] = useState<boolean>(() => {
@@ -263,70 +306,119 @@ export function useAuth(
         window.clearTimeout(safetyTimer);
         clearCachedApiSessionToken();
 
-        const nextUid = fbUser?.uid || null;
-        if (lastUidRef.current && lastUidRef.current !== nextUid) {
-          clearGlobalProfileAndWardLeaks();
-        }
-        lastUidRef.current = nextUid;
-        setFirebaseUser(fbUser);
+        const storedLine = getStoredLineProfile();
 
-        if (fbUser) {
-          const emailLower = (fbUser.email || '').toLowerCase().trim();
-          let resolvedAdmin = emailLower === BOOTSTRAPPED_ADMIN_EMAIL && Boolean(fbUser.emailVerified);
-
-          const [adminDocResult, fsProfile] = await Promise.all([
-            resolvedAdmin
-              ? Promise.resolve(true)
-              : getDoc(doc(db, 'admins', fbUser.uid))
-                  .then((snap) => snap.exists())
-                  .catch(() => false),
-            fetchUserProfileFromFirebase(fbUser.uid),
-          ]);
-
-          resolvedAdmin = resolvedAdmin || adminDocResult;
-          setIsAdmin(resolvedAdmin);
-
-          firestoreProfileRef.current = fsProfile;
-          setFirestoreProfile(fsProfile);
-
-          const cachedProfile = getCachedUserProfileForUid(fbUser.uid);
-          const cleanUser = buildUserFromProfileSource({
-            fbUser,
-            isAdmin: resolvedAdmin,
-            fsProfile,
-            cachedProfile,
-          });
-
-          // Sync UID-isolated ward list & cached profile strictly under this UID
-          const resolvedWards = cleanUser.joinedWards || [];
-          saveKnownWardsForUid(fbUser.uid, resolvedWards);
-          saveCachedUserProfileForUid(fbUser.uid, cleanUser);
-
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(
-              new CustomEvent('uid_wards_updated', {
-                detail: { uid: fbUser.uid, wards: resolvedWards },
-              })
-            );
-          }
-
-          const confirmed = hasConfirmedWorkspace(fbUser.uid);
-          setWorkspaceConfirmed(confirmed);
-
-          if (confirmed) {
-            setStored(STORAGE_KEYS.SESSION, cleanUser);
-            onUserSyncedRef.current?.(cleanUser);
-            if (typeof window !== 'undefined') {
-              window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: cleanUser }));
-              window.dispatchEvent(new CustomEvent('user_avatar_ring_updated'));
+        if (!fbUser) {
+          if (storedLine?.userId && !isSigningOutRef.current && !restoringLineRef.current) {
+            restoringLineRef.current = true;
+            try {
+              await signInAnonymously(auth);
+              return;
+            } catch (err: any) {
+              const code = String(err?.code || '');
+              clearStoredLineProfile();
+              setLineProfile(null);
+              if (
+                code === 'auth/operation-not-allowed' ||
+                code === 'auth/admin-restricted-operation'
+              ) {
+                setAuthError(
+                  'กรุณาเปิดใช้งาน Anonymous Auth ใน Firebase Console -> Authentication -> Sign-in method ก่อนใช้งาน LINE Login'
+                );
+              }
+            } finally {
+              restoringLineRef.current = false;
             }
           }
-        } else {
+
+          lastUidRef.current = null;
+          setLineProfile(null);
+          setFirebaseUser(null);
           firestoreProfileRef.current = null;
           setFirestoreProfile(null);
           setIsAdmin(false);
           setWorkspaceConfirmed(false);
           clearGlobalProfileAndWardLeaks();
+          setAuthReady(true);
+          return;
+        }
+
+        const isLineSession = Boolean(fbUser.isAnonymous && storedLine?.userId);
+        if (fbUser.isAnonymous && !isLineSession) {
+          lastUidRef.current = null;
+          setLineProfile(null);
+          setFirebaseUser(null);
+          firestoreProfileRef.current = null;
+          setFirestoreProfile(null);
+          setIsAdmin(false);
+          setWorkspaceConfirmed(false);
+          setAuthReady(true);
+          void signOutFirebase().catch(() => {});
+          return;
+        }
+
+        const canonicalUid = isLineSession ? storedLine!.userId : fbUser.uid;
+        if (lastUidRef.current && lastUidRef.current !== canonicalUid) {
+          clearGlobalProfileAndWardLeaks();
+        }
+        lastUidRef.current = canonicalUid;
+        setLineProfile(isLineSession ? storedLine : null);
+        setFirebaseUser(fbUser);
+
+        const emailLower = (fbUser.email || '').toLowerCase().trim();
+        let resolvedAdmin =
+          !isLineSession &&
+          emailLower === BOOTSTRAPPED_ADMIN_EMAIL &&
+          Boolean(fbUser.emailVerified);
+
+        const [adminDocResult, fsProfile] = await Promise.all([
+          isLineSession || resolvedAdmin
+            ? Promise.resolve(resolvedAdmin)
+            : getDoc(doc(db, 'admins', canonicalUid))
+                .then((snap) => snap.exists())
+                .catch(() => false),
+          fetchUserProfileFromFirebase(canonicalUid),
+        ]);
+
+        resolvedAdmin = isLineSession ? false : resolvedAdmin || adminDocResult;
+        setIsAdmin(resolvedAdmin);
+
+        firestoreProfileRef.current = fsProfile;
+        setFirestoreProfile(fsProfile);
+
+        const cachedProfile = getCachedUserProfileForUid(canonicalUid);
+        const cleanUser = buildUserFromProfileSource({
+          fbUser,
+          canonicalUid,
+          lineProfile: isLineSession ? storedLine : null,
+          isAdmin: resolvedAdmin,
+          fsProfile,
+          cachedProfile,
+        });
+
+        // Sync UID-isolated ward list & cached profile strictly under this canonical UID
+        const resolvedWards = cleanUser.joinedWards || [];
+        saveKnownWardsForUid(canonicalUid, resolvedWards);
+        saveCachedUserProfileForUid(canonicalUid, cleanUser);
+
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('uid_wards_updated', {
+              detail: { uid: canonicalUid, wards: resolvedWards },
+            })
+          );
+        }
+
+        const confirmed = hasConfirmedWorkspace(canonicalUid);
+        setWorkspaceConfirmed(confirmed);
+
+        if (confirmed) {
+          setStored(STORAGE_KEYS.SESSION, cleanUser);
+          onUserSyncedRef.current?.(cleanUser);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: cleanUser }));
+            window.dispatchEvent(new CustomEvent('user_avatar_ring_updated'));
+          }
         }
 
         setAuthReady(true);
@@ -512,32 +604,42 @@ export function useAuth(
   const confirmWorkspaceSetup = useCallback(
     ({ name, position, mode, wardCode }: ConfirmWorkspaceParams): User | null => {
       const fbUser = auth.currentUser || firebaseUser;
-      if (!fbUser) {
-        setAuthError('กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนเลือกห้องปฏิบัติงาน');
+      const storedLine = getStoredLineProfile() || lineProfile;
+      const isLineSession = Boolean(fbUser?.isAnonymous && storedLine?.userId);
+      const canonicalUid = fbUser
+        ? isLineSession
+          ? storedLine!.userId
+          : fbUser.isAnonymous
+          ? ''
+          : fbUser.uid
+        : '';
+
+      if (!fbUser || !canonicalUid) {
+        setAuthError('กรุณาเข้าสู่ระบบด้วยบัญชี LINE หรือ Google ก่อนเลือกห้องปฏิบัติงาน');
         return null;
       }
 
       setAuthError(null);
       const nowIso = new Date().toISOString();
       const fsProfile = firestoreProfileRef.current;
-      const cachedProfile = getCachedUserProfileForUid(fbUser.uid);
+      const cachedProfile = getCachedUserProfileForUid(canonicalUid);
       const hasFirestoreRecord = Boolean(fsProfile?.exists);
 
       const scopeId =
         mode === 'personal'
-          ? makePersonalScopeId(fbUser.uid)
+          ? makePersonalScopeId(canonicalUid)
           : resolveWardId(wardCode) || DEFAULT_WARD_ID;
 
       const label = mode === 'personal' ? 'พื้นที่ส่วนตัว (Personal)' : scopeId;
 
       try {
-        localStorage.setItem(ACTIVE_SESSION_UID_KEY, fbUser.uid);
+        localStorage.setItem(ACTIVE_SESSION_UID_KEY, canonicalUid);
       } catch {
         // Ignore storage errors
       }
 
       saveActiveWardIdToStorage(scopeId);
-      saveLastWorkspaceForUid(fbUser.uid, {
+      saveLastWorkspaceForUid(canonicalUid, {
         mode,
         scopeId,
         ...(mode === 'ward' ? { wardCode: scopeId } : {}),
@@ -547,7 +649,7 @@ export function useAuth(
 
       const baseWards = hasFirestoreRecord
         ? fsProfile?.joinedWards || []
-        : getKnownWardsForUid(fbUser.uid);
+        : getKnownWardsForUid(canonicalUid);
       let updatedWards: WardChannel[] = [...baseWards];
 
       if (mode === 'ward' && !isPersonalScopeId(scopeId)) {
@@ -563,20 +665,24 @@ export function useAuth(
           });
         }
       }
-      saveKnownWardsForUid(fbUser.uid, updatedWards);
+      saveKnownWardsForUid(canonicalUid, updatedWards);
 
-      // Preserve Firestore saved name/position if Step 2 submitted unaltered Google defaults
+      // Preserve Firestore saved name/position if Step 2 submitted unaltered provider defaults
       const trimmedInputName = name.trim();
       const trimmedInputPos = position.trim();
-      const googleDefaultName = (fbUser.displayName || fbUser.email?.split('@')[0] || '').trim();
+      const accountDefaultName = (
+        (isLineSession ? storedLine?.displayName : fbUser.displayName) ||
+        fbUser.email?.split('@')[0] ||
+        ''
+      ).trim();
       const effectiveName =
         hasFirestoreRecord &&
         fsProfile?.displayName &&
-        (!trimmedInputName || trimmedInputName === googleDefaultName)
+        (!trimmedInputName || trimmedInputName === accountDefaultName)
           ? fsProfile.displayName
-          : trimmedInputName || fsProfile?.displayName || googleDefaultName || 'เจ้าหน้าที่วิสัญญี';
+          : trimmedInputName || fsProfile?.displayName || accountDefaultName || 'เจ้าหน้าที่วิสัญญี';
 
-      const defaultPos = isAdmin ? 'หัวหน้าพยาบาลวิสัญญี' : 'พยาบาลวิสัญญี';
+      const defaultPos = !isLineSession && isAdmin ? 'หัวหน้าพยาบาลวิสัญญี' : 'พยาบาลวิสัญญี';
       const effectivePos =
         hasFirestoreRecord &&
         fsProfile?.position &&
@@ -586,7 +692,9 @@ export function useAuth(
 
       const cleanUser = buildUserFromProfileSource({
         fbUser,
-        isAdmin,
+        canonicalUid,
+        lineProfile: isLineSession ? storedLine : null,
+        isAdmin: isLineSession ? false : isAdmin,
         fsProfile,
         cachedProfile,
         overrideName: effectiveName,
@@ -603,12 +711,16 @@ export function useAuth(
         signatureDataUrl: cleanUser.signatureDataUrl ?? null,
         joinedWards: updatedWards,
         ringColor: cleanUser.ringColor,
+        lineUserId: cleanUser.lineUserId,
+        pictureUrl: cleanUser.pictureUrl,
+        firebaseUid: fbUser.uid,
+        authProvider: cleanUser.authProvider,
         created: cleanUser.created,
         last: cleanUser.last,
       };
       setFirestoreProfile(firestoreProfileRef.current);
 
-      saveCachedUserProfileForUid(fbUser.uid, cleanUser);
+      saveCachedUserProfileForUid(canonicalUid, cleanUser);
       setStored(STORAGE_KEYS.SESSION, cleanUser);
       setWorkspaceConfirmed(true);
 
@@ -619,7 +731,7 @@ export function useAuth(
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
           new CustomEvent('uid_wards_updated', {
-            detail: { uid: fbUser.uid, wards: updatedWards },
+            detail: { uid: canonicalUid, wards: updatedWards },
           })
         );
         window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: cleanUser }));
@@ -629,7 +741,7 @@ export function useAuth(
       onUserSyncedRef.current?.(cleanUser);
       return cleanUser;
     },
-    [firebaseUser, isAdmin]
+    [firebaseUser, isAdmin, lineProfile]
   );
 
   const loginAsOperator = useCallback(
@@ -683,18 +795,19 @@ export function useAuth(
       const cleanName = (operatorName || '').trim() || 'ผู้ดูแลระบบ (Admin)';
       const cleanPosition = 'ผู้ดูแลระบบ (Admin)';
       const nowIso = new Date().toISOString();
+      const canonicalUid = resolveCanonicalUid(firebaseUser?.uid) || undefined;
 
       const adminUser: User = {
-        id: firebaseUser?.uid || `op_admin_${Date.now()}`,
-        uid: firebaseUser?.uid,
-        email: firebaseUser?.email || undefined,
+        id: canonicalUid || `op_admin_${Date.now()}`,
+        uid: canonicalUid,
+        email: firebaseUser?.isAnonymous ? undefined : firebaseUser?.email || undefined,
         username: 'admin',
         name: cleanName,
         displayName: cleanName,
         role: 'admin',
         position: cleanPosition,
-        avatar: firebaseUser?.photoURL || undefined,
-        avatarUrl: firebaseUser?.photoURL || null,
+        avatar: lineProfile?.pictureUrl || firebaseUser?.photoURL || undefined,
+        avatarUrl: lineProfile?.pictureUrl || firebaseUser?.photoURL || null,
         active: true,
         must: false,
         created: nowIso,
@@ -705,13 +818,15 @@ export function useAuth(
       onUserSyncedRef.current?.(adminUser);
       return { ...res, user: adminUser };
     },
-    [firebaseUser, setupMasterPasscode, verifyMasterPasscode]
+    [firebaseUser, lineProfile?.pictureUrl, setupMasterPasscode, verifyMasterPasscode]
   );
 
   const signInWithGoogle = useCallback(async (): Promise<FirebaseAuthUser | null> => {
     setAuthLoading(true);
     setAuthError(null);
     try {
+      clearStoredLineProfile();
+      setLineProfile(null);
       clearGlobalProfileAndWardLeaks();
       const fbUser = await signInWithGooglePopup();
       clearCachedApiSessionToken();
@@ -740,6 +855,8 @@ export function useAuth(
         const cachedProfile = getCachedUserProfileForUid(fbUser.uid);
         const restoredUser = buildUserFromProfileSource({
           fbUser,
+          canonicalUid: fbUser.uid,
+          lineProfile: null,
           isAdmin: resolvedAdmin,
           fsProfile,
           cachedProfile,
@@ -766,12 +883,84 @@ export function useAuth(
     }
   }, []);
 
+  const signInWithLine = useCallback(
+    async (profile: LineProfilePayload): Promise<FirebaseAuthUser | null> => {
+      setAuthLoading(true);
+      setAuthError(null);
+      try {
+        clearGlobalProfileAndWardLeaks();
+        const { fbUser, lineProfile: savedLine } = await signInWithLineAndFirebase(profile);
+        clearCachedApiSessionToken();
+
+        const canonicalUid = savedLine.userId;
+        lastUidRef.current = canonicalUid;
+        setLineProfile(savedLine);
+        setFirebaseUser(fbUser);
+        setIsAdmin(false);
+
+        const fsProfile = await fetchUserProfileFromFirebase(canonicalUid);
+        firestoreProfileRef.current = fsProfile;
+        setFirestoreProfile(fsProfile);
+
+        const cachedProfile = getCachedUserProfileForUid(canonicalUid);
+        const restoredUser = buildUserFromProfileSource({
+          fbUser,
+          canonicalUid,
+          lineProfile: savedLine,
+          isAdmin: false,
+          fsProfile,
+          cachedProfile,
+        });
+        saveKnownWardsForUid(canonicalUid, restoredUser.joinedWards || []);
+        saveCachedUserProfileForUid(canonicalUid, restoredUser);
+
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('line_auth_updated', { detail: savedLine })
+          );
+          window.dispatchEvent(
+            new CustomEvent('uid_wards_updated', {
+              detail: { uid: canonicalUid, wards: restoredUser.joinedWards || [] },
+            })
+          );
+        }
+
+        const alreadyConfirmed = hasConfirmedWorkspace(canonicalUid);
+        setWorkspaceConfirmed(alreadyConfirmed);
+        if (alreadyConfirmed) {
+          setStored(STORAGE_KEYS.SESSION, restoredUser);
+          onUserSyncedRef.current?.(restoredUser);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: restoredUser }));
+            window.dispatchEvent(new CustomEvent('user_avatar_ring_updated'));
+          }
+        }
+        setAuthReady(true);
+        return fbUser;
+      } catch (err: any) {
+        clearStoredLineProfile();
+        setLineProfile(null);
+        const code = String(err?.code || '');
+        const msg =
+          code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation'
+            ? 'กรุณาเปิดใช้งาน Anonymous Auth ใน Firebase Console -> Authentication -> Sign-in method ก่อนใช้งาน LINE Login'
+            : err?.message || 'ไม่สามารถเข้าสู่ระบบด้วย LINE ได้ กรุณาลองใหม่อีกครั้ง';
+        setAuthError(msg);
+        return null;
+      } finally {
+        setAuthLoading(false);
+      }
+    },
+    []
+  );
+
   const signOut = useCallback(async () => {
+    isSigningOutRef.current = true;
     setAuthLoading(true);
     setAuthError(null);
     const activeWardId = resolveWardId(getActiveWardIdFromStorage());
-    const currentUid = auth.currentUser?.uid || firebaseUser?.uid || lastUidRef.current;
-    if (activeWardId && currentUid && auth.currentUser?.emailVerified) {
+    const currentUid = resolveCanonicalUid(auth.currentUser?.uid) || lastUidRef.current;
+    if (activeWardId && currentUid && isAuthorizedMemberSession(auth.currentUser)) {
       await Promise.race([
         markWardMemberOffline(activeWardId, currentUid),
         new Promise((resolve) => setTimeout(resolve, 700)),
@@ -780,6 +969,8 @@ export function useAuth(
     lastUidRef.current = null;
     firestoreProfileRef.current = null;
     setFirestoreProfile(null);
+    clearStoredLineProfile();
+    setLineProfile(null);
     clearOperatorAuthStorage();
     clearCachedApiSessionToken();
     lockSuperAdmin();
@@ -793,18 +984,23 @@ export function useAuth(
       window.dispatchEvent(new CustomEvent('user_profile_updated', { detail: null }));
     }
     try {
+      void fetch('/api/auth/line/logout', { method: 'POST', credentials: 'include' }).catch(
+        () => {}
+      );
       if (auth.currentUser) {
         await signOutFirebase();
       }
     } catch (err: any) {
       setAuthError(err?.message || 'ออกจากระบบไม่สำเร็จ');
     } finally {
+      isSigningOutRef.current = false;
       setAuthLoading(false);
     }
-  }, [firebaseUser?.uid, lockSuperAdmin]);
+  }, [lockSuperAdmin]);
 
   return {
     firebaseUser,
+    lineProfile,
     firestoreProfile,
     authReady,
     workspaceConfirmed,
@@ -820,6 +1016,7 @@ export function useAuth(
     loginAsOperator,
     loginAsAdminWithPasscode,
     signInWithGoogle,
+    signInWithLine,
     signOut,
     fetchAdminPasscodeStatus,
     setupMasterPasscode,
@@ -828,4 +1025,3 @@ export function useAuth(
     lockSuperAdmin,
   };
 }
-

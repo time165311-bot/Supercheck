@@ -24,23 +24,28 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
 }) => {
   if (!isOpen || !item) return null;
 
-  const orderNo = item.no || item.orderNumber || '-';
-  const assetCode = item.code || item.assetCode || '-';
-  const sapCode = item.sap || item.sapCode || '-';
-  const checkStatus = result || item.status || 'ยังไม่ได้ตรวจ';
+  const orderNo = item.orderNo || item.no || item.orderNumber || '-';
+  const assetCode = item.assetCode || item.code || '-';
+  const sapCode = item.sapCode || item.sap || '-';
+  const statusNote = item.statusNote || note || '';
+  const checkStatus = result || item.status || statusNote || 'ยังไม่ได้ตรวจ';
 
   const rows = [
     { label: 'ลำดับที่', value: orderNo !== '-' ? `#${orderNo}` : '-' },
     { label: 'หมายเลขพัสดุ', value: assetCode },
     { label: 'รหัสสินทรัพย์ SAP', value: sapCode },
     { label: 'ชื่อรายการ', value: item.name },
-    { label: 'มาตรฐานและคุณลักษณะเฉพาะ (Spec)', value: item.spec || '-' },
+    { label: 'มาตรฐานและคุณลักษณะเฉพาะ (Spec)', value: item.spec || item.brandModel || '-' },
     { label: 'แหล่งเงินที่ได้มา', value: item.source || '-' },
-    { label: 'วันเดือนปีที่ได้มา', value: item.date || '-' },
+    {
+      label: 'วันเดือนปีที่ได้มา / ตรวจเช็ก',
+      value: formatAnyExpDisplayBE(item.date) || item.date || '-',
+    },
     { label: 'จำนวนตามบัญชี', value: item.qty || '1' },
     { label: 'อัตราภาษี', value: item.tax ? `${item.tax}%` : '-' },
-    { label: 'ราคา (รวมภาษี)', value: item.price ? `${item.price} บาท` : '-' },
+    { label: 'ราคา (รวมภาษี)', value: item.price && item.price !== '-' ? `${item.price} บาท` : '-' },
     { label: 'สถานที่ตั้ง / ห้อง', value: item.location || (item.roomId ? item.roomId.toUpperCase() : '-') },
+    { label: 'สถานะสำรวจ', value: statusNote || checkStatus },
     { label: 'วันหมดอายุ (ถ้ามี)', value: formatAnyExpDisplayBE(item.exp) || item.exp || '-' },
     {
       label: 'ผลการตรวจสอบพัสดุ',
@@ -59,7 +64,7 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
             : checkStatus === 'ผิดปกติ' || checkStatus === 'ชำรุด'
             ? 'ใช้งานไม่ได้ / มีปัญหา'
             : checkStatus}
-          {note ? ` (${note})` : ''}
+          {statusNote && statusNote !== checkStatus ? ` (${statusNote})` : ''}
         </span>
       ),
     },

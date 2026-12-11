@@ -104,37 +104,6 @@ export async function authorizedFetch(
   return res;
 }
 
-export interface AuraChatAttachment {
-  index?: number;
-  base64: string;
-  mimeType: string;
-  fileName?: string;
-}
-
-export interface AuraChatRequestPayload {
-  message?: string;
-  messages?: Array<{ role: 'user' | 'assistant'; text: string }>;
-  history?: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>;
-  channelName?: string;
-  liveContext?: Record<string, any>;
-  context?: Record<string, any>;
-  systemContext?: string;
-  attachment?: AuraChatAttachment;
-  attachments?: AuraChatAttachment[];
-}
-
-export async function sendAuraChatRequest(
-  payload: AuraChatRequestPayload,
-  signal?: AbortSignal
-): Promise<Response> {
-  return authorizedFetch('/api/ai/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal,
-  });
-}
-
 export interface ApiTestResult {
   ok: boolean;
   message: string;
@@ -444,29 +413,3 @@ export async function pullDataFromGoogleSheets(
     message: 'ไม่สามารถดึงข้อมูลจาก Google Sheet ได้ กรุณาตรวจสอบ URL หรือสิทธิ์การแชร์ (ต้องเปิดสิทธิ์เป็น Anyone / Viewer)',
   };
 }
-
-export async function comparePaperWithWeb(
-  fileOrBlob: File | Blob,
-  currentWebItems: any[],
-  targetType: 'bag' | 'cart' | 'drug' | string = 'bag',
-  fileName?: string,
-  signal?: AbortSignal
-): Promise<{ success: boolean; result: any; message?: string; isQuotaExceeded?: boolean }> {
-  const formData = new FormData();
-  formData.append('image', fileOrBlob, fileName || 'paper_checklist.jpg');
-  formData.append('currentWebItems', JSON.stringify(currentWebItems));
-  formData.append('targetType', targetType);
-
-  const res = await authorizedFetch('/api/ai/audit-paper', {
-    method: 'POST',
-    body: formData,
-    signal,
-  });
-
-  if (!res.ok) {
-    throw new Error(`Audit server responded with status: ${res.status}`);
-  }
-
-  return await res.json();
-}
-

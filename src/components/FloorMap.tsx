@@ -14,20 +14,24 @@ import {
   Pencil,
   Trash2,
   Save,
-  Eye,
   FileText,
   FileSpreadsheet,
   Plus,
-  MapPin,
   ChevronDown,
   ChevronRight,
   LayoutGrid,
   List,
+  HelpCircle,
 } from 'lucide-react';
 import { EquipmentItem, RoomDef, CheckItemState } from '../types';
-import { CORRIDORS, CORRIDOR_LABELS } from '../constants/initialData';
+import {
+  CORRIDORS,
+  CORRIDOR_LABELS,
+  buildDefaultEquipmentMasterItems,
+} from '../constants/initialData';
 import { EquipmentDetailModal } from './EquipmentDetailModal';
 import { isValidInventoryItem } from '../utils/inventoryStats';
+import { formatAnyExpDisplayBE } from '../utils/dateUtils';
 import { useHistoryLayer } from '../hooks/useNavigationHistory';
 
 const FLOOR_ORIGIN_X = 64;
@@ -60,6 +64,13 @@ interface FloorMapProps {
   onEditEquipment?: (roomId: string, updatedItem: EquipmentItem) => void;
   onDeleteEquipment?: (roomId: string, itemId: string) => void;
   onClearAllEquipment?: () => void;
+  onResetEquipmentToStandard?: () => Promise<{
+    ok: boolean;
+    error?: string;
+    deletedCount?: number;
+    writtenCount?: number;
+    offlineFallback?: boolean;
+  }>;
   canEditStructure?: boolean;
 }
 
@@ -80,6 +91,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
   onEditEquipment,
   onDeleteEquipment,
   onClearAllEquipment: _onClearAllEquipment,
+  onResetEquipmentToStandard,
   canEditStructure = true,
 }) => {
   const isDark = theme === 'dark';
@@ -89,9 +101,26 @@ export const FloorMap: React.FC<FloorMapProps> = ({
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [roomFilterMode, setRoomFilterMode] = useState<'pending' | 'defective' | 'all'>('all');
+  const [rightStatusFilter, setRightStatusFilter] = useState<'all' | 'pending' | 'normal' | 'damaged' | 'missing'>('all');
   const [viewMode, setViewMode] = useState<'map' | 'list'>('map');
   const [collapsedRoomIds, setCollapsedRoomIds] = useState<Record<string, boolean>>({});
   const [fitScale, setFitScale] = useState<number>(0.55);
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const sync = () => setIsDesktop(mq.matches);
+    sync();
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', sync);
+      return () => mq.removeEventListener('change', sync);
+    }
+    mq.addListener(sync);
+    return () => mq.removeListener(sync);
+  }, []);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const checklistPanelRef = useRef<HTMLDivElement>(null);
@@ -136,7 +165,9 @@ export const FloorMap: React.FC<FloorMapProps> = ({
   const [editEqTax, setEditEqTax] = useState('');
   const [editEqPrice, setEditEqPrice] = useState('');
   const [editEqRoomId, setEditEqRoomId] = useState('');
+  const [editEqLocation, setEditEqLocation] = useState('');
   const [editEqStatus, setEditEqStatus] = useState('ปกติ');
+  const [editEqStatusNote, setEditEqStatusNote] = useState('');
   const [editEqError, setEditEqError] = useState('');
   const [eqToDelete, setEqToDelete] = useState<{ item: EquipmentItem; key: string } | null>(null);
 
@@ -156,6 +187,14 @@ export const FloorMap: React.FC<FloorMapProps> = ({
   // 100% Completion alert modal state
   const [showCompletionModal, setShowCompletionModal] = useState(false);
   const [isConfirmingPreview, setIsConfirmingPreview] = useState(false);
+
+  // Standard 91 Equipment Master Reset Modal & Feedback
+  const [confirmResetEquipment, setConfirmResetEquipment] = useState(false);
+  const [isResettingEquipment, setIsResettingEquipment] = useState(false);
+  const [resetEquipmentFeedback, setResetEquipmentFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   useHistoryLayer({
     id: 'floormap-edit-eq',
@@ -190,13 +229,34 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     onClose: () => setEqToDelete(null),
   });
 
+  useHistoryLayer({
+    id: 'floormap-reset-master',
+    isOpen: confirmResetEquipment,
+    priority: 2,
+    onClose: () => {
+      if (!isResettingEquipment) setConfirmResetEquipment(false);
+    },
+  });
+
   // Notify App.tsx when any FloorMap drawer or modal is active so floating bars and header hide cleanly
   useEffect(() => {
     const anyModal = Boolean(
-      isInspectionDrawerOpen || editingEq || eqToDelete || viewingDetailItem || showCompletionModal
+      isInspectionDrawerOpen ||
+        editingEq ||
+        eqToDelete ||
+        viewingDetailItem ||
+        showCompletionModal ||
+        confirmResetEquipment
     );
     window.dispatchEvent(new CustomEvent('modal_state_change', { detail: { open: anyModal } }));
-  }, [isInspectionDrawerOpen, editingEq, eqToDelete, viewingDetailItem, showCompletionModal]);
+  }, [
+    isInspectionDrawerOpen,
+    editingEq,
+    eqToDelete,
+    viewingDetailItem,
+    showCompletionModal,
+    confirmResetEquipment,
+  ]);
 
   // Clear lingering sub-modals and drawer search whenever the inspection drawer closes
   useEffect(() => {
@@ -213,34 +273,42 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     setIsAddingMissing(false);
     setEditingEq(item);
     setEditEqName(item.name || '');
-    setEditEqNo(item.no || item.orderNumber || '');
-    setEditEqCode(item.code || item.assetCode || '');
-    setEditEqSap(item.sap || item.sapCode || '');
+    setEditEqNo(item.orderNo || item.no || item.orderNumber || '');
+    setEditEqCode(item.assetCode || item.code || '');
+    setEditEqSap(item.sapCode || item.sap || '');
     setEditEqSpec(item.spec || '');
     setEditEqSource(item.source || '');
     setEditEqDate(item.date || '');
     setEditEqQty(String(item.qty || '1'));
     setEditEqTax(String(item.tax || ''));
     setEditEqPrice(String(item.price || ''));
-    setEditEqRoomId(item.roomId || activeRoomId);
+    setEditEqRoomId(item.roomId || panelRoomId);
+    setEditEqLocation(item.location || currentRoomDef?.n || panelRoomId);
 
-    const itemKey = item.id || `${activeRoomId}_${item.no || ''}`;
-    const altKey = `${currentRoomDef?.n || activeRoomId}|${item.name}|${item.code || ''}`;
+    const itemKey = item.id || `${panelRoomId}_${item.orderNo || item.no || ''}`;
+    const altKey = `${currentRoomDef?.n || panelRoomId}|${item.name}|${item.assetCode || item.code || ''}`;
     const check = currentRoomChecks[itemKey] || currentRoomChecks[altKey];
     setEditEqStatus(check?.result || item.status || 'ปกติ');
+    setEditEqStatusNote(item.statusNote || item.note || check?.note || '');
     setEditEqError('');
   };
 
   const openAddMissingModal = (prefillOrderNum?: number) => {
     const orderStr = prefillOrderNum ? String(prefillOrderNum) : '';
-    const defaultRoom = rooms.find((r) => r.m && r.id === activeRoomId)?.id || rooms.find((r) => r.m)?.id || 'anes';
+    const defaultRoomObj =
+      rooms.find((r) => r.m && r.id === panelRoomId) || rooms.find((r) => r.m);
+    const defaultRoom = defaultRoomObj?.id || 'anes';
+    const defaultLoc = defaultRoomObj?.n || defaultRoom;
     setIsAddingMissing(true);
     setEditingEq({
       id: orderStr ? `eq_reg_${orderStr.padStart(4, '0')}` : `eq_manual_${Date.now()}`,
       name: '',
+      orderNo: orderStr,
       no: orderStr,
       orderNumber: orderStr,
+      assetCode: '',
       code: '',
+      sapCode: '',
       sap: '',
       spec: '',
       source: 'เงินบำรุง',
@@ -249,8 +317,10 @@ export const FloorMap: React.FC<FloorMapProps> = ({
       tax: '7',
       price: '',
       roomId: defaultRoom,
+      location: defaultLoc,
       type: 'room',
       status: 'ปกติ',
+      statusNote: 'ใช้งานได้',
     });
     setEditEqName('');
     setEditEqNo(orderStr);
@@ -263,7 +333,9 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     setEditEqTax('7');
     setEditEqPrice('');
     setEditEqRoomId(defaultRoom);
+    setEditEqLocation(defaultLoc);
     setEditEqStatus('ปกติ');
+    setEditEqStatusNote('ใช้งานได้');
     setEditEqError('');
   };
 
@@ -277,7 +349,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
       setEditEqError('กรุณากรอกชื่อครุภัณฑ์');
       return;
     }
-    const targetRoomId = structureLocked ? (editingEq.roomId || activeRoomId) : (editEqRoomId || activeRoomId);
+    const targetRoomId = structureLocked ? (editingEq.roomId || panelRoomId) : (editEqRoomId || panelRoomId);
     const targetRoomDef = rooms.find((r) => r.id === targetRoomId) || currentRoomDef;
     const numericOrder = parseInt(editEqNo.trim().replace(/\D/g, ''), 10);
     const resolvedId = isAddingMissing
@@ -286,23 +358,31 @@ export const FloorMap: React.FC<FloorMapProps> = ({
         : `eq_manual_${Date.now()}`
       : editingEq.id || `${targetRoomId}_${editEqNo.trim() || Date.now()}`;
 
+    const cleanNo = editEqNo.trim();
+    const cleanCode = editEqCode.trim();
+    const cleanSap = editEqSap.trim();
+    const cleanLoc = editEqLocation.trim() || targetRoomDef?.n || targetRoomId;
+    const cleanStatusNote = editEqStatusNote.trim();
+
     const updated: EquipmentItem = structureLocked
       ? {
           ...editingEq,
           id: resolvedId,
           status: editEqStatus,
+          ...(cleanStatusNote ? { statusNote: cleanStatusNote, note: cleanStatusNote } : {}),
           type: 'room',
         }
       : {
           ...editingEq,
           id: resolvedId,
           name: resolvedName,
-          no: editEqNo.trim(),
-          orderNumber: editEqNo.trim(),
-          code: editEqCode.trim(),
-          assetCode: editEqCode.trim(),
-          sap: editEqSap.trim(),
-          sapCode: editEqSap.trim(),
+          orderNo: cleanNo,
+          no: cleanNo,
+          orderNumber: cleanNo,
+          assetCode: cleanCode,
+          code: cleanCode,
+          sapCode: cleanSap,
+          sap: cleanSap,
           spec: editEqSpec.trim(),
           source: editEqSource.trim(),
           date: editEqDate.trim(),
@@ -310,11 +390,13 @@ export const FloorMap: React.FC<FloorMapProps> = ({
           tax: editEqTax.trim(),
           price: editEqPrice.trim(),
           roomId: targetRoomId,
-          location: targetRoomDef?.n || targetRoomId,
+          location: cleanLoc,
           status: editEqStatus,
+          statusNote: cleanStatusNote,
+          note: cleanStatusNote,
           type: 'room',
         };
-    onEditEquipment?.(isAddingMissing ? targetRoomId : activeRoomId, updated);
+    onEditEquipment?.(isAddingMissing ? targetRoomId : panelRoomId, updated);
 
     // Sync inspection check state if applicable
     if (onToggleCheck && editEqStatus && (editEqStatus === 'ปกติ' || editEqStatus === 'ผิดปกติ')) {
@@ -334,7 +416,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
 
   const handleConfirmDeleteEq = () => {
     if (!eqToDelete) return;
-    onDeleteEquipment?.(activeRoomId, eqToDelete.key);
+    onDeleteEquipment?.(panelRoomId, eqToDelete.key);
     setEqToDelete(null);
   };
 
@@ -368,6 +450,18 @@ export const FloorMap: React.FC<FloorMapProps> = ({
       return list.length > 0;
     });
   }, [allOperationalRooms, equipment]);
+
+  const defaultRoomId = useMemo(() => {
+    if (interactiveRooms.some((r) => r.id === 'or1')) return 'or1';
+    return interactiveRooms[0]?.id || allOperationalRooms[0]?.id || 'anes';
+  }, [interactiveRooms, allOperationalRooms]);
+
+  const effectiveRoomId = activeRoomId || defaultRoomId;
+  const panelRoomId = isDesktop ? effectiveRoomId : activeRoomId;
+
+  useEffect(() => {
+    setDrawerSearchTerm('');
+  }, [panelRoomId]);
 
   const roomStatsMap = useMemo(() => {
     const stats: Record<
@@ -448,14 +542,14 @@ export const FloorMap: React.FC<FloorMapProps> = ({
 
   // Selected Room Data & Items
   const currentRoomDef = useMemo(() => {
-    if (!activeRoomId) return null;
-    return rooms.find((r) => r.id === activeRoomId) || null;
-  }, [rooms, activeRoomId]);
+    if (!panelRoomId) return null;
+    return rooms.find((r) => r.id === panelRoomId) || null;
+  }, [rooms, panelRoomId]);
 
   const currentRoomItems = useMemo(() => {
-    if (!activeRoomId) return [];
+    if (!panelRoomId) return [];
     const seen = new Set<string>();
-    return (equipment[activeRoomId] || []).filter((it) => {
+    return (equipment[panelRoomId] || []).filter((it) => {
       if (!isValidInventoryItem(it)) return false;
       if (it.id) {
         if (seen.has(it.id)) return false;
@@ -463,37 +557,37 @@ export const FloorMap: React.FC<FloorMapProps> = ({
       }
       return true;
     });
-  }, [equipment, activeRoomId]);
+  }, [equipment, panelRoomId]);
 
   const currentRoomChecks = useMemo(() => {
-    if (!activeRoomId) return {};
-    return globalChecks[activeRoomId] || {};
-  }, [globalChecks, activeRoomId]);
+    if (!panelRoomId) return {};
+    return globalChecks[panelRoomId] || {};
+  }, [globalChecks, panelRoomId]);
 
-  const currentRoomStat = activeRoomId ? roomStatsMap[activeRoomId] : undefined;
+  const currentRoomStat = panelRoomId ? roomStatsMap[panelRoomId] : undefined;
 
   // Quick action: 3-State Toggle Mark All Items in Active Room (Toggle between All Normal and Reset)
   const isRoomAllPassed = useMemo(() => {
     if (currentRoomItems.length === 0) return false;
     return currentRoomItems.every((item, idx) => {
-      const itemKey = item.id || `${activeRoomId}_${idx}`;
-      const altKey = `${currentRoomDef?.n || activeRoomId}|${item.name}|${item.code || ''}`;
+      const itemKey = item.id || `${panelRoomId}_${idx}`;
+      const altKey = `${currentRoomDef?.n || panelRoomId}|${item.name}|${item.code || ''}`;
       const check = currentRoomChecks[itemKey] || currentRoomChecks[altKey];
       return check?.result === 'ปกติ';
     });
-  }, [currentRoomItems, currentRoomChecks, activeRoomId, currentRoomDef]);
+  }, [currentRoomItems, currentRoomChecks, panelRoomId, currentRoomDef]);
 
   const handleToggleMarkAllRoom = () => {
-    if (!onToggleCheck) return;
+    if (!onToggleCheck || !panelRoomId) return;
     if (isRoomAllPassed) {
       currentRoomItems.forEach((eq, idx) => {
-        const itemKey = eq.id || `${activeRoomId}_${idx}`;
-        onToggleCheck(activeRoomId, itemKey, '', eq.name, undefined, true, '');
+        const itemKey = eq.id || `${panelRoomId}_${idx}`;
+        onToggleCheck(panelRoomId, itemKey, '', eq.name, undefined, true, '');
       });
     } else {
       currentRoomItems.forEach((eq, idx) => {
-        const itemKey = eq.id || `${activeRoomId}_${idx}`;
-        onToggleCheck(activeRoomId, itemKey, 'ปกติ', eq.name, undefined, true);
+        const itemKey = eq.id || `${panelRoomId}_${idx}`;
+        onToggleCheck(panelRoomId, itemKey, 'ปกติ', eq.name, undefined, true);
       });
     }
   };
@@ -502,14 +596,19 @@ export const FloorMap: React.FC<FloorMapProps> = ({
   const overallEquipmentStats = useMemo(() => {
     let total = 0;
     let checked = 0;
+    let normal = 0;
+    let defective = 0;
     interactiveRooms.forEach((r) => {
       const st = roomStatsMap[r.id];
       if (st) {
         total += st.total;
         checked += st.checked;
+        normal += st.normal;
+        defective += st.defective;
       }
     });
-    return { total, checked };
+    const pending = Math.max(0, total - checked);
+    return { total, checked, normal, defective, pending };
   }, [interactiveRooms, roomStatsMap]);
 
   const prevAllCheckedRef = useRef<boolean>(false);
@@ -529,7 +628,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     Object.values(equipment).forEach((roomList) => {
       if (!Array.isArray(roomList)) return;
       roomList.forEach((it) => {
-        const raw = String(it.orderNumber || it.no || '').trim();
+        const raw = String(it.orderNo || it.orderNumber || it.no || '').trim();
         const parsed = parseInt(raw.replace(/\D/g, ''), 10);
         if (!isNaN(parsed) && parsed > 0 && parsed < 5000) {
           nums.push(parsed);
@@ -555,15 +654,76 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     const q = drawerSearchTerm.trim().toLowerCase();
     return currentRoomItems.filter((it) => {
       const name = (it.name || '').toLowerCase();
-      const no = String(it.no || it.orderNumber || '').toLowerCase();
-      const code = (it.code || it.assetCode || '').toLowerCase();
-      const sap = (it.sap || it.sapCode || '').toLowerCase();
+      const no = String(it.orderNo || it.no || it.orderNumber || '').toLowerCase();
+      const code = (it.assetCode || it.code || '').toLowerCase();
+      const sap = (it.sapCode || it.sap || '').toLowerCase();
       const spec = (it.spec || '').toLowerCase();
-      return name.includes(q) || no.includes(q) || code.includes(q) || sap.includes(q) || spec.includes(q);
+      const brandModel = (it.brandModel || '').toLowerCase();
+      const loc = (it.location || '').toLowerCase();
+      const note = (it.statusNote || it.note || '').toLowerCase();
+      return (
+        name.includes(q) ||
+        no.includes(q) ||
+        code.includes(q) ||
+        sap.includes(q) ||
+        spec.includes(q) ||
+        brandModel.includes(q) ||
+        loc.includes(q) ||
+        note.includes(q)
+      );
     });
   }, [currentRoomItems, drawerSearchTerm]);
 
-  const isRoomGroupedView = viewMode === 'list' || roomFilterMode !== 'all';
+  const rightStatusCounts = useMemo(() => {
+    let pending = 0;
+    let normal = 0;
+    let damaged = 0;
+    let missing = 0;
+    currentRoomItems.forEach((item, idx) => {
+      const itemKey = item.id || `${panelRoomId}_${idx}`;
+      const altKey = `${currentRoomDef?.n || panelRoomId}|${item.name}|${item.code || ''}`;
+      const check = currentRoomChecks[itemKey] || currentRoomChecks[altKey];
+      const res = check?.result || '';
+      if (!res) {
+        pending++;
+      } else if (res === 'ปกติ') {
+        normal++;
+      } else if (res === 'ผิดปกติ') {
+        if (String(check?.note || '').trim().startsWith('ไม่พบ')) {
+          missing++;
+        } else {
+          damaged++;
+        }
+      }
+    });
+    return {
+      all: currentRoomItems.length,
+      pending,
+      normal,
+      damaged,
+      missing,
+    };
+  }, [currentRoomItems, currentRoomChecks, panelRoomId, currentRoomDef]);
+
+  const displayedRightItems = useMemo(() => {
+    return displayedDrawerItems.filter((item, idx) => {
+      if (rightStatusFilter === 'all') return true;
+      const realIdx = currentRoomItems.indexOf(item);
+      const resolvedIdx = realIdx >= 0 ? realIdx : idx;
+      const itemKey = item.id || `${panelRoomId}_${resolvedIdx}`;
+      const altKey = `${currentRoomDef?.n || panelRoomId}|${item.name}|${item.code || ''}`;
+      const check = currentRoomChecks[itemKey] || currentRoomChecks[altKey];
+      const res = check?.result || '';
+      const isMissing = res === 'ผิดปกติ' && String(check?.note || '').trim().startsWith('ไม่พบ');
+      if (rightStatusFilter === 'pending') return !res;
+      if (rightStatusFilter === 'normal') return res === 'ปกติ';
+      if (rightStatusFilter === 'missing') return isMissing;
+      if (rightStatusFilter === 'damaged') return res === 'ผิดปกติ' && !isMissing;
+      return true;
+    });
+  }, [displayedDrawerItems, rightStatusFilter, currentRoomItems, panelRoomId, currentRoomDef, currentRoomChecks]);
+
+  const isRoomGroupedView = viewMode === 'list';
 
   // Room-Grouped Sections for List Mode and Filter Mode ('pending' / 'defective')
   const roomGroupedSections = useMemo(() => {
@@ -608,10 +768,12 @@ export const FloorMap: React.FC<FloorMapProps> = ({
 
         if (q) {
           const name = (it.name || '').toLowerCase();
-          const no = String(it.no || it.orderNumber || '').toLowerCase();
-          const code = (it.code || it.assetCode || '').toLowerCase();
-          const sap = (it.sap || it.sapCode || '').toLowerCase();
+          const no = String(it.orderNo || it.no || it.orderNumber || '').toLowerCase();
+          const code = (it.assetCode || it.code || '').toLowerCase();
+          const sap = (it.sapCode || it.sap || '').toLowerCase();
           const spec = (it.spec || '').toLowerCase();
+          const loc = (it.location || '').toLowerCase();
+          const note = (it.statusNote || it.note || '').toLowerCase();
           const roomN = (r.n || r.id).toLowerCase();
           if (
             !name.includes(q) &&
@@ -619,6 +781,8 @@ export const FloorMap: React.FC<FloorMapProps> = ({
             !code.includes(q) &&
             !sap.includes(q) &&
             !spec.includes(q) &&
+            !loc.includes(q) &&
+            !note.includes(q) &&
             !roomN.includes(q)
           ) {
             return;
@@ -689,8 +853,13 @@ export const FloorMap: React.FC<FloorMapProps> = ({
       const w = el.clientWidth;
       if (w <= 0) return;
       const widthScale = (w - 16) / FLOOR_WORLD_W;
-      const maxDesktopHeightScale = w >= 768 ? 720 / FLOOR_WORLD_H : 620 / FLOOR_WORLD_H;
-      const next = Math.min(widthScale, maxDesktopHeightScale, 0.78);
+      const isLgViewport = typeof window !== 'undefined' && window.innerWidth >= 1024;
+      const maxDesktopHeightScale = isLgViewport
+        ? 760 / FLOOR_WORLD_H
+        : w >= 768
+        ? 720 / FLOOR_WORLD_H
+        : 620 / FLOOR_WORLD_H;
+      const next = Math.min(widthScale, maxDesktopHeightScale, 0.88);
       setFitScale(Math.max(0.24, Number(next.toFixed(4))));
     };
     updateScale();
@@ -701,7 +870,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     }
     window.addEventListener('resize', updateScale);
     return () => window.removeEventListener('resize', updateScale);
-  }, [roomFilterMode, viewMode]);
+  }, [roomFilterMode, viewMode, isDesktop]);
 
   // Keyboard shortcut support
   useEffect(() => {
@@ -853,16 +1022,20 @@ export const FloorMap: React.FC<FloorMapProps> = ({
       const rEq = equipment[r.id] || [];
       rEq.forEach((it) => {
         const name = (it.name || '').toLowerCase();
-        const no = String(it.no || it.orderNumber || '').toLowerCase();
-        const code = (it.code || it.assetCode || '').toLowerCase();
-        const sap = (it.sap || it.sapCode || '').toLowerCase();
+        const no = String(it.orderNo || it.no || it.orderNumber || '').toLowerCase();
+        const code = (it.assetCode || it.code || '').toLowerCase();
+        const sap = (it.sapCode || it.sap || '').toLowerCase();
         const spec = (it.spec || '').toLowerCase();
+        const loc = (it.location || '').toLowerCase();
+        const note = (it.statusNote || it.note || '').toLowerCase();
         if (
           name.includes(q) ||
           no.includes(q) ||
           code.includes(q) ||
           sap.includes(q) ||
-          spec.includes(q)
+          spec.includes(q) ||
+          loc.includes(q) ||
+          note.includes(q)
         ) {
           matches.push({ room: r, item: it });
           hitRooms[r.id] = true;
@@ -873,7 +1046,208 @@ export const FloorMap: React.FC<FloorMapProps> = ({
 
   const handleRoomClick = (roomId: string) => {
     if (dragMovedRef.current) return;
+    if (isDesktop) {
+      onSelectRoom(roomId);
+      if (checklistPanelRef.current) {
+        checklistPanelRef.current.scrollTop = 0;
+      }
+      return;
+    }
     handleOpenRoomDrawer(roomId);
+  };
+
+  const renderMinimalEquipmentCard = (
+    roomId: string,
+    item: EquipmentItem,
+    itemKey: string,
+    resolvedIdx: number,
+    check?: CheckItemState
+  ) => {
+    const isOk = check?.result === 'ปกติ';
+    const isBad = check?.result === 'ผิดปกติ';
+    const isNotFound = isBad && String(check?.note || '').trim().startsWith('ไม่พบ');
+    const isDamaged = isBad && !isNotFound;
+    const assetCode = (item.assetCode || item.code || '').trim();
+    const sapCode = (item.sapCode || item.sap || '').trim();
+    const brandSpec = (item.brandModel || item.spec || '').trim();
+    const priceText = item.price ? String(item.price).trim() : '';
+
+    const metaParts: string[] = [];
+    if (assetCode && assetCode !== '-') metaParts.push(`พัสดุ ${assetCode}`);
+    if (sapCode && sapCode !== '-') metaParts.push(`SAP ${sapCode}`);
+    if (brandSpec && brandSpec !== '-') metaParts.push(brandSpec);
+    if (priceText && priceText !== '-') metaParts.push(`${priceText} บ.`);
+    if (metaParts.length === 0) {
+      if (item.location && item.location !== '-') metaParts.push(item.location);
+      if (item.statusNote && item.statusNote !== '-') metaParts.push(item.statusNote);
+    }
+
+    return (
+      <div
+        key={`${roomId}__${itemKey}__${resolvedIdx}`}
+        className={`p-3.5 rounded-xl border transition-colors duration-150 card-perf space-y-2.5 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] ${
+          isNotFound
+            ? 'border-amber-300/80 dark:border-amber-500/40'
+            : isDamaged
+            ? 'border-rose-300/80 dark:border-rose-500/40'
+            : isOk
+            ? 'border-emerald-300/70 dark:border-emerald-500/35'
+            : 'border-slate-200/90 dark:border-white/10 hover:border-slate-300 dark:hover:border-white/20'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2.5">
+          <button
+            type="button"
+            onClick={() =>
+              setViewingDetailItem({
+                item,
+                result: check?.result,
+                note: check?.note,
+              })
+            }
+            className="min-w-0 flex-1 text-left cursor-pointer group space-y-1"
+          >
+            <h4 className="font-bold text-[13.5px] sm:text-sm text-slate-900 dark:text-[#E3E3E3] leading-snug group-hover:text-blue-600 dark:group-hover:text-[#A8C7FA] transition-colors">
+              <span className="text-slate-400 dark:text-[#8E918F] font-mono text-xs mr-1.5 tabular-nums">
+                {item.orderNo || item.no ? `${item.orderNo || item.no}.` : `${resolvedIdx + 1}.`}
+              </span>
+              {item.name}
+            </h4>
+            {metaParts.length > 0 && (
+              <p className="text-[11.5px] text-slate-500 dark:text-[#8E918F] leading-relaxed truncate">
+                {metaParts.join(' · ')}
+              </p>
+            )}
+          </button>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            {item.img && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onZoomImage?.(item.img!);
+                }}
+                className="w-7 h-7 mr-1 rounded-md overflow-hidden border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#282A2C] shrink-0 cursor-pointer hover:opacity-85 transition"
+                title="ดูรูปภาพครุภัณฑ์"
+              >
+                <img
+                  src={item.img}
+                  alt={item.name}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </button>
+            )}
+
+            {onEditEquipment && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (roomId !== panelRoomId) onSelectRoom(roomId);
+                  openEditEqModal(item);
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-[#8E918F] dark:hover:text-[#E3E3E3] dark:hover:bg-white/5 transition cursor-pointer"
+                title="แก้ไขข้อมูล"
+              >
+                <Pencil size={14} />
+              </button>
+            )}
+
+            {onDeleteEquipment && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (roomId !== panelRoomId) onSelectRoom(roomId);
+                  setEqToDelete({ item, key: itemKey });
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:text-[#8E918F] dark:hover:text-[#F28B82] dark:hover:bg-rose-500/10 transition cursor-pointer"
+                title="ลบรายการ"
+              >
+                <Trash2 size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Unified 3-State Segmented Action Control */}
+        <div className="space-y-2">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100/85 dark:bg-[#131314] border border-slate-200/70 dark:border-white/10">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleCheck?.(roomId, itemKey, 'ปกติ', item.name);
+              }}
+              className={`py-1.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all duration-150 active:scale-[0.98] cursor-pointer select-none touch-manipulation whitespace-nowrap ${
+                isOk
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-[#81C995] ring-1 ring-emerald-500/35 shadow-2xs'
+                  : 'text-slate-600 dark:text-[#8E918F] hover:text-slate-900 dark:hover:text-[#E3E3E3] hover:bg-white/60 dark:hover:bg-white/5'
+              }`}
+            >
+              <Check size={13} strokeWidth={2.5} className="pointer-events-none shrink-0" />
+              <span className="pointer-events-none">ใช้งานได้</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (isDamaged) {
+                  onToggleCheck?.(roomId, itemKey, '', item.name, undefined, true, '');
+                } else {
+                  onToggleCheck?.(roomId, itemKey, 'ผิดปกติ', item.name, undefined, true);
+                  onUpdateNote?.(roomId, itemKey, 'ชำรุด');
+                }
+              }}
+              className={`py-1.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all duration-150 active:scale-[0.98] cursor-pointer select-none touch-manipulation whitespace-nowrap ${
+                isDamaged
+                  ? 'bg-rose-500/15 text-rose-700 dark:text-[#F28B82] ring-1 ring-rose-500/35 shadow-2xs'
+                  : 'text-slate-600 dark:text-[#8E918F] hover:text-slate-900 dark:hover:text-[#E3E3E3] hover:bg-white/60 dark:hover:bg-white/5'
+              }`}
+            >
+              <X size={13} strokeWidth={2.5} className="pointer-events-none shrink-0" />
+              <span className="pointer-events-none">ชำรุด</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (isNotFound) {
+                  onToggleCheck?.(roomId, itemKey, '', item.name, undefined, true, '');
+                } else {
+                  onToggleCheck?.(roomId, itemKey, 'ผิดปกติ', item.name, undefined, true);
+                  onUpdateNote?.(roomId, itemKey, 'ไม่พบ');
+                }
+              }}
+              className={`py-1.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all duration-150 active:scale-[0.98] cursor-pointer select-none touch-manipulation whitespace-nowrap ${
+                isNotFound
+                  ? 'bg-amber-500/15 text-amber-700 dark:text-[#FDD663] ring-1 ring-amber-500/35 shadow-2xs'
+                  : 'text-slate-600 dark:text-[#8E918F] hover:text-slate-900 dark:hover:text-[#E3E3E3] hover:bg-white/60 dark:hover:bg-white/5'
+              }`}
+            >
+              <HelpCircle size={13} strokeWidth={2.2} className="pointer-events-none shrink-0" />
+              <span className="pointer-events-none">ไม่พบ</span>
+            </button>
+          </div>
+
+          {isBad && (
+            <input
+              type="text"
+              value={check?.note || ''}
+              onChange={(e) => onUpdateNote?.(roomId, itemKey, e.target.value)}
+              placeholder="ระบุอาการเสีย หรือหมายเหตุเพิ่มเติม..."
+              className="w-full px-3 py-1.5 text-xs rounded-lg bg-rose-50/70 dark:bg-rose-500/10 border border-rose-200/80 dark:border-rose-500/30 outline-none text-rose-900 dark:text-[#F28B82] placeholder:text-rose-400 dark:placeholder:text-rose-300/60 focus:border-rose-400"
+            />
+          )}
+        </div>
+      </div>
+    );
   };
 
   const renderSpatialRoom = (r: RoomDef) => {
@@ -885,9 +1259,9 @@ export const FloorMap: React.FC<FloorMapProps> = ({
         <div
           key={r.id}
           style={{ left, top, width: r.w, height: r.h }}
-          className="absolute rounded-md border border-slate-200/80 dark:border-white/10 bg-slate-100/85 dark:bg-[#131314]/80 flex items-center justify-center p-1 text-center select-none pointer-events-none"
+          className="absolute rounded-md border border-slate-300/80 dark:border-slate-600/45 bg-slate-100/75 dark:bg-[#131314]/85 flex items-center justify-center p-1 text-center select-none pointer-events-none"
         >
-          <span className="font-sans text-[13px] font-medium text-slate-400 dark:text-[#8E918F] leading-tight whitespace-pre-line">
+          <span className="font-sans text-[13px] font-medium text-slate-500 dark:text-slate-400/75 leading-tight whitespace-pre-line">
             {r.l.replace(/\|/g, '\n')}
           </span>
         </div>
@@ -900,32 +1274,34 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     const isFullyChecked = Boolean(st?.isCompleted);
     const hasDefect = Boolean(st?.hasDefect);
     const isHit = Boolean(hitRooms[r.id]);
-    const isSelected = isInspectionDrawerOpen && activeRoomId === r.id;
+    const isSelected = isDesktop
+      ? effectiveRoomId === r.id
+      : isInspectionDrawerOpen && activeRoomId === r.id;
     const isDimmedByFilter =
       (roomFilterMode === 'pending' && isFullyChecked) ||
       (roomFilterMode === 'defective' && !hasDefect);
 
     const toneClass = isSelected
-      ? 'border-blue-600 dark:border-[#A8C7FA] ring-4 ring-blue-500/25 bg-blue-50/90 dark:bg-[#A8C7FA]/15 shadow-lg z-20'
+      ? 'border-blue-600 dark:border-sky-400 ring-2 ring-blue-500/20 dark:ring-sky-400/25 bg-blue-50/80 dark:bg-sky-500/15 z-20'
       : hasDefect
-      ? 'border-rose-400 dark:border-rose-400/70 bg-rose-50/90 dark:bg-rose-950/35 hover:border-rose-500'
+      ? 'border-rose-400/80 dark:border-rose-400/70 bg-rose-50/75 dark:bg-rose-950/30 hover:border-rose-500'
       : isFullyChecked
-      ? 'border-emerald-400 dark:border-emerald-400/60 bg-emerald-50/85 dark:bg-emerald-950/30 hover:border-emerald-500'
+      ? 'border-emerald-400/80 dark:border-emerald-400/70 bg-emerald-50/70 dark:bg-emerald-950/25 hover:border-emerald-500'
       : checked > 0
-      ? 'border-amber-400 dark:border-amber-400/60 bg-amber-50/85 dark:bg-amber-950/25 hover:border-amber-500'
+      ? 'border-amber-400/80 dark:border-amber-400/70 bg-amber-50/70 dark:bg-amber-950/20 hover:border-amber-500'
       : isHit
-      ? 'border-blue-500 dark:border-[#A8C7FA] ring-4 ring-blue-400/30 bg-blue-50/85 dark:bg-[#A8C7FA]/15 z-10'
-      : 'border-slate-300 dark:border-white/20 bg-white dark:bg-[#282A2C] hover:border-blue-400 dark:hover:border-[#A8C7FA]/70 shadow-xs';
+      ? 'border-blue-500 dark:border-sky-400 ring-2 ring-blue-400/25 bg-blue-50/70 dark:bg-sky-500/15 z-10'
+      : 'border-slate-300 dark:border-slate-500/60 bg-white dark:bg-[#232527] hover:border-slate-400 dark:hover:border-slate-400';
 
-    const badgeTone = hasDefect
-      ? 'bg-rose-600 text-white'
+    const counterTone = hasDefect
+      ? 'text-rose-700 dark:text-[#F28B82]'
       : isFullyChecked
-      ? 'bg-emerald-600 text-white'
+      ? 'text-emerald-700 dark:text-[#81C995]'
       : checked > 0
-      ? 'bg-amber-500 text-white'
+      ? 'text-amber-700 dark:text-[#FDD663]'
       : total > 0
-      ? 'bg-slate-200 dark:bg-[#131314] text-slate-700 dark:text-[#C4C7C5]'
-      : 'bg-slate-100 dark:bg-[#131314]/80 text-slate-400 dark:text-[#8E918F]';
+      ? 'text-slate-500 dark:text-slate-300'
+      : 'text-slate-400 dark:text-[#8E918F]';
 
     const compactHeight = r.h < 90;
 
@@ -935,27 +1311,22 @@ export const FloorMap: React.FC<FloorMapProps> = ({
         type="button"
         onClick={() => handleRoomClick(r.id)}
         style={{ left, top, width: r.w, height: r.h }}
-        className={`absolute rounded-lg border-2 transition-[border-color,box-shadow,background-color,opacity,transform] duration-150 cursor-pointer flex flex-col items-center justify-center p-1.5 text-center select-none ${toneClass} ${
+        className={`absolute rounded-lg border-[1.5px] transition-[border-color,background-color,opacity] duration-150 cursor-pointer flex flex-col items-center justify-center p-1.5 text-center select-none ${toneClass} ${
           isDimmedByFilter ? 'opacity-40 hover:opacity-90' : 'opacity-100'
         }`}
         title={`${r.n || r.l.replace(/\|/g, ' ')} (${checked}/${total})`}
       >
         <div
           className={`w-full flex items-center justify-center ${
-            compactHeight ? 'flex-row gap-1.5' : 'flex-col gap-1.5'
+            compactHeight ? 'flex-row gap-2' : 'flex-col gap-1'
           }`}
         >
-          <span
-            className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/60 dark:border-black/30"
-            style={{ backgroundColor: r.c || '#0ea5e9' }}
-            aria-hidden="true"
-          />
-          <span className="font-sans font-extrabold text-[17px] leading-[1.15] text-slate-900 dark:text-[#E3E3E3] whitespace-pre-line">
+          <span className="font-sans font-bold text-[16px] leading-[1.15] text-slate-900 dark:text-[#E3E3E3] whitespace-pre-line">
             {r.l.replace(/\|/g, '\n')}
           </span>
           {total > 0 && (
             <span
-              className={`px-2 py-0.5 rounded-md font-sans text-[13px] font-bold tabular-nums whitespace-nowrap shrink-0 ${badgeTone}`}
+              className={`font-mono text-[13px] font-bold tabular-nums whitespace-nowrap shrink-0 ${counterTone}`}
             >
               {checked}/{total}
             </span>
@@ -965,35 +1336,78 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     );
   };
 
+  const progressPct =
+    overallEquipmentStats.total > 0
+      ? Math.round((overallEquipmentStats.checked / overallEquipmentStats.total) * 100)
+      : 0;
+
   return (
-    <div className="relative space-y-2.5 font-['TH_Sarabun_New'] pb-8 text-slate-900 dark:text-[#E3E3E3]">
-      {/* Compact 1-Line Summary Bar (ค้างตรวจ / พบชำรุด / ทั้งหมด) */}
-      <div className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#1E1F20] flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-2 text-xs font-bold tabular-nums whitespace-nowrap font-sans">
-          <span className="text-slate-900 dark:text-[#E3E3E3]">
-            ตรวจแล้ว {overallEquipmentStats.checked}/{overallEquipmentStats.total}
-          </span>
-          {missingSequenceInfo.missingNumbers.length > 0 && onEditEquipment && canEditStructure && (
-            <button
-              type="button"
-              onClick={() => openAddMissingModal(missingSequenceInfo.missingNumbers[0])}
-              className="text-amber-700 dark:text-[#FDD663] hover:underline cursor-pointer flex items-center gap-0.5"
-              title={`เพิ่มครุภัณฑ์ลำดับที่ขาด (#${missingSequenceInfo.missingNumbers[0]})`}
-            >
-              <span>· ขาด {missingSequenceInfo.missingNumbers.length} ลำดับ</span>
-            </button>
-          )}
+    <div className="relative space-y-3 font-sans pb-8 text-slate-900 dark:text-[#E3E3E3]">
+      {/* Minimal Single-Row Header Bar */}
+      <div className="px-4 py-3 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white dark:bg-[#1E1F20] flex items-center justify-between gap-3 flex-wrap">
+        <div className="space-y-1.5 min-w-[200px]">
+          <div className="flex items-center gap-2 text-xs sm:text-[13px] tabular-nums flex-wrap">
+            <span className="font-bold text-slate-900 dark:text-[#E3E3E3]">
+              ตรวจแล้ว {overallEquipmentStats.checked}/{overallEquipmentStats.total} ชิ้น
+            </span>
+            <span className="text-slate-300 dark:text-white/20" aria-hidden="true">
+              ·
+            </span>
+            <span className="text-slate-500 dark:text-[#8E918F]">
+              ค้างตรวจ {overallEquipmentStats.pending}
+            </span>
+            {overallEquipmentStats.defective > 0 && (
+              <>
+                <span className="text-slate-300 dark:text-white/20" aria-hidden="true">
+                  ·
+                </span>
+                <span className="font-semibold text-rose-600 dark:text-[#F28B82]">
+                  พบปัญหา {overallEquipmentStats.defective}
+                </span>
+              </>
+            )}
+            {missingSequenceInfo.missingNumbers.length > 0 && onEditEquipment && canEditStructure && (
+              <>
+                <span className="text-slate-300 dark:text-white/20" aria-hidden="true">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={() => openAddMissingModal(missingSequenceInfo.missingNumbers[0])}
+                  className="text-amber-700 dark:text-[#FDD663] font-semibold hover:underline cursor-pointer"
+                  title={`เพิ่มครุภัณฑ์ลำดับที่ขาด (#${missingSequenceInfo.missingNumbers[0]})`}
+                >
+                  + เพิ่มลำดับขาด ({missingSequenceInfo.missingNumbers.length})
+                </button>
+              </>
+            )}
+          </div>
+          <div className="w-full max-w-xs h-1 bg-slate-100 dark:bg-white/10 rounded-full overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-[width] duration-300 ${
+                overallEquipmentStats.defective > 0
+                  ? 'bg-amber-500'
+                  : progressPct === 100
+                  ? 'bg-emerald-500'
+                  : 'bg-blue-600 dark:bg-[#A8C7FA]'
+              }`}
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap font-sans">
-          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-[#131314] border border-slate-200/80 dark:border-white/10 text-xs shrink-0">
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-[#131314] border border-slate-200/70 dark:border-white/10 text-xs shrink-0">
             <button
               type="button"
-              onClick={() => setViewMode('map')}
-              className={`px-2.5 py-1 rounded-md font-bold transition cursor-pointer whitespace-nowrap inline-flex items-center gap-1 ${
-                viewMode === 'map' && roomFilterMode === 'all'
-                  ? 'bg-white dark:bg-[#282A2C] text-blue-700 dark:text-[#A8C7FA] shadow-2xs'
-                  : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
+              onClick={() => {
+                setViewMode('map');
+                setRoomFilterMode('all');
+              }}
+              className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                viewMode === 'map'
+                  ? 'bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] shadow-2xs'
+                  : 'text-slate-500 dark:text-[#8E918F] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
               }`}
             >
               <LayoutGrid className="w-3.5 h-3.5" />
@@ -1002,179 +1416,126 @@ export const FloorMap: React.FC<FloorMapProps> = ({
             <button
               type="button"
               onClick={() => setViewMode('list')}
-              className={`px-2.5 py-1 rounded-md font-bold transition cursor-pointer whitespace-nowrap inline-flex items-center gap-1 ${
+              className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
                 viewMode === 'list'
-                  ? 'bg-white dark:bg-[#282A2C] text-blue-700 dark:text-[#A8C7FA] shadow-2xs'
-                  : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
+                  ? 'bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] shadow-2xs'
+                  : 'text-slate-500 dark:text-[#8E918F] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
               }`}
             >
               <List className="w-3.5 h-3.5" />
-              <span>รายการตรวจตามห้อง</span>
+              <span>รายการทั้งหมด</span>
             </button>
           </div>
 
-          <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#131314] border border-slate-200/80 dark:border-white/10 text-xs shrink-0">
+          {onResetEquipmentToStandard && (
             <button
               type="button"
-              onClick={() => setRoomFilterMode('pending')}
-              className={`px-2.5 py-1 rounded-md font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
-                roomFilterMode === 'pending'
-                  ? 'bg-white dark:bg-[#282A2C] text-blue-700 dark:text-[#A8C7FA] shadow-2xs'
-                  : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
-              }`}
+              onClick={() => setConfirmResetEquipment(true)}
+              className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-transparent hover:bg-slate-50 dark:hover:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap"
+              title="โหลดข้อมูลครุภัณฑ์มาตรฐาน (91 รายการ)"
             >
-              ค้างตรวจ {pendingRooms.length}
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>ชุดมาตรฐาน (91)</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setRoomFilterMode('defective')}
-              className={`px-2.5 py-1 rounded-md font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
-                roomFilterMode === 'defective'
-                  ? 'bg-rose-500/15 text-rose-700 dark:text-[#F28B82] shadow-2xs'
-                  : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
-              }`}
-            >
-              พบชำรุด {defectiveRooms.length}
-            </button>
-            <button
-              type="button"
-              onClick={() => setRoomFilterMode('all')}
-              className={`px-2.5 py-1 rounded-md font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
-                roomFilterMode === 'all'
-                  ? 'bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] shadow-2xs'
-                  : 'text-slate-600 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
-              }`}
-            >
-              ทั้งหมด {interactiveRooms.length}
-            </button>
-          </div>
+          )}
         </div>
       </div>
 
-      {/* Interactive Search Bar & Zoom Controls Header */}
-      <div className="space-y-2.5">
-        <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#8E918F]" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="ค้นหาเลขครุภัณฑ์, SAP, ห้อง, หรือชื่อเครื่องมือ..."
-              className="w-full h-8.5 pl-8 pr-7 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200 dark:border-white/10 focus:border-blue-500 dark:focus:border-[#A8C7FA] text-xs outline-none transition font-sans placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
-            />
-            {searchTerm && (
-              <button
-                type="button"
-                onClick={() => setSearchTerm('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-[#E3E3E3] cursor-pointer"
-                aria-label="ล้างคำค้นหา"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
+      {resetEquipmentFeedback && (
+        <div
+          className={`px-3.5 py-2 rounded-xl border text-xs font-sans flex items-center justify-between gap-2 ${
+            resetEquipmentFeedback.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/30 dark:border-emerald-500/30 dark:text-emerald-300'
+              : 'bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/30 dark:border-rose-500/30 dark:text-rose-300'
+          }`}
+        >
+          <span>{resetEquipmentFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setResetEquipmentFeedback(null)}
+            className="text-current opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
-          {!isRoomGroupedView && (
-            <div className="flex items-center gap-1 bg-white dark:bg-[#1E1F20] p-0.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs shrink-0">
-              <button
-                type="button"
-                onClick={handleZoomOut}
-                title="ย่อผังห้อง"
-                className="p-1.5 rounded-lg text-slate-600 dark:text-[#C4C7C5] hover:bg-slate-100 dark:hover:bg-[#282A2C] transition cursor-pointer"
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
-
-              <span className="text-[11px] font-mono font-bold text-slate-800 dark:text-[#E3E3E3] w-11 text-center select-none tabular-nums">
-                {Math.round(zoomScale * 100)}%
-              </span>
-
-              <button
-                type="button"
-                onClick={handleZoomIn}
-                title="ขยายผังห้อง"
-                className="p-1.5 rounded-lg text-slate-600 dark:text-[#C4C7C5] hover:bg-slate-100 dark:hover:bg-[#282A2C] transition cursor-pointer"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
-
-              {(zoomScale !== 1.0 || pan.x !== 0 || pan.y !== 0) && (
+      {/* Interactive Search Bar & Content */}
+      <div className="space-y-3">
+        {isRoomGroupedView && (
+          <div className="flex items-center justify-between gap-2.5 flex-wrap">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#8E918F]" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="ค้นหาชื่อเครื่อง, เลขพัสดุ, SAP, หรือห้อง..."
+                className="w-full h-9 pl-8 pr-7 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200 dark:border-white/10 focus:border-blue-500 dark:focus:border-[#A8C7FA] text-xs outline-none transition placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
+              />
+              {searchTerm && (
                 <button
                   type="button"
-                  onClick={handleResetZoom}
-                  title="รีเซ็ตผัง"
-                  className="p-1.5 rounded-lg text-blue-600 dark:text-[#A8C7FA] hover:bg-blue-50 dark:hover:bg-[#282A2C] transition cursor-pointer flex items-center gap-1 text-[11px] font-bold active:scale-95"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-[#E3E3E3] cursor-pointer"
+                  aria-label="ล้างคำค้นหา"
                 >
-                  <RotateCcw className="w-3 h-3" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
-          )}
-        </div>
 
-        {/* Room-Grouped Collapsible Accordion Panel ('รายการตรวจตามห้อง' OR active pending/defective filter) */}
-        {isRoomGroupedView && (
-          <div className="space-y-2.5 font-sans">
-            <div className="bg-white dark:bg-[#1E1F20] rounded-2xl border border-slate-200 dark:border-white/10 px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2 text-xs sm:text-sm font-bold">
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${
-                    roomFilterMode === 'defective'
-                      ? 'bg-rose-500 dark:bg-[#F28B82]'
-                      : roomFilterMode === 'pending'
-                      ? 'bg-amber-500 dark:bg-[#FDD663]'
-                      : 'bg-blue-500 dark:bg-[#A8C7FA]'
-                  }`}
-                  aria-hidden="true"
-                />
-                <span className="text-slate-900 dark:text-[#E3E3E3]">
-                  {roomFilterMode === 'defective'
-                    ? 'รายการพบชำรุดแยกตามห้อง'
-                    : roomFilterMode === 'pending'
-                    ? 'รายการค้างตรวจแยกตามห้อง'
-                    : 'รายการตรวจเช็กแยกตามห้อง'}
-                </span>
-                <span className="text-slate-500 dark:text-[#8E918F] tabular-nums font-normal">
-                  · {roomGroupedSections.length} ห้อง · {totalGroupedItemsCount} รายการ
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2">
-                {roomFilterMode !== 'all' && (
-                  <button
-                    type="button"
-                    onClick={() => setRoomFilterMode('all')}
-                    className="text-xs font-bold text-slate-600 dark:text-[#C4C7C5] hover:underline cursor-pointer"
-                  >
-                    แสดงทุกสถานะ
-                  </button>
-                )}
-                {viewMode === 'list' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRoomFilterMode('all');
-                      setViewMode('map');
-                    }}
-                    className="text-xs font-bold text-blue-600 dark:text-[#A8C7FA] hover:underline cursor-pointer"
-                  >
-                    สลับไปแผนผังห้อง
-                  </button>
-                )}
-              </div>
+            <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-[#1E1F20] border border-slate-200/80 dark:border-white/10 text-xs shrink-0">
+              <button
+                type="button"
+                onClick={() => setRoomFilterMode('all')}
+                className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
+                  roomFilterMode === 'all'
+                    ? 'bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] shadow-2xs'
+                    : 'text-slate-500 dark:text-[#8E918F] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
+                }`}
+              >
+                ทั้งหมด ({overallEquipmentStats.total})
+              </button>
+              <button
+                type="button"
+                onClick={() => setRoomFilterMode('pending')}
+                className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
+                  roomFilterMode === 'pending'
+                    ? 'bg-white dark:bg-[#282A2C] text-blue-700 dark:text-[#A8C7FA] shadow-2xs'
+                    : 'text-slate-500 dark:text-[#8E918F] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
+                }`}
+              >
+                ค้างตรวจ ({overallEquipmentStats.pending})
+              </button>
+              <button
+                type="button"
+                onClick={() => setRoomFilterMode('defective')}
+                className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
+                  roomFilterMode === 'defective'
+                    ? 'bg-rose-500/15 text-rose-700 dark:text-[#F28B82]'
+                    : 'text-slate-500 dark:text-[#8E918F] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
+                }`}
+              >
+                พบปัญหา ({overallEquipmentStats.defective})
+              </button>
             </div>
+          </div>
+        )}
 
+        {/* Room-Grouped Collapsible Accordion Panel (List Mode) */}
+        {isRoomGroupedView && (
+          <div className="space-y-3">
             {roomGroupedSections.length === 0 ? (
-              <div className="bg-white dark:bg-[#1E1F20] rounded-2xl border border-slate-200 dark:border-white/10 p-8 text-center text-xs sm:text-sm text-slate-500 dark:text-[#8E918F]">
+              <div className="bg-white dark:bg-[#1E1F20] rounded-2xl border border-slate-200 dark:border-white/10 p-10 text-center text-xs sm:text-sm text-slate-500 dark:text-[#8E918F]">
                 {roomFilterMode === 'defective'
-                  ? 'ไม่พบรายการครุภัณฑ์ที่ชำรุดในทุกห้อง'
+                  ? 'ไม่พบรายการครุภัณฑ์ที่มีปัญหาในทุกห้อง'
                   : roomFilterMode === 'pending'
                   ? 'ตรวจเช็กครุภัณฑ์ครบทุกรายการในทุกห้องแล้ว'
                   : 'ไม่พบรายการครุภัณฑ์ที่ตรงตามคำค้นหา'}
               </div>
             ) : (
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 {roomGroupedSections.map(({ room, stat, items: roomItems }) => {
                   const isCollapsed = Boolean(collapsedRoomIds[room.id]);
                   const isRoomAllNormal = stat.total > 0 && stat.normal === stat.total;
@@ -1182,7 +1543,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                   return (
                     <div
                       key={room.id}
-                      className="bg-white dark:bg-[#1E1F20] rounded-2xl border border-slate-200 dark:border-white/10 overflow-hidden"
+                      className="bg-white dark:bg-[#1E1F20] rounded-2xl border border-slate-200/90 dark:border-white/10 overflow-hidden"
                     >
                       {/* Room Accordion Header */}
                       <div
@@ -1203,193 +1564,49 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                             }));
                           }
                         }}
-                        className="px-3.5 py-2.5 bg-slate-50/80 dark:bg-[#18191B] border-b border-slate-200/80 dark:border-white/10 flex items-center justify-between gap-2 flex-wrap cursor-pointer select-none hover:bg-slate-100/80 dark:hover:bg-[#222426] transition-colors"
+                        className="px-4 py-3 bg-slate-50/70 dark:bg-[#18191B] border-b border-slate-200/80 dark:border-white/10 flex items-center justify-between gap-2 flex-wrap cursor-pointer select-none hover:bg-slate-100/70 dark:hover:bg-[#222426] transition-colors"
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           {isCollapsed ? (
-                            <ChevronRight className="w-4 h-4 text-slate-500 dark:text-[#8E918F] shrink-0" />
+                            <ChevronRight className="w-4 h-4 text-slate-400 dark:text-[#8E918F] shrink-0" />
                           ) : (
-                            <ChevronDown className="w-4 h-4 text-slate-500 dark:text-[#8E918F] shrink-0" />
+                            <ChevronDown className="w-4 h-4 text-slate-400 dark:text-[#8E918F] shrink-0" />
                           )}
-                          <span
-                            className="w-2.5 h-2.5 rounded-full shrink-0"
-                            style={{ backgroundColor: room.c || '#0ea5e9' }}
-                            aria-hidden="true"
-                          />
-                          <span className="font-bold text-xs sm:text-sm text-slate-900 dark:text-[#E3E3E3] truncate">
+                          <span className="font-bold text-sm text-slate-900 dark:text-[#E3E3E3] truncate">
                             {room.n}
                           </span>
-                          <span className="px-2 py-0.5 rounded-md text-[11px] font-bold tabular-nums bg-slate-200/70 dark:bg-[#282A2C] text-slate-700 dark:text-[#C4C7C5] shrink-0">
+                          <span className="text-xs font-mono text-slate-500 dark:text-[#8E918F] tabular-nums shrink-0">
                             {stat.checked}/{stat.total}
                           </span>
                           {stat.defective > 0 && (
-                            <span className="px-2 py-0.5 rounded-md text-[11px] font-bold tabular-nums bg-rose-500/15 text-rose-700 dark:text-[#F28B82] shrink-0">
-                              ชำรุด {stat.defective}
-                            </span>
-                          )}
-                          {roomFilterMode !== 'all' && (
-                            <span className="text-[11px] text-slate-500 dark:text-[#8E918F] tabular-nums">
-                              (แสดง {roomItems.length})
+                            <span className="text-xs font-semibold text-rose-600 dark:text-[#F28B82] tabular-nums shrink-0">
+                              · ปัญหา {stat.defective}
                             </span>
                           )}
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
                           <button
                             type="button"
                             onClick={() => handleMarkRoomAllNormal(room.id)}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1 border transition-colors cursor-pointer active:scale-95 whitespace-nowrap ${
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 border transition-colors cursor-pointer active:scale-95 whitespace-nowrap ${
                               isRoomAllNormal
-                                ? 'bg-emerald-500/15 text-emerald-700 border-emerald-500/35 dark:text-[#81C995]'
+                                ? 'bg-emerald-500/12 text-emerald-700 border-emerald-500/30 dark:text-[#81C995]'
                                 : 'bg-white dark:bg-[#282A2C] text-slate-700 dark:text-[#E3E3E3] border-slate-200 dark:border-white/10 hover:border-emerald-500/50 hover:text-emerald-700 dark:hover:text-[#81C995]'
                             }`}
-                            title={isRoomAllNormal ? 'ยกเลิกผลตรวจทั้งห้องนี้' : 'ติ๊กผ่านปกติทุกรายการในห้องนี้'}
                           >
                             <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
-                            <span>{isRoomAllNormal ? 'ผ่านทั้งห้องแล้ว' : 'ผ่านทั้งห้องนี้'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleOpenRoomDrawer(room.id)}
-                            className="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-100 dark:bg-[#282A2C] text-slate-700 dark:text-[#C4C7C5] hover:text-blue-600 dark:hover:text-[#A8C7FA] border border-slate-200 dark:border-white/10 cursor-pointer whitespace-nowrap"
-                          >
-                            แผงห้อง
+                            <span>{isRoomAllNormal ? 'ผ่านทั้งห้องแล้ว' : 'ผ่านทั้งห้อง'}</span>
                           </button>
                         </div>
                       </div>
 
                       {/* Room Items Grid */}
                       {!isCollapsed && (
-                        <div className="p-3 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
-                          {roomItems.map(({ item, itemKey, check, idx }) => {
-                            const isOk = check?.result === 'ปกติ';
-                            const isBad = check?.result === 'ผิดปกติ';
-                            return (
-                              <div
-                                key={`${room.id}__${itemKey}__${idx}`}
-                                className={`p-2.5 rounded-xl border transition-colors space-y-2 bg-white dark:bg-[#1a1b1e] ${
-                                  isBad
-                                    ? 'border-rose-300 dark:border-rose-500/45'
-                                    : isOk
-                                    ? 'border-emerald-400/70 dark:border-emerald-500/45'
-                                    : 'border-slate-200 dark:border-white/10'
-                                }`}
-                              >
-                                <div className="flex items-start justify-between gap-2">
-                                  <div className="min-w-0 flex-1 space-y-0.5">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setViewingDetailItem({
-                                          item,
-                                          result: check?.result,
-                                          note: check?.note,
-                                        })
-                                      }
-                                      className="text-left font-bold text-xs sm:text-sm text-slate-900 dark:text-[#E3E3E3] hover:text-blue-600 dark:hover:text-[#A8C7FA] leading-snug line-clamp-2 cursor-pointer"
-                                    >
-                                      {item.no ? `${item.no}. ` : `${idx + 1}. `}{item.name}
-                                    </button>
-                                    {item.code && (
-                                      <div className="text-[10px] font-mono text-slate-400 dark:text-[#8E918F] truncate">
-                                        {item.code}
-                                      </div>
-                                    )}
-                                  </div>
-
-                                  <div className="flex items-center gap-1 shrink-0">
-                                    {item.img && (
-                                      <button
-                                        type="button"
-                                        onClick={() => onZoomImage?.(item.img!)}
-                                        className="w-8 h-8 rounded-lg overflow-hidden border border-slate-200 dark:border-white/10 shrink-0 cursor-pointer"
-                                        title="ดูรูปภาพ"
-                                      >
-                                        <img
-                                          src={item.img}
-                                          alt={item.name}
-                                          loading="lazy"
-                                          decoding="async"
-                                          referrerPolicy="no-referrer"
-                                          className="w-full h-full object-cover"
-                                        />
-                                      </button>
-                                    )}
-                                    {onEditEquipment && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          onSelectRoom(room.id);
-                                          openEditEqModal(item);
-                                        }}
-                                        className="p-1.5 rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-500 hover:text-blue-600 dark:bg-[#282A2C] dark:text-[#C4C7C5] dark:hover:text-[#A8C7FA] transition cursor-pointer"
-                                        title="แก้ไข"
-                                      >
-                                        <Pencil size={13} />
-                                      </button>
-                                    )}
-                                    {onDeleteEquipment && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          onSelectRoom(room.id);
-                                          setEqToDelete({ item, key: itemKey });
-                                        }}
-                                        className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-500 dark:bg-rose-500/15 dark:text-[#F28B82] transition cursor-pointer"
-                                        title="ลบรายการ"
-                                      >
-                                        <Trash2 size={13} />
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onToggleCheck?.(room.id, itemKey, 'ปกติ', item.name);
-                                    }}
-                                    className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border transition-colors duration-100 cursor-pointer select-none touch-manipulation ${
-                                      isOk
-                                        ? 'bg-emerald-500/12 text-emerald-700 border-emerald-500/35 dark:text-[#81C995]'
-                                        : 'bg-slate-50 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] border-slate-200 dark:border-white/10 hover:text-emerald-700 dark:hover:text-[#81C995]'
-                                    }`}
-                                  >
-                                    <Check size={13} strokeWidth={2.5} className="pointer-events-none" />
-                                    <span className="pointer-events-none">ปกติ</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onToggleCheck?.(room.id, itemKey, 'ผิดปกติ', item.name);
-                                    }}
-                                    className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 border transition-colors duration-100 cursor-pointer select-none touch-manipulation ${
-                                      isBad
-                                        ? 'bg-rose-500/12 text-rose-700 border-rose-500/35 dark:text-[#F28B82]'
-                                        : 'bg-slate-50 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] border-slate-200 dark:border-white/10 hover:text-rose-700 dark:hover:text-[#F28B82]'
-                                    }`}
-                                  >
-                                    <X size={13} strokeWidth={2.5} className="pointer-events-none" />
-                                    <span className="pointer-events-none">มีปัญหา</span>
-                                  </button>
-                                </div>
-
-                                {isBad && (
-                                  <input
-                                    type="text"
-                                    value={check?.note || ''}
-                                    onChange={(e) => onUpdateNote?.(room.id, itemKey, e.target.value)}
-                                    placeholder="ระบุอาการเสีย หรือปัญหาที่พบ..."
-                                    className="w-full px-2.5 py-1 text-xs rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 outline-none text-rose-900 dark:text-[#F28B82] placeholder:text-rose-400"
-                                  />
-                                )}
-                              </div>
-                            );
-                          })}
+                        <div className="p-3.5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 bg-slate-50/40 dark:bg-[#131314]/50">
+                          {roomItems.map(({ item, itemKey, check, idx }) =>
+                            renderMinimalEquipmentCard(room.id, item, itemKey, idx, check)
+                          )}
                         </div>
                       )}
                     </div>
@@ -1400,393 +1617,483 @@ export const FloorMap: React.FC<FloorMapProps> = ({
           </div>
         )}
 
-        {/* Search Results Dropdown */}
-        {searchTerm.trim() && !isRoomGroupedView && (
-          <div className="bg-white dark:bg-[#1E1F20] rounded-2xl border border-slate-200 dark:border-white/10 p-2 max-h-48 overflow-y-auto space-y-1 text-xs shadow-lg font-sans">
-            {matches.length === 0 ? (
-              <div className="p-3 text-center text-slate-400 dark:text-[#8E918F] text-xs">
-                ไม่พบครุภัณฑ์ที่ค้นหา
-              </div>
-            ) : (
-              matches.map((m, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => handleOpenRoomDrawer(m.room.id)}
-                  className="w-full text-left p-2 rounded-xl hover:bg-slate-50 dark:hover:bg-[#282A2C] flex items-center justify-between gap-2 transition cursor-pointer border border-transparent hover:border-slate-200 dark:hover:border-white/10"
-                >
-                  <div>
-                    <div className="font-bold text-slate-900 dark:text-[#E3E3E3]">
-                      {m.item.no && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-50 dark:bg-[#A8C7FA]/15 text-blue-600 dark:text-[#A8C7FA] mr-1.5 font-mono border border-blue-100 dark:border-[#A8C7FA]/25">
-                          #{m.item.no}
-                        </span>
-                      )}
-                      {m.item.name}
-                    </div>
-                  </div>
-                  <span className="text-xs font-bold text-blue-600 dark:text-[#A8C7FA] shrink-0">
-                    📍 {m.room.n}
-                  </span>
-                </button>
-              ))
-            )}
-          </div>
-        )}
-
-        {/* Original Spatial Architectural OR Floor Plan Canvas */}
+        {/* Desktop Left-Right Split-Pane (44% Floor Map | 56% Selected Room Equipment Checklist) & Mobile Full-Width Map */}
         {!isRoomGroupedView && (
-          <div
-            ref={containerRef}
-            onMouseDown={zoomScale > 1 ? handleMouseDown : undefined}
-            onMouseMove={zoomScale > 1 ? handleMouseMove : undefined}
-            onMouseUp={zoomScale > 1 ? handleMouseUp : undefined}
-            onMouseLeave={zoomScale > 1 ? handleMouseUp : undefined}
-            style={{
-              height: `${Math.max(360, Math.round(FLOOR_WORLD_H * fitScale + 28))}px`,
-              touchAction: zoomScale > 1 ? 'none' : 'pan-y',
-              overscrollBehavior: 'contain',
-              cursor: zoomScale > 1 ? (isDragging ? 'grabbing' : 'grab') : 'default',
-            }}
-            className="bg-slate-50 dark:bg-[#18191B] rounded-2xl p-2 sm:p-3 border border-slate-200 dark:border-white/10 overflow-hidden relative flex items-start justify-center"
-          >
-          {/* Status Legend Pill Bar (Top-Left Overlay) */}
-          <div className="absolute top-3 left-3 z-20 hidden sm:flex items-center gap-3 px-2.5 py-1.5 rounded-lg bg-white/90 dark:bg-[#1E1F20]/90 backdrop-blur-xs border border-slate-200 dark:border-white/10 text-[11px] font-sans font-medium text-slate-600 dark:text-[#C4C7C5] pointer-events-none">
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" /> ตรวจครบ
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-amber-500" /> กำลังตรวจ
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-rose-500" /> ชำรุด
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-slate-400" /> รอตรวจ
-            </span>
-          </div>
+          <div className="flex flex-col lg:flex-row lg:gap-4 lg:items-start">
+            {/* LEFT PANE: 44% Floor Map Canvas + Single Global Search & Zoom */}
+            <div className="w-full lg:w-[44%] space-y-2.5 lg:sticky lg:top-16 shrink-0">
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#8E918F]" />
+                  <input
+                    type="text"
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    placeholder="ค้นหาชื่อเครื่อง, เลขพัสดุ, หรือห้อง..."
+                    className="w-full h-9 pl-8 pr-7 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200 dark:border-white/10 focus:border-blue-500 dark:focus:border-[#A8C7FA] text-xs outline-none transition placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
+                  />
+                  {searchTerm && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchTerm('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-[#E3E3E3] cursor-pointer"
+                      aria-label="ล้างคำค้นหา"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
 
-          <div
-            className="relative shrink-0 origin-top transition-transform duration-75"
-            style={{
-              width: FLOOR_WORLD_W,
-              height: FLOOR_WORLD_H,
-              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${Number(
-                (fitScale * zoomScale).toFixed(4)
-              )})`,
-            }}
-          >
-            {/* Hallway / Corridor Architecture */}
-            {CORRIDORS.map(([cx, cy, cw, ch], idx) => (
-              <div
-                key={`corridor_${idx}`}
-                style={{
-                  left: cx - FLOOR_ORIGIN_X,
-                  top: cy - FLOOR_ORIGIN_Y,
-                  width: cw,
-                  height: ch,
-                }}
-                className="absolute bg-slate-200/55 dark:bg-[#232527]/75 border border-dashed border-slate-300/60 dark:border-white/5 rounded-xs pointer-events-none"
-              />
-            ))}
+                <div className="flex items-center gap-0.5 bg-white dark:bg-[#1E1F20] p-0.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleZoomOut}
+                    title="ย่อผังห้อง"
+                    className="p-1.5 rounded-lg text-slate-500 dark:text-[#C4C7C5] hover:bg-slate-100 dark:hover:bg-[#282A2C] transition cursor-pointer"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
 
-            {/* Corridor Typography Labels */}
-            {CORRIDOR_LABELS.map(([label, lx, ly], idx) => (
-              <div
-                key={`corridor_lbl_${idx}`}
-                style={{
-                  left: lx - FLOOR_ORIGIN_X,
-                  top: ly - FLOOR_ORIGIN_Y,
-                }}
-                className="absolute -translate-x-1/2 -translate-y-1/2 font-sans text-[14px] font-bold tracking-wide text-slate-500/80 dark:text-[#8E918F] pointer-events-none whitespace-nowrap select-none"
-              >
-                {label}
+                  <span className="text-[11px] font-mono font-bold text-slate-700 dark:text-[#E3E3E3] w-10 text-center select-none tabular-nums">
+                    {Math.round(zoomScale * 100)}%
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={handleZoomIn}
+                    title="ขยายผังห้อง"
+                    className="p-1.5 rounded-lg text-slate-500 dark:text-[#C4C7C5] hover:bg-slate-100 dark:hover:bg-[#282A2C] transition cursor-pointer"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+
+                  {(zoomScale !== 1.0 || pan.x !== 0 || pan.y !== 0) && (
+                    <button
+                      type="button"
+                      onClick={handleResetZoom}
+                      title="รีเซ็ตผัง"
+                      className="p-1.5 rounded-lg text-blue-600 dark:text-[#A8C7FA] hover:bg-blue-50 dark:hover:bg-[#282A2C] transition cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
               </div>
-            ))}
 
-            {/* Architectural Rooms (Decorative + Interactive) */}
-            {rooms.map(renderSpatialRoom)}
+              {/* Search Results Dropdown */}
+              {searchTerm.trim() && (
+                <div className="bg-white dark:bg-[#1E1F20] rounded-xl border border-slate-200 dark:border-white/10 p-1.5 max-h-52 overflow-y-auto space-y-0.5 text-xs shadow-lg">
+                  {matches.length === 0 ? (
+                    <div className="p-3 text-center text-slate-400 dark:text-[#8E918F] text-xs">
+                      ไม่พบครุภัณฑ์ที่ค้นหา
+                    </div>
+                  ) : (
+                    matches.map((m, idx) => (
+                      <button
+                        type="button"
+                        key={idx}
+                        onClick={() => {
+                          if (isDesktop) {
+                            onSelectRoom(m.room.id);
+                            setRightStatusFilter('all');
+                            setDrawerSearchTerm(m.item.name || '');
+                            setSearchTerm('');
+                          } else {
+                            handleOpenRoomDrawer(m.room.id);
+                          }
+                        }}
+                        className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 dark:hover:bg-[#282A2C] flex items-center justify-between gap-2 transition cursor-pointer"
+                      >
+                        <div className="min-w-0 font-medium text-slate-900 dark:text-[#E3E3E3] truncate">
+                          {(m.item.orderNo || m.item.no) && (
+                            <span className="text-slate-400 dark:text-[#8E918F] font-mono mr-1.5">
+                              #{m.item.orderNo || m.item.no}
+                            </span>
+                          )}
+                          {m.item.name}
+                        </div>
+                        <span className="text-xs font-semibold text-blue-600 dark:text-[#A8C7FA] shrink-0">
+                          {m.room.n}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {/* Spatial Architectural OR Floor Plan Canvas */}
+              <div
+                ref={containerRef}
+                onMouseDown={zoomScale > 1 ? handleMouseDown : undefined}
+                onMouseMove={zoomScale > 1 ? handleMouseMove : undefined}
+                onMouseUp={zoomScale > 1 ? handleMouseUp : undefined}
+                onMouseLeave={zoomScale > 1 ? handleMouseUp : undefined}
+                style={{
+                  height: `${Math.max(360, Math.round(FLOOR_WORLD_H * fitScale + 28))}px`,
+                  touchAction: zoomScale > 1 ? 'none' : 'pan-y',
+                  overscrollBehavior: 'contain',
+                  cursor: zoomScale > 1 ? (isDragging ? 'grabbing' : 'grab') : 'default',
+                }}
+                className="bg-slate-50/75 dark:bg-[#161719] rounded-2xl p-2.5 sm:p-3 border border-slate-200 dark:border-white/10 overflow-hidden relative flex items-start justify-center"
+              >
+                <div
+                  className="relative shrink-0 origin-top transition-transform duration-75"
+                  style={{
+                    width: FLOOR_WORLD_W,
+                    height: FLOOR_WORLD_H,
+                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${Number(
+                      (fitScale * zoomScale).toFixed(4)
+                    )})`,
+                  }}
+                >
+                  {/* Hallway / Corridor Architecture */}
+                  {CORRIDORS.map(([cx, cy, cw, ch], idx) => (
+                    <div
+                      key={`corridor_${idx}`}
+                      style={{
+                        left: cx - FLOOR_ORIGIN_X,
+                        top: cy - FLOOR_ORIGIN_Y,
+                        width: cw,
+                        height: ch,
+                      }}
+                      className="absolute bg-slate-200/45 dark:bg-[#212325]/70 border border-dashed border-slate-300/70 dark:border-slate-600/35 rounded-xs pointer-events-none"
+                    />
+                  ))}
+
+                  {/* Corridor Typography Labels */}
+                  {CORRIDOR_LABELS.map(([label, lx, ly], idx) => (
+                    <div
+                      key={`corridor_lbl_${idx}`}
+                      style={{
+                        left: lx - FLOOR_ORIGIN_X,
+                        top: ly - FLOOR_ORIGIN_Y,
+                      }}
+                      className="absolute -translate-x-1/2 -translate-y-1/2 font-sans text-[14px] font-semibold tracking-wide text-slate-400 dark:text-slate-400/60 pointer-events-none whitespace-nowrap select-none"
+                    >
+                      {label}
+                    </div>
+                  ))}
+
+                  {/* Architectural Rooms (Decorative + Interactive) */}
+                  {rooms.map(renderSpatialRoom)}
+                </div>
+              </div>
+
+              {/* Quiet Unboxed Legend Below Map */}
+              <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-slate-500 dark:text-[#8E918F] flex-wrap">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-xs bg-slate-300 dark:bg-slate-500" />
+                    รอตรวจ
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-xs bg-amber-400" />
+                    กำลังตรวจ
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-xs bg-emerald-500" />
+                    ครบแล้ว
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-xs bg-rose-500" />
+                    พบปัญหา
+                  </span>
+                </div>
+                <span className="hidden lg:inline text-slate-400 dark:text-[#8E918F]">
+                  คลิกห้องบนผังเพื่อตรวจรายการทางขวา
+                </span>
+              </div>
+            </div>
+
+            {/* RIGHT PANE (Desktop lg+ Split View): 56% Room Equipment Checklist Inspector */}
+            <div className="hidden lg:flex lg:w-[56%] flex-col bg-white dark:bg-[#1E1F20] rounded-2xl border border-slate-200 dark:border-white/10 overflow-hidden lg:h-[calc(100dvh-154px)] lg:min-h-[540px]">
+              {/* Right Pane Sticky Room Header */}
+              <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-white/10 bg-white dark:bg-[#1E1F20] flex items-center justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-slate-900 dark:text-[#E3E3E3] truncate">
+                    {currentRoomDef?.n || panelRoomId}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-[#8E918F] truncate tabular-nums mt-0.5">
+                    ตรวจแล้ว {currentRoomStat?.checked || 0}/{currentRoomItems.length} รายการ
+                    {currentRoomStat?.hasDefect && (
+                      <span className="text-rose-600 dark:text-[#F28B82] font-semibold ml-1.5">
+                        · ปัญหา {currentRoomStat.defective}
+                      </span>
+                    )}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleToggleMarkAllRoom}
+                  disabled={currentRoomItems.length === 0}
+                  className={`px-3.5 py-2 rounded-xl font-bold text-xs transition-all duration-150 active:scale-[0.98] cursor-pointer inline-flex items-center gap-1.5 border shrink-0 whitespace-nowrap disabled:opacity-50 ${
+                    isRoomAllPassed
+                      ? 'bg-amber-500/12 hover:bg-amber-500/20 text-amber-700 dark:text-[#FDD663] border-amber-500/30'
+                      : 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:text-[#81C995] border-emerald-500/30'
+                  }`}
+                >
+                  {isRoomAllPassed ? <RotateCcw size={14} /> : <CheckCheck size={14} />}
+                  <span>{isRoomAllPassed ? 'ยกเลิกผ่านทั้งห้อง' : 'ผ่านทั้งห้อง'}</span>
+                </button>
+              </div>
+
+              {/* Clean Underline Filter Tabs + Single Room Filter Input */}
+              <div className="px-4 pt-1 pb-3 border-b border-slate-200/80 dark:border-white/10 bg-white dark:bg-[#1E1F20] space-y-2.5 shrink-0">
+                <div className="flex items-center gap-4 border-b border-slate-100 dark:border-white/10 overflow-x-auto no-scrollbar">
+                  {(
+                    [
+                      { id: 'all', label: 'ทั้งหมด', count: rightStatusCounts.all },
+                      { id: 'pending', label: 'รอตรวจ', count: rightStatusCounts.pending },
+                      { id: 'normal', label: 'ใช้งานได้', count: rightStatusCounts.normal },
+                      { id: 'damaged', label: 'ชำรุด', count: rightStatusCounts.damaged },
+                      { id: 'missing', label: 'ไม่พบ', count: rightStatusCounts.missing },
+                    ] as const
+                  ).map((tab) => {
+                    const isActive = rightStatusFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setRightStatusFilter(tab.id)}
+                        className={`py-2 text-xs font-bold transition-colors cursor-pointer tabular-nums whitespace-nowrap border-b-2 -mb-px ${
+                          isActive
+                            ? tab.id === 'damaged'
+                              ? 'border-rose-500 text-rose-600 dark:text-[#F28B82]'
+                              : tab.id === 'missing'
+                              ? 'border-amber-500 text-amber-600 dark:text-[#FDD663]'
+                              : tab.id === 'normal'
+                              ? 'border-emerald-500 text-emerald-600 dark:text-[#81C995]'
+                              : 'border-blue-600 dark:border-[#A8C7FA] text-slate-900 dark:text-[#E3E3E3]'
+                            : 'border-transparent text-slate-500 dark:text-[#8E918F] hover:text-slate-800 dark:hover:text-[#E3E3E3]'
+                        }`}
+                      >
+                        {tab.label}{' '}
+                        <span className="font-mono text-[11px] opacity-75">{tab.count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#8E918F]" />
+                  <input
+                    type="text"
+                    value={drawerSearchTerm}
+                    onChange={(e) => setDrawerSearchTerm(e.target.value)}
+                    placeholder="กรองรายการในห้องนี้..."
+                    className="w-full h-8.5 pl-8 pr-7 bg-slate-50 dark:bg-[#131314] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200/80 dark:border-white/10 text-xs outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
+                  />
+                  {drawerSearchTerm && (
+                    <button
+                      type="button"
+                      onClick={() => setDrawerSearchTerm('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-[#E3E3E3] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Right Pane Scrollable Equipment Cards */}
+              <div
+                ref={checklistPanelRef}
+                className="flex-1 overflow-y-auto p-3.5 space-y-2.5 bg-slate-50/70 dark:bg-[#131314]"
+              >
+                {displayedRightItems.length === 0 ? (
+                  <div className="p-10 text-center text-slate-400 dark:text-[#8E918F] text-xs">
+                    {drawerSearchTerm.trim()
+                      ? `ไม่พบรายการครุภัณฑ์ที่ตรงกับ "${drawerSearchTerm}"`
+                      : rightStatusFilter !== 'all'
+                      ? 'ไม่พบรายการในสถานะนี้'
+                      : 'ไม่มีรายการครุภัณฑ์ในห้องนี้'}
+                  </div>
+                ) : (
+                  displayedRightItems.map((item, idx) => {
+                    const realIdx = currentRoomItems.indexOf(item);
+                    const resolvedIdx = realIdx >= 0 ? realIdx : idx;
+                    const itemKey = item.id || `${panelRoomId}_${resolvedIdx}`;
+                    const altKey = `${currentRoomDef?.n || panelRoomId}|${item.name}|${item.code || ''}`;
+                    const check = currentRoomChecks[itemKey] || currentRoomChecks[altKey];
+                    return renderMinimalEquipmentCard(panelRoomId, item, itemKey, resolvedIdx, check);
+                  })
+                )}
+              </div>
+
+              {/* Right Pane Minimal Footer Action */}
+              {onOpenReport && (
+                <div className="p-3 border-t border-slate-200/80 dark:border-white/10 bg-white dark:bg-[#1E1F20] shrink-0">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        setIsSubmitting(true);
+                        await onOpenReport();
+                      } finally {
+                        setIsSubmitting(false);
+                      }
+                    }}
+                    disabled={isSubmitting}
+                    className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] text-white dark:text-[#131314] font-bold text-xs transition cursor-pointer active:scale-[0.99] flex items-center justify-center gap-2 disabled:opacity-60"
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>กำลังบันทึกรายงาน...</span>
+                      </>
+                    ) : (
+                      <>
+                        <FileSpreadsheet size={15} />
+                        <span>บันทึก &amp; พรีวิวรายงาน A4</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
         )}
       </div>
 
-      {/* 📱 3. RIGHT SLIDE-OVER INSPECTION PANEL (Side Sheet Drawer - Elevated above top header) */}
-      {/* Backdrop */}
+      {/* MOBILE SLIDE-OVER INSPECTION PANEL (< lg only) */}
       <div
-        className={`fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs transition-opacity duration-300 ${
+        className={`lg:hidden fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs transition-opacity duration-300 ${
           isInspectionDrawerOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
         onClick={handleCloseRoomDrawer}
       />
 
-      {/* Slide-Over Side Sheet Container */}
       <div
-        className={`fixed inset-y-0 right-0 z-[70] w-full sm:max-w-xl md:max-w-2xl bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] shadow-2xl flex flex-col transition-transform duration-300 ease-out transform ${
+        className={`lg:hidden fixed inset-y-0 right-0 z-[70] w-full sm:max-w-xl md:max-w-2xl bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] shadow-2xl flex flex-col transition-transform duration-300 ease-out transform ${
           isInspectionDrawerOpen ? 'translate-x-0' : 'translate-x-full'
         }`}
-        style={{
-          boxShadow: '-8px 0 32px rgba(0, 0, 0, 0.3)',
-        }}
       >
-        {/* Drawer Header with Single Back Button & Quick Pass All */}
-        <div className="p-3.5 sm:p-4 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#1E1F20] flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
+        {/* Mobile Drawer Header */}
+        <div className="p-3.5 border-b border-slate-200/80 dark:border-white/10 bg-white dark:bg-[#1E1F20] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={handleCloseRoomDrawer}
-              className="px-3 py-2 rounded-2xl bg-slate-100 dark:bg-[#282A2C] text-slate-700 dark:text-[#E3E3E3] border border-slate-200 dark:border-white/10 text-xs font-bold hover:bg-slate-200 dark:hover:bg-[#333537] transition flex items-center gap-1 cursor-pointer active:scale-95 shrink-0"
-              title="กลับไปผังห้องผ่าตัด"
+              className="p-2 rounded-xl bg-slate-100 dark:bg-[#282A2C] text-slate-700 dark:text-[#E3E3E3] hover:bg-slate-200 dark:hover:bg-[#333537] transition cursor-pointer active:scale-95 shrink-0"
+              title="กลับไปผังห้อง"
             >
-              <ArrowLeft className="w-4 h-4 text-blue-600 dark:text-[#A8C7FA]" />
-              <span className="hidden xs:inline">ผังห้อง</span>
+              <ArrowLeft className="w-4 h-4" />
             </button>
 
             <div className="min-w-0">
-              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-[#E3E3E3] truncate flex items-center gap-1.5">
-                <span>📍 {currentRoomDef?.n || activeRoomId}</span>
-                <span className="text-xs font-normal text-slate-500 dark:text-[#8E918F]">
-                  ({currentRoomItems.length})
-                </span>
+              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-[#E3E3E3] truncate">
+                {currentRoomDef?.n || panelRoomId}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-[#8E918F] truncate tabular-nums">
                 ตรวจแล้ว {currentRoomStat?.checked || 0}/{currentRoomItems.length} รายการ
                 {currentRoomStat?.hasDefect && (
-                  <span className="text-rose-600 dark:text-[#F28B82] font-bold ml-1.5">
-                    (⚠️ ชำรุด {currentRoomStat.defective})
+                  <span className="text-rose-600 dark:text-[#F28B82] font-semibold ml-1.5">
+                    · ปัญหา {currentRoomStat.defective}
                   </span>
                 )}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleToggleMarkAllRoom}
-              className={`px-2.5 sm:px-3 py-2 rounded-xl font-bold text-xs shadow-xs transition cursor-pointer active:scale-95 flex items-center gap-1 border ${
-                isRoomAllPassed
-                  ? 'bg-amber-500/12 hover:bg-amber-500/20 text-amber-700 dark:text-[#FDD663] border-amber-500/25 dark:border-amber-500/35'
-                  : 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:text-[#81C995] border-emerald-500/25 dark:border-emerald-500/35'
-              }`}
-              title={
-                isRoomAllPassed
-                  ? 'ยกเลิกการตรวจทั้งหมดในห้องนี้ (รีเซ็ตกลับเป็นยังไม่ตรวจ)'
-                  : 'ทำเครื่องหมายปกติทุกรายการในห้องนี้'
-              }
-            >
-              {isRoomAllPassed ? <RotateCcw size={15} /> : <CheckCheck size={15} />}
-              <span>{isRoomAllPassed ? 'ยกเลิกตรวจ' : 'ผ่านหมด'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleCloseRoomDrawer}
-              className="p-2 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-600 dark:text-[#C4C7C5] transition cursor-pointer active:scale-90"
-              title="ปิดแผงตรวจเช็ก"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleToggleMarkAllRoom}
+            disabled={currentRoomItems.length === 0}
+            className={`px-3 py-2 rounded-xl font-bold text-xs transition cursor-pointer active:scale-95 flex items-center gap-1.5 border shrink-0 whitespace-nowrap disabled:opacity-50 ${
+              isRoomAllPassed
+                ? 'bg-amber-500/12 text-amber-700 dark:text-[#FDD663] border-amber-500/30'
+                : 'bg-emerald-500/12 text-emerald-700 dark:text-[#81C995] border-emerald-500/30'
+            }`}
+          >
+            {isRoomAllPassed ? <RotateCcw size={14} /> : <CheckCheck size={14} />}
+            <span>{isRoomAllPassed ? 'ยกเลิก' : 'ผ่านทั้งห้อง'}</span>
+          </button>
         </div>
 
-        {/* 🔍 Search Input inside Room Drawer */}
-        <div className="p-3 border-b border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#131314] shrink-0">
+        {/* Underline Filter Tabs + Room Filter Input */}
+        <div className="px-3.5 pt-1 pb-2.5 border-b border-slate-200/80 dark:border-white/10 bg-white dark:bg-[#1E1F20] space-y-2 shrink-0">
+          <div className="flex items-center gap-3.5 border-b border-slate-100 dark:border-white/10 overflow-x-auto no-scrollbar">
+            {(
+              [
+                { id: 'all', label: 'ทั้งหมด', count: rightStatusCounts.all },
+                { id: 'pending', label: 'รอตรวจ', count: rightStatusCounts.pending },
+                { id: 'normal', label: 'ใช้งานได้', count: rightStatusCounts.normal },
+                { id: 'damaged', label: 'ชำรุด', count: rightStatusCounts.damaged },
+                { id: 'missing', label: 'ไม่พบ', count: rightStatusCounts.missing },
+              ] as const
+            ).map((tab) => {
+              const isActive = rightStatusFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setRightStatusFilter(tab.id)}
+                  className={`py-2 text-xs font-bold transition-colors cursor-pointer tabular-nums whitespace-nowrap border-b-2 -mb-px ${
+                    isActive
+                      ? tab.id === 'damaged'
+                        ? 'border-rose-500 text-rose-600 dark:text-[#F28B82]'
+                        : tab.id === 'missing'
+                        ? 'border-amber-500 text-amber-600 dark:text-[#FDD663]'
+                        : tab.id === 'normal'
+                        ? 'border-emerald-500 text-emerald-600 dark:text-[#81C995]'
+                        : 'border-blue-600 dark:border-[#A8C7FA] text-slate-900 dark:text-[#E3E3E3]'
+                      : 'border-transparent text-slate-500 dark:text-[#8E918F]'
+                  }`}
+                >
+                  {tab.label}{' '}
+                  <span className="font-mono text-[11px] opacity-75">{tab.count}</span>
+                </button>
+              );
+            })}
+          </div>
+
           <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400 dark:text-[#8E918F]" />
+            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#8E918F]" />
             <input
               type="text"
               value={drawerSearchTerm}
               onChange={(e) => setDrawerSearchTerm(e.target.value)}
-              placeholder="ค้นหาชื่อเครื่อง, ลำดับ (#), หรือรหัสพัสดุในห้องนี้..."
-              className="w-full pl-9 pr-8 py-2 bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] shadow-xs placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
+              placeholder="กรองรายการในห้องนี้..."
+              className="w-full h-8.5 pl-8 pr-7 bg-slate-50 dark:bg-[#131314] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200/80 dark:border-white/10 text-xs outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
             />
             {drawerSearchTerm && (
               <button
                 type="button"
                 onClick={() => setDrawerSearchTerm('')}
-                className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-[#E3E3E3] cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-[#E3E3E3] cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
         </div>
 
-        {/* Drawer Body - Equipment List Immediately Visible */}
-        <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-3 pb-24 bg-slate-50 dark:bg-[#131314]">
-          {displayedDrawerItems.length === 0 ? (
+        {/* Drawer Body */}
+        <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5 pb-24 bg-slate-50/70 dark:bg-[#131314]">
+          {displayedRightItems.length === 0 ? (
             <div className="p-8 text-center text-slate-400 dark:text-[#8E918F] text-xs">
               {drawerSearchTerm.trim()
                 ? `ไม่พบรายการครุภัณฑ์ที่ตรงกับ "${drawerSearchTerm}"`
-                : 'ไม่พบรายการครุภัณฑ์ในห้องนี้'}
+                : rightStatusFilter !== 'all'
+                ? 'ไม่พบรายการในสถานะนี้'
+                : 'ไม่มีรายการครุภัณฑ์ในห้องนี้'}
             </div>
           ) : (
-            displayedDrawerItems.map((item, idx) => {
-              const itemKey = item.id || `${activeRoomId}_${idx}`;
-              const altKey = `${currentRoomDef?.n || activeRoomId}|${item.name}|${item.code || ''}`;
+            displayedRightItems.map((item, idx) => {
+              const realIdx = currentRoomItems.indexOf(item);
+              const resolvedIdx = realIdx >= 0 ? realIdx : idx;
+              const itemKey = item.id || `${panelRoomId}_${resolvedIdx}`;
+              const altKey = `${currentRoomDef?.n || panelRoomId}|${item.name}|${item.code || ''}`;
               const check = currentRoomChecks[itemKey] || currentRoomChecks[altKey];
-
-              const isOk = check?.result === 'ปกติ';
-              const isBad = check?.result === 'ผิดปกติ';
-
-              return (
-                <div
-                  key={`${itemKey}__${idx}`}
-                  className={`p-3.5 rounded-2xl border transition-colors duration-150 card-perf flex flex-col justify-between space-y-2.5 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] shadow-xs ${
-                    isBad
-                      ? 'border-rose-300 dark:border-rose-500/40'
-                      : isOk
-                      ? 'border-emerald-200 dark:border-emerald-500/30'
-                      : 'border-slate-200 dark:border-white/10 hover:border-slate-300 dark:hover:border-white/25'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div
-                      className="min-w-0 flex-1 cursor-pointer"
-                      onClick={() =>
-                        setViewingDetailItem({
-                          item,
-                          result: check?.result,
-                          note: check?.note,
-                        })
-                      }
-                    >
-                      <h4 className="font-bold text-sm text-slate-900 dark:text-[#E3E3E3] leading-snug hover:text-blue-600 dark:hover:text-[#A8C7FA] transition-colors">
-                        {item.no ? `${item.no}. ` : `${idx + 1}. `}{item.name}
-                      </h4>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {item.code && (
-                        <span className="text-[10px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] border border-slate-200 dark:border-white/10 font-mono whitespace-nowrap">
-                          {item.code}
-                        </span>
-                      )}
-
-                      {item.img && (
-                        <div
-                          onClick={() => onZoomImage && onZoomImage(item.img!)}
-                          className="w-8 h-8 rounded-lg overflow-hidden border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#282A2C] shrink-0 cursor-pointer hover:opacity-85 transition relative"
-                        >
-                          <img
-                            src={item.img}
-                            alt={item.name}
-                            loading="lazy"
-                            decoding="async"
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setViewingDetailItem({
-                            item,
-                            result: check?.result,
-                            note: check?.note,
-                          });
-                        }}
-                        className="p-1.5 rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-500 hover:text-blue-600 dark:bg-[#282A2C] dark:text-[#C4C7C5] dark:hover:text-[#A8C7FA] transition cursor-pointer active:scale-90"
-                        title="ดูรายละเอียดทะเบียนครุภัณฑ์"
-                      >
-                        <Eye size={14} />
-                      </button>
-
-                      {onEditEquipment && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openEditEqModal(item);
-                          }}
-                          className="p-1.5 rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-500 hover:text-blue-600 dark:bg-[#282A2C] dark:text-[#C4C7C5] dark:hover:text-[#A8C7FA] transition cursor-pointer active:scale-90"
-                          title="แก้ไขครุภัณฑ์"
-                        >
-                          <Pencil size={14} />
-                        </button>
-                      )}
-
-                      {onDeleteEquipment && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setEqToDelete({ item, key: itemKey });
-                          }}
-                          className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-500 hover:text-rose-600 dark:bg-rose-500/15 dark:text-[#F28B82] dark:hover:bg-rose-500/25 transition cursor-pointer active:scale-90"
-                          title="ลบครุภัณฑ์รายการนี้"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Inspection Status Buttons (Soft Muted Tint) */}
-                  <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-white/10">
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (onToggleCheck) {
-                            onToggleCheck(activeRoomId, itemKey, 'ปกติ', item.name);
-                          }
-                        }}
-                        className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors duration-100 cursor-pointer select-none touch-manipulation border ${
-                          isOk
-                            ? 'bg-emerald-500/12 text-emerald-700 border-emerald-500/25 dark:bg-emerald-500/15 dark:text-[#81C995] dark:border-emerald-500/30'
-                            : 'bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] hover:bg-emerald-500/10 dark:hover:bg-emerald-500/15 hover:text-emerald-700 dark:hover:text-[#81C995] border-slate-200 dark:border-white/10'
-                        }`}
-                      >
-                        <Check size={14} strokeWidth={2.5} className="pointer-events-none" />
-                        <span className="pointer-events-none">ปกติ</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (onToggleCheck) {
-                            onToggleCheck(activeRoomId, itemKey, 'ผิดปกติ', item.name);
-                          }
-                        }}
-                        className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors duration-100 cursor-pointer select-none touch-manipulation border ${
-                          isBad
-                            ? 'bg-rose-500/12 text-rose-700 border-rose-500/30 dark:bg-rose-500/15 dark:text-[#F28B82] dark:border-rose-500/35'
-                            : 'bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] hover:bg-rose-500/10 dark:hover:bg-rose-500/15 hover:text-rose-700 dark:hover:text-[#F28B82] border-slate-200 dark:border-white/10'
-                        }`}
-                      >
-                        <X size={14} strokeWidth={2.5} className="pointer-events-none" />
-                        <span className="pointer-events-none">มีปัญหา</span>
-                      </button>
-                    </div>
-
-                    {/* Defect Note Input */}
-                    {isBad && (
-                      <input
-                        type="text"
-                        value={check?.note || ''}
-                        onChange={(e) =>
-                          onUpdateNote && onUpdateNote(activeRoomId, itemKey, e.target.value)
-                        }
-                        placeholder="ระบุอาการเสีย หรือปัญหาที่พบ..."
-                        className="w-full px-3 py-1.5 text-xs rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 outline-none text-rose-900 dark:text-[#F28B82] placeholder:text-rose-400 dark:placeholder:text-rose-300/60 focus:ring-1 focus:ring-rose-500 shadow-xs"
-                      />
-                    )}
-                  </div>
-                </div>
-              );
+              return renderMinimalEquipmentCard(panelRoomId, item, itemKey, resolvedIdx, check);
             })
           )}
         </div>
 
-        {/* Drawer Footer Sticky Save Button */}
+        {/* Drawer Footer */}
         {onOpenReport && (
-          <div className="p-4 border-t border-slate-200 dark:border-white/10 bg-white dark:bg-[#1E1F20] shrink-0">
+          <div className="p-3.5 border-t border-slate-200/80 dark:border-white/10 bg-white dark:bg-[#1E1F20] shrink-0">
             <button
               type="button"
               onClick={async () => {
@@ -1798,17 +2105,17 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                 }
               }}
               disabled={isSubmitting}
-              className="w-full py-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] text-white dark:text-[#131314] font-bold text-sm shadow-xs transition cursor-pointer active:scale-95 flex items-center justify-center gap-2.5 disabled:opacity-60"
+              className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] text-white dark:text-[#131314] font-bold text-xs transition cursor-pointer active:scale-95 flex items-center justify-center gap-2 disabled:opacity-60"
             >
               {isSubmitting ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>กำลังบันทึกข้อมูลเข้า Google Sheets...</span>
+                  <span>กำลังบันทึกรายงาน...</span>
                 </>
               ) : (
                 <>
-                  <FileSpreadsheet size={18} />
-                  <span>💾 บันทึกเข้า Sheets & พรีวิวรายงาน A4</span>
+                  <FileSpreadsheet size={16} />
+                  <span>บันทึก &amp; พรีวิวรายงาน A4</span>
                 </>
               )}
             </button>
@@ -1839,7 +2146,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                 <span>
                   {isAddingMissing
                     ? `เพิ่มครุภัณฑ์แทรกตามลำดับ ${editEqNo ? `(#${editEqNo})` : ''}`
-                    : `แก้ไขครุภัณฑ์ (${currentRoomDef?.n || activeRoomId})`}
+                    : `แก้ไขครุภัณฑ์ (${currentRoomDef?.n || panelRoomId})`}
                 </span>
               </h3>
               <button
@@ -2014,7 +2321,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="block font-bold text-slate-700 dark:text-[#C4C7C5] mb-1">
-                    สถานที่ตั้ง / ห้อง
+                    ห้องผ่าตัด / โซนบนผัง
                   </label>
                   <select
                     value={editEqRoomId}
@@ -2045,6 +2352,34 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                     <option value="ส่งคืน">ส่งคืน</option>
                     <option value="เก็บสำรอง">เก็บสำรอง</option>
                   </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-bold text-slate-700 dark:text-[#C4C7C5] mb-1">
+                    สถานที่ตั้งปัจจุบัน (Location)
+                  </label>
+                  <input
+                    type="text"
+                    value={editEqLocation}
+                    disabled={!canEditStructure && !isAddingMissing}
+                    onChange={(e) => setEditEqLocation(e.target.value)}
+                    placeholder="เช่น OR1, RR, ตึก 15 ชั้น 3..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 dark:text-[#C4C7C5] mb-1">
+                    สถานะสำรวจ (Status Note)
+                  </label>
+                  <input
+                    type="text"
+                    value={editEqStatusNote}
+                    onChange={(e) => setEditEqStatusNote(e.target.value)}
+                    placeholder="เช่น ใช้งานได้, ส่งคืน 25/8/66"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA]"
+                  />
                 </div>
               </div>
 
@@ -2087,7 +2422,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
               <span>ยืนยันการลบครุภัณฑ์</span>
             </h3>
             <p className="text-slate-700 dark:text-[#C4C7C5]">
-              คุณต้องการลบรายการ <b>"{eqToDelete.item.name}"</b> ออกจากห้อง {currentRoomDef?.n || activeRoomId} ใช่หรือไม่?
+              คุณต้องการลบรายการ <b>"{eqToDelete.item.name}"</b> ออกจากห้อง {currentRoomDef?.n || panelRoomId} ใช่หรือไม่?
             </p>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-white/10">
               <button
@@ -2178,6 +2513,78 @@ export const FloorMap: React.FC<FloorMapProps> = ({
           </div>
         </div>
       )}
+
+      {/* Load Standard 91 Equipment Confirmation Modal */}
+      {confirmResetEquipment && onResetEquipmentToStandard && (() => {
+        const masterCount = buildDefaultEquipmentMasterItems().length;
+        return (
+          <div
+            className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
+            onClick={() => !isResettingEquipment && setConfirmResetEquipment(false)}
+          >
+            <div
+              className="w-full max-w-md bg-white dark:bg-[#1E1F20] rounded-2xl p-5 shadow-2xl border border-slate-200 dark:border-white/10 space-y-4 font-sans text-xs"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="space-y-1.5">
+                <h3 className="text-base font-bold text-slate-900 dark:text-[#E3E3E3]">
+                  โหลดข้อมูลครุภัณฑ์มาตรฐาน ({masterCount} รายการ)
+                </h3>
+                <p className="text-slate-600 dark:text-[#C4C7C5] leading-relaxed">
+                  ระบบจะสำรองข้อมูลเดิมอัตโนมัติก่อนนำเข้าชุดมาตรฐาน <b>{masterCount}</b> รายการลงห้องนี้
+                </p>
+              </div>
+              {masterCount < 91 && (
+                <p className="text-[11px] text-amber-700 dark:text-[#FDD663]">
+                  พบในชุดตั้งต้น {masterCount} รายการ สามารถเพิ่มรายการที่เหลือได้ใน Admin Center
+                </p>
+              )}
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-white/10">
+                <button
+                  type="button"
+                  disabled={isResettingEquipment}
+                  onClick={() => setConfirmResetEquipment(false)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#282A2C] text-slate-700 dark:text-[#E3E3E3] font-semibold cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  disabled={isResettingEquipment}
+                  onClick={async () => {
+                    setIsResettingEquipment(true);
+                    setResetEquipmentFeedback(null);
+                    try {
+                      const res = await onResetEquipmentToStandard();
+                      setConfirmResetEquipment(false);
+                      setResetEquipmentFeedback({
+                        type: res.ok ? 'ok' : 'err',
+                        text: res.ok
+                          ? res.offlineFallback
+                            ? `โหลดครุภัณฑ์มาตรฐาน ${res.writtenCount ?? masterCount} รายการลง Offline Cache ในเครื่องเรียบร้อยแล้ว`
+                            : `โหลดครุภัณฑ์มาตรฐาน ${res.writtenCount ?? masterCount} รายการลงฐานข้อมูลเรียบร้อยแล้ว`
+                          : res.error || 'ไม่สามารถโหลดข้อมูลครุภัณฑ์มาตรฐานได้',
+                      });
+                    } catch (err: any) {
+                      setConfirmResetEquipment(false);
+                      setResetEquipmentFeedback({
+                        type: 'err',
+                        text: err?.message || 'เกิดข้อผิดพลาดในการโหลดข้อมูลครุภัณฑ์มาตรฐาน',
+                      });
+                    } finally {
+                      setIsResettingEquipment(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] disabled:opacity-60 text-white dark:text-[#131314] font-bold cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  {isResettingEquipment && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{isResettingEquipment ? 'กำลังโหลด...' : 'ยืนยันโหลดข้อมูล'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

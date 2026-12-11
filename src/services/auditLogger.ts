@@ -1,4 +1,4 @@
-import { auth, recordHaAuditLog, saveTrashItemToFirebase } from './firebase';
+import { auth, recordHaAuditLog, resolveCanonicalUid, saveTrashItemToFirebase } from './firebase';
 import { HaAuditLogEntry, TrashItemRecord, TrashTargetType, User } from '../types';
 import {
   getActiveWardIdFromStorage,
@@ -27,7 +27,7 @@ export function resolveOperatorName(currentUser?: User | null, explicitName?: st
   if (explicitName && explicitName.trim()) return explicitName.trim().slice(0, 150);
   const directName = (currentUser?.displayName || currentUser?.name || '').trim();
   if (directName) return directName.slice(0, 150);
-  const activeUid = currentUser?.uid || auth.currentUser?.uid || null;
+  const activeUid = currentUser?.uid || resolveCanonicalUid(auth.currentUser?.uid) || null;
   if (activeUid) {
     const cached = getCachedUserProfileForUid(activeUid);
     const cachedName = (cached?.displayName || cached?.name || '').trim();
@@ -66,7 +66,7 @@ export async function logAuditEvent(params: {
       params.wardId || (params.details?.channelId as string) || getActiveWardIdFromStorage()
     );
     if (!resolvedWard) return null;
-    const activeUid = user?.uid || auth.currentUser?.uid || null;
+    const activeUid = user?.uid || resolveCanonicalUid(auth.currentUser?.uid) || null;
     const cachedProfile = activeUid ? getCachedUserProfileForUid(activeUid) : null;
     const resolvedUserId =
       params.userId ||

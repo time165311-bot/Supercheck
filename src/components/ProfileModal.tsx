@@ -17,6 +17,8 @@ import { InspectionHistoryRecord, User } from '../types';
 import {
   auth,
   fetchUserProfileFromFirebase,
+  isAuthorizedMemberSession,
+  resolveCanonicalUid,
   saveUserToFirebase,
 } from '../services/firebase';
 import {
@@ -143,7 +145,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   // Sync state when modal opens
   useEffect(() => {
     if (!isOpen) return;
-    const uid = currentUser?.uid || currentUser?.id || auth.currentUser?.uid || '';
+    const canonicalUid = isAuthorizedMemberSession(auth.currentUser)
+      ? resolveCanonicalUid(auth.currentUser?.uid)
+      : '';
+    const uid = currentUser?.uid || currentUser?.id || canonicalUid || '';
     const activeName =
       currentUser?.displayName ||
       currentUser?.name ||
@@ -181,7 +186,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     }, 40);
 
     let cancelled = false;
-    if (uid && auth.currentUser?.uid === uid) {
+    if (uid && canonicalUid === uid) {
       void fetchUserProfileFromFirebase(uid).then((fsProfile) => {
         if (cancelled || !fsProfile?.exists) return;
         if (fsProfile.displayName) setTempName(fsProfile.displayName);
@@ -406,7 +411,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     }
 
     const trimmedPos = tempPosition || 'พยาบาลวิสัญญี';
-    const uid = auth.currentUser?.uid || currentUser?.uid || currentUser?.id || '';
+    const canonicalUid = isAuthorizedMemberSession(auth.currentUser)
+      ? resolveCanonicalUid(auth.currentUser?.uid)
+      : '';
+    const uid = canonicalUid || currentUser?.uid || currentUser?.id || '';
     const joinedWards =
       currentUser?.joinedWards && currentUser.joinedWards.length > 0
         ? currentUser.joinedWards

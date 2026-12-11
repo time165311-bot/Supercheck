@@ -327,24 +327,6 @@
   }
 }
 
-/* Gemini Aura Motion Animations (120 FPS) */
-@keyframes geminiFluid1 {
-  0%, 100% { transform: translate(0px, 0px) scale(1); }
-  50% { transform: translate(30px, -20px) scale(1.15); }
-}
-@keyframes geminiFluid2 {
-  0%, 100% { transform: translate(0px, 0px) scale(1); }
-  50% { transform: translate(-25px, 25px) scale(1.2); }
-}
-.animate-gemini-1 {
-  animation: geminiFluid1 8s ease-in-out infinite;
-  will-change: transform;
-}
-.animate-gemini-2 {
-  animation: geminiFluid2 10s ease-in-out infinite;
-  will-change: transform;
-}
-
 /* Global Accent Color Utility Classes */
 .bg-accent { background-color: var(--app-accent) !important; }
 .text-accent { color: var(--app-accent) !important; }
@@ -653,6 +635,19 @@
 }
 .duration-250 {
   --tw-enter-duration: 250ms;
+}
+@keyframes fadeInSlide {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.animate-fade-in {
+  animation: fadeInSlide 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 @keyframes gameToastPop {
   0% {

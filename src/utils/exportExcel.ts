@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import { DrugItem, HaAuditLogEntry, ListConfig } from '../types';
-import { getBangkokTodayIso } from './dateUtils';
+import { formatAnyExpDisplayBE, getBangkokTodayIso } from './dateUtils';
 
 export interface HaAuditExcelParams {
   channelName: string;
@@ -59,7 +59,7 @@ export function exportHaAuditExcel(params: HaAuditExcelParams): string {
           'หมวดหมู่/ชั้น': gName,
           'ชื่อรายการ': it.name,
           'จำนวนมาตรฐาน': it.qty || '1',
-          'วันหมดอายุ': it.exp || '-',
+          'วันหมดอายุ': formatAnyExpDisplayBE(it.exp) || it.exp || '-',
           'หมายเหตุ': it.note || '-',
         });
       });
@@ -77,7 +77,7 @@ export function exportHaAuditExcel(params: HaAuditExcelParams): string {
     'คงเหลือ': d.remaining,
     'เกณฑ์ขั้นต่ำ': d.minStock,
     'Lot ปัจจุบัน': d.lotNumber || '-',
-    'วันหมดอายุ (เร็วที่สุด)': d.expDate || d.exp || '-',
+    'วันหมดอายุ (เร็วที่สุด)': formatAnyExpDisplayBE(d.expDate || d.exp) || d.expDate || d.exp || '-',
     'หมายเหตุ': d.note || '-',
   }));
   const wsDrugs = XLSX.utils.json_to_sheet(drugRows);

@@ -29,9 +29,11 @@ export interface DrugItemCardProps {
   onUpdateExp?: (drugId: string, expIso: string) => void;
   onToggleMenu?: (drugId: string | null) => void;
   onSelectDetail: (item: DrugItem) => void;
+  onToggleDefect?: (item: DrugItem) => void;
   onOpenMobileDetail?: (item: DrugItem) => void;
   onSelectCardOnly?: (item: DrugItem) => void;
   onHover?: () => void;
+  onHoverLeave?: () => void;
   onDeltaQty: (id: string, delta: number) => void;
   onEdit: (item: DrugItem) => void;
   onDelete: (item: DrugItem) => void;
@@ -54,9 +56,11 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
   onUpdateExp,
   onToggleMenu,
   onSelectDetail,
+  onToggleDefect,
   onOpenMobileDetail,
   onSelectCardOnly,
   onHover,
+  onHoverLeave,
   onDeltaQty,
   onEdit,
   onDelete,
@@ -66,17 +70,15 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
   const isOk = weekStatus === 'normal';
   const isBad = weekStatus === 'defective';
 
-  const surfaceTone = isOk
-    ? 'bg-white border-emerald-400/70 dark:bg-[#1a1b1e] dark:border-emerald-500/45 card-minimal-dark'
+  const surfaceTone = isSelected
+    ? 'bg-blue-50/40 border-blue-500 dark:bg-[#23262d] dark:border-[#A8C7FA]'
+    : isOk
+    ? 'bg-white border-emerald-400/60 dark:bg-[#1a1b1e] dark:border-emerald-500/40 card-minimal-dark hover:border-blue-400 dark:hover:border-[#A8C7FA]/60'
     : isBad || isExpired
-    ? 'bg-white dark:bg-[#1a1b1e] card-minimal-dark border-rose-300 dark:border-rose-500/45 hover:border-blue-400'
+    ? 'bg-white dark:bg-[#1a1b1e] card-minimal-dark border-rose-300/80 dark:border-rose-500/40 hover:border-blue-400'
     : isExpiringSoon || isLowStock
-    ? 'bg-white dark:bg-[#1a1b1e] card-minimal-dark border-amber-200 dark:border-amber-500/35 hover:border-blue-400'
-    : 'bg-white dark:bg-[#1a1b1e] card-minimal-dark border-slate-200 dark:border-zinc-800 hover:border-blue-400 dark:hover:border-[#A8C7FA]/60';
-
-  const selectedRing = isSelected
-    ? 'ring-2 ring-blue-500/70 dark:ring-[#A8C7FA]/70 z-10'
-    : '';
+    ? 'bg-white dark:bg-[#1a1b1e] card-minimal-dark border-amber-300/80 dark:border-amber-500/35 hover:border-blue-400'
+    : 'bg-white dark:bg-[#1a1b1e] card-minimal-dark border-slate-200/80 dark:border-zinc-800/90 hover:border-slate-300 dark:hover:border-zinc-700';
 
   const statusLabel = isExpired
     ? 'หมดอายุ'
@@ -87,10 +89,10 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
     : 'พร้อมใช้';
 
   const statusTextTone = isExpired
-    ? 'text-rose-600 dark:text-[#F28B82] font-bold'
+    ? 'text-rose-600 dark:text-[#F28B82] font-semibold'
     : isExpiringSoon || isLowStock
-    ? 'text-amber-600 dark:text-[#FDD663] font-bold'
-    : 'text-emerald-700 dark:text-[#81C995] font-semibold';
+    ? 'text-amber-600 dark:text-[#FDD663] font-semibold'
+    : 'text-emerald-600 dark:text-[#81C995] font-medium';
 
   const displayName = sanitizeItemName(item.name);
   const rawExp = String(item.expDate || item.exp || '').trim();
@@ -105,20 +107,21 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
   return (
     <div
       onMouseEnter={onHover}
-      onClick={() => onSelectDetail(item)}
-      className={`w-full px-3 py-2.5 rounded-xl border transition-colors duration-150 space-y-2 text-slate-900 dark:text-zinc-100 relative cursor-pointer select-none card-perf ${surfaceTone} ${selectedRing}`}
+      onMouseLeave={onHoverLeave}
+      onClick={selectWithoutModal}
+      className={`w-full px-3.5 py-2.5 rounded-xl border transition-colors duration-150 space-y-2 text-slate-900 dark:text-zinc-100 relative cursor-pointer select-none card-perf ${surfaceTone}`}
     >
-      {/* Top: Thumbnail / Index + Sanitized Title & EXP + Overflow Menu */}
+      {/* Top: Thumbnail / Quiet Index + Title & EXP + Status Toggles */}
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-start gap-2.5 min-w-0 flex-1">
-          {item.img ? (
+          {item.img && (
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 onZoomImage?.(item.img!);
               }}
-              className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 dark:border-white/10 shrink-0 cursor-pointer hover:opacity-85"
+              className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200/80 dark:border-white/10 shrink-0 cursor-pointer hover:opacity-85"
               title="ดูรูปภาพ"
             >
               <img
@@ -130,15 +133,14 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
                 className="w-full h-full object-cover"
               />
             </button>
-          ) : (
-            <div className="w-9 h-9 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] flex items-center justify-center text-slate-400 dark:text-[#8E918F] shrink-0 text-xs font-bold tabular-nums">
-              {index + 1}
-            </div>
           )}
 
           <div className="min-w-0 flex-1 space-y-0.5">
-            <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-[#E3E3E3] leading-snug line-clamp-2">
-              {item.img ? `${index + 1}. ` : ''}{displayName}
+            <h3 className="text-xs sm:text-[13px] font-semibold text-slate-900 dark:text-[#E3E3E3] leading-snug line-clamp-2">
+              <span className="text-slate-400 dark:text-zinc-500 font-medium tabular-nums mr-1">
+                {index + 1}.
+              </span>
+              {displayName}
             </h3>
 
             <div className="flex items-center gap-1.5 flex-wrap text-[11px] leading-tight tabular-nums">
@@ -189,7 +191,7 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
                         hasValidExp
                           ? isExpired || isCurrentYear
                             ? 'text-rose-600 dark:text-[#F28B82] font-semibold'
-                            : 'text-slate-600 dark:text-[#C4C7C5] font-semibold'
+                            : 'text-slate-500 dark:text-[#C4C7C5] font-medium'
                           : 'text-slate-400 dark:text-[#8E918F] hover:text-blue-600 dark:hover:text-[#A8C7FA]'
                       }`}
                       title="แตะเพื่อแก้ไขวันหมดอายุ (EXP)"
@@ -215,7 +217,27 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 lg:gap-1 shrink-0" data-item-menu-root="true" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center gap-1 shrink-0" data-item-menu-root="true" onClick={(e) => e.stopPropagation()}>
+          {onToggleDefect && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleDefect(item);
+              }}
+              aria-label={isBad ? `ยกเลิกสถานะชำรุด: ${displayName}` : `แจ้งชำรุด: ${displayName}`}
+              aria-pressed={isBad}
+              title={isBad ? 'ชำรุด (แตะเพื่อยกเลิก)' : 'ทำเครื่องหมายชำรุด / มีปัญหา'}
+              className={`w-8 h-8 lg:w-6 lg:h-6 rounded-full flex items-center justify-center shrink-0 touch-manipulation active:scale-95 transition-colors cursor-pointer ${
+                isBad
+                  ? 'bg-rose-500/12 text-rose-600 dark:text-[#F28B82]'
+                  : 'text-slate-300 hover:text-rose-500 hover:bg-rose-50 dark:text-zinc-600 dark:hover:text-[#F28B82] dark:hover:bg-rose-500/10'
+              }`}
+            >
+              <X size={12} strokeWidth={2.5} className="pointer-events-none" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={(e) => {
@@ -225,24 +247,25 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
             aria-label={isOk ? `ยกเลิกสถานะตรวจผ่าน: ${displayName}` : `ตรวจผ่าน: ${displayName}`}
             aria-pressed={isOk}
             title={isOk ? 'ตรวจผ่านแล้ว (แตะเพื่อยกเลิก)' : 'แตะเพื่อทำเครื่องหมายตรวจผ่าน'}
-            className="w-12 h-12 -my-2 mr-2 lg:w-5 lg:h-5 lg:my-0 lg:mr-0 rounded-full flex items-center justify-center shrink-0 touch-manipulation active:scale-95 transition cursor-pointer"
+            className="w-9 h-9 lg:w-6 lg:h-6 rounded-full flex items-center justify-center shrink-0 touch-manipulation active:scale-95 transition cursor-pointer"
           >
             <span
-              className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 pointer-events-none ${
+              className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 pointer-events-none transition-colors ${
                 isOk
-                  ? 'border border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
-                  : 'border border-slate-200/80 dark:border-zinc-700/70 text-transparent'
+                  ? 'bg-emerald-500/12 border border-emerald-500/50 text-emerald-600 dark:text-emerald-400'
+                  : 'border border-slate-300 dark:border-zinc-700 text-transparent hover:border-emerald-400'
               }`}
             >
               <Check size={12} strokeWidth={2.75} />
             </span>
           </button>
+
           <div className="relative lg:hidden">
             <button
               type="button"
               onClick={() => onToggleMenu?.(isMenuOpen ? null : item.id)}
               aria-label={`ตัวเลือก: ${displayName}`}
-              className="w-9 h-9 lg:w-7 lg:h-7 rounded-lg hover:bg-slate-100 dark:hover:bg-[#282A2C] text-slate-400 hover:text-slate-700 dark:hover:text-[#E3E3E3] flex items-center justify-center transition cursor-pointer touch-manipulation"
+              className="w-8 h-8 rounded-lg hover:bg-slate-100 dark:hover:bg-[#282A2C] text-slate-400 hover:text-slate-700 dark:hover:text-[#E3E3E3] flex items-center justify-center transition cursor-pointer touch-manipulation"
               title="แก้ไข / ลบ"
             >
               <MoreVertical size={15} />
@@ -310,12 +333,12 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
         </div>
       </div>
 
-      {/* Bottom: Compact Stock Stepper */}
+      {/* Bottom: Clean Stock Stepper (No heavy divider) */}
       <div
-        className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-slate-100 dark:border-white/10 relative z-10"
+        className="flex items-center justify-between gap-2 pt-0.5 relative z-10"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="inline-flex items-center gap-0.5 bg-slate-100 dark:bg-[#282A2C] rounded-lg p-0.5 border border-slate-200/80 dark:border-white/10 shrink-0">
+        <div className="inline-flex items-center gap-0.5 bg-slate-100/80 dark:bg-[#24262a] rounded-lg p-0.5 shrink-0">
           <button
             type="button"
             onClick={(e) => {
@@ -323,12 +346,12 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
               selectWithoutModal();
               onDeltaQty(item.id, -1);
             }}
-            className="min-w-[30px] min-h-[34px] rounded bg-white dark:bg-[#1E1F20] text-slate-700 dark:text-[#E3E3E3] hover:bg-slate-200 dark:hover:bg-[#333537] flex items-center justify-center transition-colors duration-100 cursor-pointer relative z-10 select-none touch-manipulation"
+            className="min-w-[28px] min-h-[28px] rounded-md bg-white dark:bg-[#1E1F20] text-slate-700 dark:text-[#E3E3E3] hover:bg-slate-200 dark:hover:bg-[#333537] flex items-center justify-center transition-colors duration-100 cursor-pointer relative z-10 select-none touch-manipulation"
             title="ลดจำนวน 1"
           >
             <Minus className="w-3.5 h-3.5 pointer-events-none" />
           </button>
-          <span className="min-w-[34px] px-1 text-center font-extrabold text-xs text-slate-900 dark:text-[#E3E3E3] tabular-nums">
+          <span className="min-w-[30px] px-1 text-center font-bold text-xs text-slate-900 dark:text-[#E3E3E3] tabular-nums">
             {item.remaining}
           </span>
           <button
@@ -338,14 +361,14 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
               selectWithoutModal();
               onDeltaQty(item.id, 1);
             }}
-            className="min-w-[30px] min-h-[34px] rounded bg-white dark:bg-[#1E1F20] text-slate-700 dark:text-[#E3E3E3] hover:bg-slate-200 dark:hover:bg-[#333537] flex items-center justify-center transition-colors duration-100 cursor-pointer relative z-10 select-none touch-manipulation"
+            className="min-w-[28px] min-h-[28px] rounded-md bg-white dark:bg-[#1E1F20] text-slate-700 dark:text-[#E3E3E3] hover:bg-slate-200 dark:hover:bg-[#333537] flex items-center justify-center transition-colors duration-100 cursor-pointer relative z-10 select-none touch-manipulation"
             title="เพิ่มจำนวน 1"
           >
             <Plus className="w-3.5 h-3.5 pointer-events-none" />
           </button>
         </div>
 
-        <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 truncate tabular-nums">
+        <span className="text-[11px] font-medium text-slate-400 dark:text-zinc-400 truncate tabular-nums">
           {item.unit || ''}
         </span>
       </div>
