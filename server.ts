@@ -171,13 +171,11 @@ async function startServer() {
     try {
       const [
         { createApiSessionToken, requireApiAuth, SESSION_TTL_MS },
-        { createLineAuthRouter },
         { createFhirRouter },
         { createSystemRouter },
         { createAdminRouter },
       ] = await Promise.all([
         import('./server/middleware/auth.ts'),
-        import('./server/routes/lineAuth.ts'),
         import('./server/routes/fhir.ts'),
         import('./server/routes/system.ts'),
         import('./server/routes/admin.ts'),
@@ -198,7 +196,6 @@ async function startServer() {
         res.status(200).json({ token, expiresAt });
       });
 
-      router.use('/api/auth/line', createLineAuthRouter());
       router.use('/api/admin', createAdminRouter());
       router.use(['/api/fhir', '/api/system'], requireApiAuth);
       router.use('/api/fhir', createFhirRouter());

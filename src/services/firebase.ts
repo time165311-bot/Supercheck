@@ -5,7 +5,6 @@ import {
   setPersistence,
   GoogleAuthProvider,
   onAuthStateChanged,
-  signInAnonymously,
   signInWithPopup,
   signOut,
   type User as FirebaseAuthUser,
@@ -74,161 +73,20 @@ export async function signInWithGooglePopup(): Promise<FirebaseAuthUser> {
   return result.user;
 }
 
-export interface LineProfilePayload {
-  userId: string;
-  displayName: string;
-  pictureUrl?: string;
-}
-
-export const LINE_PROFILE_STORAGE_KEY = 'anesthesia_line_profile';
-
-export function getStoredLineProfile(): LineProfilePayload | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(LINE_PROFILE_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<LineProfilePayload>;
-    const userId = String(parsed?.userId || '').trim();
-    if (!userId) return null;
-    return {
-      userId,
-      displayName: String(parsed?.displayName || 'เจ้าหน้าที่วิสัญญี').trim().slice(0, 150),
-      ...(typeof parsed?.pictureUrl === 'string' && parsed.pictureUrl.trim()
-        ? { pictureUrl: parsed.pictureUrl.trim() }
-        : {}),
-    };
-  } catch {
-    return null;
-  }
-}
-
-export function saveStoredLineProfile(profile: LineProfilePayload): LineProfilePayload {
-  const clean: LineProfilePayload = {
-    userId: String(profile.userId || '').trim(),
-    displayName: String(profile.displayName || 'เจ้าหน้าที่วิสัญญี').trim().slice(0, 150),
-    ...(typeof profile.pictureUrl === 'string' && profile.pictureUrl.trim()
-      ? { pictureUrl: profile.pictureUrl.trim() }
-      : {}),
-  };
-  if (typeof window !== 'undefined' && clean.userId) {
-    try {
-      localStorage.setItem(LINE_PROFILE_STORAGE_KEY, JSON.stringify(clean));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }
-  return clean;
-}
-
-export function clearStoredLineProfile(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.removeItem(LINE_PROFILE_STORAGE_KEY);
-  } catch {
-    // Ignore storage errors
-  }
-}
-
 export function resolveCanonicalUid(fallbackFbUid?: string | null): string {
   const current = auth.currentUser;
-  const line = getStoredLineProfile();
-  if (current) {
-    if (current.isAnonymous && line?.userId) {
-      return line.userId;
-    }
+  if (current && !current.isAnonymous) {
     return current.uid;
   }
-  if (line?.userId) return line.userId;
   return fallbackFbUid ? String(fallbackFbUid).trim() : '';
 }
 
 export function isAuthorizedMemberSession(fbUser?: FirebaseAuthUser | null): boolean {
   const u = fbUser ?? auth.currentUser;
-  if (!u) return false;
-  if (u.emailVerified) return true;
-  return Boolean(u.isAnonymous && getStoredLineProfile()?.userId);
-}
-
-export async function signInWithLineAndFirebase(
-  rawProfile: LineProfilePayload
-): Promise<{ fbUser: FirebaseAuthUser; lineProfile: LineProfilePayload }> {
-  const cleanLine = saveStoredLineProfile(rawProfile);
-  if (!cleanLine.userId) {
-    throw new Error('ไม่พบรหัสผู้ใช้ LINE (userId)');
-  }
-
-  // If currently signed in with a non-anonymous provider (e.g. Google), reset first
-  if (auth.currentUser && !auth.currentUser.isAnonymous) {
-    await signOut(auth).catch(() => {});
-  }
-
-  let fbUser = auth.currentUser;
-  if (!fbUser) {
-    const cred = await signInAnonymously(auth);
-    fbUser = cred.user;
-  }
-
-  const targetId = normalizeFirestoreDocId(cleanLine.userId, 'usr');
-  const nowIso = new Date().toISOString();
-  const userRef = doc(db, 'users', targetId);
-
-  let existingData: Record<string, any> | null = null;
-  try {
-    const snap = await getDocFromServer(userRef).catch(() => getDoc(userRef));
-    existingData = snap.exists() ? (snap.data() as Record<string, any>) : null;
-  } catch {
-    existingData = null;
-  }
-
-  const displayName = cleanLine.displayName || existingData?.displayName || 'เจ้าหน้าที่วิสัญญี';
-  const pictureUrl = cleanLine.pictureUrl || existingData?.pictureUrl || existingData?.avatarUrl || null;
-  const position =
-    typeof existingData?.position === 'string' && existingData.position.trim()
-      ? existingData.position.trim().slice(0, 150)
-      : 'พยาบาลวิสัญญี';
-
-  const rootPayload = sanitizeForFirestore({
-    id: targetId,
-    uid: targetId,
-    lineUserId: targetId,
-    firebaseUid: fbUser.uid,
-    authProvider: 'line',
-    email: null,
-    username: targetId.slice(0, 80),
-    name: displayName,
-    displayName,
-    position,
-    pictureUrl,
-    avatar: pictureUrl,
-    avatarUrl: pictureUrl,
-    role: 'user',
-    active: true,
-    must: false,
-    created:
-      typeof existingData?.created === 'string' && existingData.created.trim()
-        ? existingData.created
-        : nowIso,
-    last: nowIso,
-    updatedAt: nowIso,
-  });
-
-  await setDoc(userRef, rootPayload, { merge: true });
-  await setDoc(
-    doc(db, 'users', targetId, 'profile', 'data'),
-    sanitizeForFirestore({
-      displayName,
-      role: position,
-      avatarUrl: pictureUrl,
-      updatedAt: nowIso,
-    }),
-    { merge: true }
-  );
-
-  return { fbUser, lineProfile: cleanLine };
+  return Boolean(u && !u.isAnonymous && u.emailVerified);
 }
 
 export async function signOutFirebase(): Promise<void> {
-  clearStoredLineProfile();
   await signOut(auth);
 }
 
@@ -2347,10 +2205,8 @@ export interface FirestoreUserProfileResult {
   signatureDataUrl: string | null;
   joinedWards: WardChannel[];
   ringColor?: string;
-  lineUserId?: string;
-  pictureUrl?: string;
   firebaseUid?: string;
-  authProvider?: 'google' | 'line';
+  authProvider?: 'google';
   created?: string;
   last?: string;
 }
@@ -2397,12 +2253,9 @@ export async function fetchUserProfileFromFirebase(
 ): Promise<FirestoreUserProfileResult | null> {
   const fbUser = auth.currentUser;
   const fbUid = fbUser?.uid;
-  const lineProfile = getStoredLineProfile();
   const canonicalUid = resolveCanonicalUid(fbUid);
   const targetUid = uid || canonicalUid;
-  const isAllowedTarget =
-    Boolean(fbUid && targetUid) &&
-    (targetUid === fbUid || (Boolean(fbUser?.isAnonymous) && lineProfile?.userId === targetUid));
+  const isAllowedTarget = Boolean(fbUid && targetUid && targetUid === fbUid && !fbUser?.isAnonymous);
   if (!isAllowedTarget) return null;
 
   const safeUid = normalizeFirestoreDocId(targetUid, 'usr');
@@ -2460,21 +2313,18 @@ export async function fetchUserProfileFromFirebase(
         ? profileData.joinedWards
         : rootData?.joinedWards;
 
-    const isLineProfile = rootData?.authProvider === 'line' || typeof rootData?.lineUserId === 'string';
     return {
       exists: true,
       displayName: typeof displayNameRaw === 'string' && displayNameRaw.trim() ? displayNameRaw.trim() : undefined,
       position: typeof positionRaw === 'string' && positionRaw.trim() ? positionRaw.trim() : undefined,
-      role: !isLineProfile && rootData?.role === 'admin' ? 'admin' : 'user',
+      role: rootData?.role === 'admin' ? 'admin' : 'user',
       avatarUrl: typeof rawAvatar === 'string' && rawAvatar.trim() ? rawAvatar.trim() : null,
       signatureDataUrl:
         typeof rawSignature === 'string' && rawSignature.trim() ? rawSignature.trim() : null,
       joinedWards: normalizeJoinedWardsList(rawJoinedWards),
       ringColor: typeof rootData?.ringColor === 'string' ? rootData.ringColor : undefined,
-      lineUserId: typeof rootData?.lineUserId === 'string' ? rootData.lineUserId : undefined,
-      pictureUrl: typeof rootData?.pictureUrl === 'string' ? rootData.pictureUrl : undefined,
       firebaseUid: typeof rootData?.firebaseUid === 'string' ? rootData.firebaseUid : undefined,
-      authProvider: isLineProfile ? 'line' : 'google',
+      authProvider: 'google',
       created: typeof rootData?.created === 'string' ? rootData.created : undefined,
       last: typeof rootData?.last === 'string' ? rootData.last : undefined,
     };
@@ -2491,17 +2341,10 @@ export async function saveUserToFirebase(
   if (getIsQuotaExceeded()) return false;
   const fbUser = auth.currentUser;
   const fbUid = fbUser?.uid;
-  if (!fbUid) {
+  if (!fbUid || fbUser?.isAnonymous) {
     return false;
   }
-  const storedLine = fbUser?.isAnonymous ? getStoredLineProfile() : null;
-  const rawCanonical =
-    user.lineUserId ||
-    storedLine?.userId ||
-    (user.authProvider === 'line' ? user.id || user.uid : '') ||
-    fbUid;
-  const targetId = normalizeFirestoreDocId(rawCanonical, 'usr');
-  const isLineAccount = Boolean(fbUser?.isAnonymous && (storedLine?.userId || user.lineUserId));
+  const targetId = normalizeFirestoreDocId(fbUid, 'usr');
   const path = `users/${targetId}`;
   const profilePath = `users/${targetId}/profile/data`;
 
@@ -2509,7 +2352,6 @@ export async function saveUserToFirebase(
     String(
       user.displayName ||
         user.name ||
-        storedLine?.displayName ||
         fbUser?.displayName ||
         fbUser?.email?.split('@')[0] ||
         'เจ้าหน้าที่วิสัญญี'
@@ -2518,7 +2360,7 @@ export async function saveUserToFirebase(
       .slice(0, 150) || 'เจ้าหน้าที่วิสัญญี';
   const position = String(user.position || 'พยาบาลวิสัญญี').trim().slice(0, 150) || 'พยาบาลวิสัญญี';
 
-  const rawAvatar = user.avatarUrl !== undefined ? user.avatarUrl : user.avatar ?? storedLine?.pictureUrl;
+  const rawAvatar = user.avatarUrl !== undefined ? user.avatarUrl : user.avatar;
   const cleanAvatar =
     typeof rawAvatar === 'string' && rawAvatar.trim() && rawAvatar.length <= 490000
       ? rawAvatar.trim()
@@ -2535,9 +2377,9 @@ export async function saveUserToFirebase(
     joinedWardsSource !== undefined ? normalizeJoinedWardsList(joinedWardsSource) : undefined;
 
   const nowIso = new Date().toISOString();
-  const safeEmail = isLineAccount ? null : (user.email || fbUser?.email || '').trim().slice(0, 200) || null;
+  const safeEmail = (user.email || fbUser?.email || '').trim().slice(0, 200) || null;
   const safeUsername =
-    String(user.username || (isLineAccount ? targetId : (fbUser?.email || fbUid).split('@')[0]) || 'staff')
+    String(user.username || (fbUser?.email || fbUid).split('@')[0] || 'staff')
       .trim()
       .slice(0, 80) || 'staff';
   const safeCreated =
@@ -2549,7 +2391,6 @@ export async function saveUserToFirebase(
       ? user.ringColor.trim().slice(0, 50)
       : undefined;
   const isBootstrappedOwner =
-    !isLineAccount &&
     Boolean(fbUser?.emailVerified) &&
     (fbUser?.email || '').toLowerCase().trim() === 'time165311@gmail.com';
 
@@ -2569,13 +2410,7 @@ export async function saveUserToFirebase(
       id: targetId,
       uid: targetId,
       firebaseUid: fbUid,
-      authProvider: isLineAccount ? 'line' : 'google',
-      ...(isLineAccount
-        ? {
-            lineUserId: targetId,
-            pictureUrl: cleanAvatar,
-          }
-        : {}),
+      authProvider: 'google',
       email: safeEmail,
       username: safeUsername,
       name: displayName,
@@ -2595,9 +2430,7 @@ export async function saveUserToFirebase(
     };
 
     const existingRole = existingData?.role;
-    if (isLineAccount) {
-      rootPayload.role = 'user';
-    } else if (!existingData) {
+    if (!existingData) {
       rootPayload.role = isBootstrappedOwner || user.role === 'admin' ? 'admin' : 'user';
     } else if (options?.allowRoleUpdate || isBootstrappedOwner) {
       rootPayload.role = isBootstrappedOwner || user.role === 'admin' ? 'admin' : 'user';
@@ -2633,14 +2466,11 @@ export async function saveJoinedWardsToFirebase(
   if (getIsQuotaExceeded()) return false;
   const fbUser = auth.currentUser;
   const fbUid = fbUser?.uid;
-  if (!fbUid) return false;
-  const storedLine = fbUser?.isAnonymous ? getStoredLineProfile() : null;
-  const isLineAccount = Boolean(fbUser?.isAnonymous && storedLine?.userId);
-  const targetId = normalizeFirestoreDocId(resolveCanonicalUid(fbUid), 'usr');
+  if (!fbUid || fbUser?.isAnonymous) return false;
+  const targetId = normalizeFirestoreDocId(fbUid, 'usr');
   const cleanJoinedWards = normalizeJoinedWardsList(joinedWards);
   const nowIso = new Date().toISOString();
   const isBootstrappedOwner =
-    !isLineAccount &&
     Boolean(fbUser?.emailVerified) &&
     (fbUser?.email || '').toLowerCase().trim() === 'time165311@gmail.com';
 
@@ -2653,7 +2483,6 @@ export async function saveJoinedWardsToFirebase(
         profileFallback?.displayName ||
           existingData?.displayName ||
           existingData?.name ||
-          storedLine?.displayName ||
           fbUser?.displayName ||
           fbUser?.email?.split('@')[0] ||
           'เจ้าหน้าที่วิสัญญี'
@@ -2669,8 +2498,7 @@ export async function saveJoinedWardsToFirebase(
       id: targetId,
       uid: targetId,
       firebaseUid: fbUid,
-      authProvider: isLineAccount ? 'line' : 'google',
-      ...(isLineAccount ? { lineUserId: targetId } : {}),
+      authProvider: 'google',
       name: displayName,
       displayName,
       position,
@@ -2679,9 +2507,9 @@ export async function saveJoinedWardsToFirebase(
       updatedAt: nowIso,
     };
     if (!existingData) {
-      rootPatch.email = isLineAccount ? null : (fbUser?.email || '').trim().slice(0, 200) || null;
+      rootPatch.email = (fbUser?.email || '').trim().slice(0, 200) || null;
       rootPatch.username =
-        String(isLineAccount ? targetId : (fbUser?.email || fbUid).split('@')[0] || 'staff')
+        String((fbUser?.email || fbUid).split('@')[0] || 'staff')
           .trim()
           .slice(0, 80) || 'staff';
       rootPatch.role = isBootstrappedOwner ? 'admin' : 'user';
@@ -2949,11 +2777,8 @@ export async function migrateWardCodeInFirebase(
 
     // Ensure current signed-in user has member/admin record on the new ward before protected subcollection writes
     if (auth.currentUser && isAuthorizedMemberSession(auth.currentUser)) {
-      const storedLine = auth.currentUser.isAnonymous ? getStoredLineProfile() : null;
-      const isLine = Boolean(auth.currentUser.isAnonymous && storedLine?.userId);
-      const uid = normalizeFirestoreDocId(resolveCanonicalUid(auth.currentUser.uid), 'usr');
+      const uid = normalizeFirestoreDocId(auth.currentUser.uid, 'usr');
       const isOwner =
-        !isLine &&
         Boolean(auth.currentUser.emailVerified) &&
         (auth.currentUser.email || '').toLowerCase().trim() === 'time165311@gmail.com';
       try {
@@ -2963,16 +2788,11 @@ export async function migrateWardCodeInFirebase(
             uid,
             wardId: newWardId,
             role: isOwner ? 'admin' : 'staff',
-            displayName:
-              (isLine ? storedLine?.displayName : auth.currentUser.displayName) ||
-              auth.currentUser.email ||
-              'Admin',
+            displayName: auth.currentUser.displayName || auth.currentUser.email || 'Admin',
             email: null,
-            avatarUrl:
-              (isLine ? storedLine?.pictureUrl : auth.currentUser.photoURL) || null,
+            avatarUrl: auth.currentUser.photoURL || null,
             firebaseUid: auth.currentUser.uid,
-            authProvider: isLine ? 'line' : 'google',
-            ...(isLine ? { lineUserId: uid } : {}),
+            authProvider: 'google',
             isOnline: true,
             updatedAt: new Date().toISOString(),
           })
@@ -3745,12 +3565,7 @@ export async function upsertWardMemberPresence(
   const resolved = resolveWardId(wardId);
   if (!resolved) return false;
 
-  const storedLine = fbUser.isAnonymous ? getStoredLineProfile() : null;
-  const isLineAccount = Boolean(fbUser.isAnonymous && storedLine?.userId);
-  const canonicalUid = isLineAccount
-    ? storedLine!.userId
-    : user?.lineUserId || user?.uid || user?.id || fbUser.uid;
-  const safeUid = normalizeFirestoreDocId(canonicalUid, 'usr');
+  const safeUid = normalizeFirestoreDocId(fbUser.uid, 'usr');
   const memberRef = doc(db, 'wards', resolved, 'members', safeUid);
   const path = `wards/${resolved}/members/${safeUid}`;
   const nowIso = new Date().toISOString();
@@ -3759,7 +3574,6 @@ export async function upsertWardMemberPresence(
     String(
       user?.displayName ||
         user?.name ||
-        storedLine?.displayName ||
         fbUser.displayName ||
         fbUser.email?.split('@')[0] ||
         'เจ้าหน้าที่วิสัญญี'
@@ -3768,8 +3582,7 @@ export async function upsertWardMemberPresence(
       .slice(0, 150) || 'เจ้าหน้าที่วิสัญญี';
   const rawPosition = typeof user?.position === 'string' ? user.position.trim() : '';
   const cleanPosition = rawPosition ? rawPosition.slice(0, 150) : undefined;
-  const rawAvatar =
-    user?.avatarUrl !== undefined ? user.avatarUrl : user?.avatar ?? storedLine?.pictureUrl;
+  const rawAvatar = user?.avatarUrl !== undefined ? user.avatarUrl : user?.avatar;
   const cleanAvatar =
     typeof rawAvatar === 'string' && rawAvatar.trim() && rawAvatar.length <= 490000
       ? rawAvatar.trim()
@@ -3782,8 +3595,7 @@ export async function upsertWardMemberPresence(
       email: null,
       avatarUrl: cleanAvatar,
       firebaseUid: fbUser.uid,
-      authProvider: isLineAccount ? 'line' : 'google',
-      ...(isLineAccount ? { lineUserId: safeUid } : {}),
+      authProvider: 'google',
       isOnline,
       updatedAt: nowIso,
     });
@@ -3816,8 +3628,7 @@ export async function upsertWardMemberPresence(
     }
 
     const isOwnerOrPersonal =
-      (!isLineAccount &&
-        (fbUser.email || '').toLowerCase().trim() === WARD_OWNER_BOOTSTRAP_EMAIL) ||
+      (fbUser.email || '').toLowerCase().trim() === WARD_OWNER_BOOTSTRAP_EMAIL ||
       isPersonalScopeId(resolved);
     const initialRole: WardMemberRole = isOwnerOrPersonal ? 'admin' : 'staff';
 
@@ -3830,8 +3641,7 @@ export async function upsertWardMemberPresence(
       email: null,
       avatarUrl: cleanAvatar,
       firebaseUid: fbUser.uid,
-      authProvider: isLineAccount ? 'line' : 'google',
-      ...(isLineAccount ? { lineUserId: safeUid } : {}),
+      authProvider: 'google',
       isOnline,
       updatedAt: nowIso,
     });
@@ -3854,7 +3664,7 @@ export async function markWardMemberOffline(
   const fbUser = auth.currentUser;
   if (!isAuthorizedMemberSession(fbUser) || !fbUser) return false;
   const resolved = resolveWardId(wardId);
-  const safeUid = normalizeFirestoreDocId(uid || resolveCanonicalUid(fbUser.uid), 'usr');
+  const safeUid = normalizeFirestoreDocId(uid || fbUser.uid, 'usr');
   if (!resolved || !safeUid) return false;
 
   const memberRef = doc(db, 'wards', resolved, 'members', safeUid);
@@ -3924,10 +3734,7 @@ export async function saveWardMemberRole(
       email: null,
       avatarUrl,
       ...(typeof existingData?.firebaseUid === 'string' ? { firebaseUid: existingData.firebaseUid } : {}),
-      ...(typeof existingData?.lineUserId === 'string' ? { lineUserId: existingData.lineUserId } : {}),
-      ...(existingData?.authProvider === 'line' || existingData?.authProvider === 'google'
-        ? { authProvider: existingData.authProvider }
-        : {}),
+      authProvider: 'google',
       updatedAt: nowIso,
     };
     await setDoc(memberRef, sanitizeForFirestore(payload), { merge: true });
@@ -3967,9 +3774,8 @@ export function subscribeWardMemberDoc(
           position: typeof data.position === 'string' ? data.position : undefined,
           email: typeof data.email === 'string' ? data.email : null,
           avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : null,
-          lineUserId: typeof data.lineUserId === 'string' ? data.lineUserId : undefined,
           firebaseUid: typeof data.firebaseUid === 'string' ? data.firebaseUid : undefined,
-          authProvider: data.authProvider === 'line' ? 'line' : data.authProvider === 'google' ? 'google' : undefined,
+          authProvider: data.authProvider === 'google' ? 'google' : undefined,
           isOnline: typeof data.isOnline === 'boolean' ? data.isOnline : undefined,
           lastSeen: data.lastSeen ?? data.updatedAt,
           updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
@@ -4012,9 +3818,8 @@ export function subscribeWardMembers(
             position: typeof data.position === 'string' ? data.position : undefined,
             email: typeof data.email === 'string' ? data.email : null,
             avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : null,
-            lineUserId: typeof data.lineUserId === 'string' ? data.lineUserId : undefined,
             firebaseUid: typeof data.firebaseUid === 'string' ? data.firebaseUid : undefined,
-            authProvider: data.authProvider === 'line' ? 'line' : data.authProvider === 'google' ? 'google' : undefined,
+            authProvider: data.authProvider === 'google' ? 'google' : undefined,
             isOnline: typeof data.isOnline === 'boolean' ? data.isOnline : undefined,
             lastSeen: data.lastSeen ?? data.updatedAt,
             updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,

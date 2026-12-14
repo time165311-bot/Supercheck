@@ -17,10 +17,8 @@ export interface User {
   last: string;
   avatar?: string;
   avatarUrl?: string | null;
-  lineUserId?: string;
-  pictureUrl?: string;
   firebaseUid?: string;
-  authProvider?: 'google' | 'line';
+  authProvider?: 'google';
   joinedWards?: WardChannel[];
   ringColor?: string;
 }
@@ -42,9 +40,8 @@ export interface WardMemberRecord {
   position?: string;
   email?: string | null;
   avatarUrl?: string | null;
-  lineUserId?: string;
   firebaseUid?: string;
-  authProvider?: 'google' | 'line';
+  authProvider?: 'google';
   isOnline?: boolean;
   lastSeen?: unknown;
   updatedAt?: string;

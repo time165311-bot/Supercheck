@@ -380,7 +380,6 @@ export default function App() {
 
   const {
     firebaseUser,
-    lineProfile,
     firestoreProfile,
     authReady,
     isAuthenticated,
@@ -393,7 +392,6 @@ export default function App() {
     authError,
     confirmWorkspaceSetup,
     signInWithGoogle,
-    signInWithLine,
     signOut,
     fetchAdminPasscodeStatus,
     setupMasterPasscode,
@@ -4584,12 +4582,10 @@ export default function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         firebaseUser={firebaseUser}
-        lineProfile={lineProfile}
         savedProfile={firestoreProfile}
         authReady={authReady}
         isAdmin={isAdmin}
         onGoogleSignIn={signInWithGoogle}
-        onLineSignIn={signInWithLine}
         onConfirmWorkspace={handleConfirmWorkspace}
         onSwitchGoogleAccount={signOut}
         authLoading={authLoading}

@@ -51,7 +51,6 @@ import {
   saveWardMemberRole,
   getIsQuotaExceeded,
   resolveCanonicalUid,
-  getStoredLineProfile,
   isAuthorizedMemberSession,
 } from '../services/firebase';
 import { getChannelStorageKeys } from '../utils/helpers';
@@ -313,7 +312,6 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const initialCanonicalUid = isAuthorizedMemberSession(auth.currentUser)
     ? resolveCanonicalUid(auth.currentUser?.uid) || null
     : null;
-  const initialLineProfile = getStoredLineProfile();
   const [currentAuthUid, setCurrentAuthUid] = useState<string | null>(initialCanonicalUid);
 
   // Strict UID-isolated personal operator profile (loaded from Firestore / UID-scoped cache)
@@ -325,7 +323,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return (
       cached?.displayName ||
       cached?.name ||
-      (auth.currentUser?.isAnonymous ? initialLineProfile?.displayName : auth.currentUser?.displayName) ||
+      auth.currentUser?.displayName ||
       ''
     );
   });
@@ -503,11 +501,10 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     };
   }, [flushLocalStoragePersist, flushPendingRemotePatch]);
 
-  // Sync DataContext strictly with canonical Firebase/LINE UID transitions
+  // Sync DataContext strictly with canonical Firebase UID transitions
   useEffect(() => {
     const applyAuthUser = (fbUser: import('firebase/auth').User | null) => {
       const validSession = isAuthorizedMemberSession(fbUser);
-      const line = getStoredLineProfile();
       const uid = validSession ? resolveCanonicalUid(fbUser?.uid) || null : null;
       setCurrentAuthUid(uid);
       if (!uid) {
@@ -525,9 +522,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setChannels(uidWards);
 
       const fallbackDisplayName =
-        (fbUser?.isAnonymous ? line?.displayName : fbUser?.displayName) ||
-        fbUser?.email?.split('@')[0] ||
-        '';
+        fbUser?.displayName || fbUser?.email?.split('@')[0] || '';
 
       const cached = getCachedUserProfileForUid(uid);
       if (cached) {
@@ -547,18 +542,8 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     };
 
     const unsubscribe = onAuthStateChanged(auth, applyAuthUser);
-    const onLineAuthUpdated = () => {
-      applyAuthUser(auth.currentUser);
-    };
-    if (typeof window !== 'undefined') {
-      window.addEventListener('line_auth_updated', onLineAuthUpdated);
-    }
-
     return () => {
       unsubscribe();
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('line_auth_updated', onLineAuthUpdated);
-      }
     };
   }, []);
 
@@ -1420,7 +1405,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (uid) {
         await saveWardMemberRole(targetCode, uid, 'admin', {
           displayName:
-            userName || getStoredLineProfile()?.displayName || auth.currentUser?.displayName || 'Admin',
+            userName || auth.currentUser?.displayName || 'Admin',
           email: null,
           avatarUrl: userProfile?.avatarUrl ?? userProfile?.avatar ?? null,
         }).catch(() => false);
@@ -2422,9 +2407,8 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       currentAuthUid ||
       (isAuthorizedMemberSession(auth.currentUser) ? resolveCanonicalUid(auth.currentUser?.uid) : '') ||
       '';
-    const storedLine = auth.currentUser?.isAnonymous ? getStoredLineProfile() : null;
     const trimmedName =
-      name.trim() || storedLine?.displayName || auth.currentUser?.displayName || 'เจ้าหน้าที่วิสัญญี';
+      name.trim() || auth.currentUser?.displayName || 'เจ้าหน้าที่วิสัญญี';
     const trimmedPos = position.trim() || 'พยาบาลวิสัญญี';
     const nextAvatar = avatar !== undefined ? avatar : userProfile?.avatarUrl ?? userProfile?.avatar ?? null;
 
@@ -2432,15 +2416,8 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       ...(userProfile || {
         id: uid || 'local_operator',
         uid: uid || undefined,
-        ...(storedLine?.userId
-          ? {
-              lineUserId: storedLine.userId,
-              authProvider: 'line' as const,
-            }
-          : {
-              email: auth.currentUser?.email || undefined,
-              authProvider: 'google' as const,
-            }),
+        email: auth.currentUser?.email || undefined,
+        authProvider: 'google' as const,
         firebaseUid: auth.currentUser?.uid,
         username: (auth.currentUser?.email || uid || 'staff').split('@')[0],
         role: 'user',
@@ -2540,11 +2517,10 @@ export const useDataContext = (): DataContextType => {
       ? resolveCanonicalUid(auth.currentUser?.uid)
       : '';
     const cached = uid ? getCachedUserProfileForUid(uid) : null;
-    const line = getStoredLineProfile();
     const fallbackName =
       cached?.displayName ||
       cached?.name ||
-      (auth.currentUser?.isAnonymous ? line?.displayName : auth.currentUser?.displayName) ||
+      auth.currentUser?.displayName ||
       '';
     const fallbackPos = cached?.position || 'พยาบาลวิสัญญี';
     return {
