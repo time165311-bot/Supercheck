@@ -26,41 +26,7 @@ import {
 } from '../utils/wardUtils';
 import { compressImageForFirestore } from '../utils/helpers';
 import { AnimatedModal } from './AnimatedModal';
-
-const PRESET_AVATARS = [
-  {
-    label: 'แพทย์',
-    url: 'https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&w=200&q=80',
-  },
-  {
-    label: 'พยาบาล',
-    url: 'https://images.unsplash.com/photo-1576765608535-5f04d1e3f289?auto=format&fit=crop&w=200&q=80',
-  },
-  {
-    label: 'ผ่าตัด',
-    url: 'https://images.unsplash.com/photo-1551076805-e1869033e561?auto=format&fit=crop&w=200&q=80',
-  },
-  {
-    label: 'สเตทโทสโคป',
-    url: 'https://images.unsplash.com/photo-1584982751601-97dcc096659c?auto=format&fit=crop&w=200&q=80',
-  },
-  {
-    label: 'พยาบาลหญิง',
-    url: 'https://images.unsplash.com/photo-1559839734-2b71ea197ec2?auto=format&fit=crop&w=200&q=80',
-  },
-  {
-    label: 'เครื่องมือ',
-    url: 'https://images.unsplash.com/photo-1583912267670-6575ad472688?auto=format&fit=crop&w=200&q=80',
-  },
-  {
-    label: 'ดมยา',
-    url: 'https://images.unsplash.com/photo-1516549655169-df83a0774514?auto=format&fit=crop&w=200&q=80',
-  },
-  {
-    label: 'ไซริงค์',
-    url: 'https://images.unsplash.com/photo-1584017911766-d451b3d0e843?auto=format&fit=crop&w=200&q=80',
-  },
-];
+import { PRESET_AVATARS } from '../utils/presetAvatars';
 
 const POSITION_OPTIONS = [
   'พยาบาลวิสัญญี',
@@ -169,7 +135,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const savedSig = currentUser?.signatureDataUrl ?? currentUser?.signature ?? '';
 
     setTempName(activeName);
-    setTempPosition(POSITION_OPTIONS.includes(activePos) ? activePos : 'พยาบาลวิสัญญี');
+    setTempPosition(activePos || 'พยาบาลวิสัญญี');
     setAvatar(initialAvatar || '');
     setSignature(savedSig || '');
     setShowAvatarPicker(false);
@@ -200,8 +166,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       void fetchUserProfileFromFirebase(uid).then((fsProfile) => {
         if (cancelled || !fsProfile?.exists) return;
         if (fsProfile.displayName) setTempName(fsProfile.displayName);
-        if (fsProfile.position && POSITION_OPTIONS.includes(fsProfile.position)) {
-          setTempPosition(fsProfile.position);
+        if (fsProfile.position && fsProfile.position.trim()) {
+          setTempPosition(fsProfile.position.trim());
         }
         setAvatar(fsProfile.avatarUrl || '');
         const remoteSig = fsProfile.signatureDataUrl || '';
@@ -514,12 +480,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       onClose={onClose}
       zIndexClass="z-[60]"
       backdropClassName="items-center justify-center p-3 sm:p-4 bg-black/55 leading-normal"
-      panelClassName="w-full max-w-md flex flex-col rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+      panelClassName="w-full max-w-md flex flex-col rounded-2xl bg-white dark:bg-[#18191b] text-neutral-900 dark:text-[#E3E3E3] border border-neutral-200 dark:border-white/10 shadow-2xl overflow-hidden"
       asForm
       onSubmit={handleSaveAll}
     >
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between shrink-0">
+        <div className="px-5 py-3.5 border-b border-neutral-200 dark:border-white/[0.08] bg-white dark:bg-[#18191b] flex items-center justify-between shrink-0">
           <h2 className="text-base font-bold tracking-tight">โปรไฟล์ผู้ใช้งาน</h2>
           <button
             type="button"
@@ -527,7 +493,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               e.stopPropagation();
               onClose();
             }}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-700 dark:text-[#8E918F] dark:hover:text-[#E3E3E3] hover:bg-neutral-100 dark:hover:bg-[#25262A] transition cursor-pointer"
             aria-label="ปิด"
           >
             <X className="w-4 h-4" />
@@ -535,7 +501,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Body - Fits on a single screen without scrolling */}
-        <div className="flex-1 px-5 py-2 text-xs overflow-y-auto bg-white dark:bg-slate-900">
+        <div className="flex-1 px-5 py-2 text-xs overflow-y-auto bg-white dark:bg-[#18191b]">
           {notice && (
             <div className="my-2 px-3 py-2 rounded-lg text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10">
               {notice}
@@ -670,7 +636,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={handleApplyCrop}
-                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] text-xs font-semibold flex items-center gap-1 cursor-pointer"
                     >
                       <Check className="w-3.5 h-3.5" />
                       <span>ใช้รูปนี้</span>
@@ -769,8 +735,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onClick={() => setTempPosition(opt)}
                     className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition cursor-pointer ${
                       active
-                        ? 'bg-blue-600 text-white font-semibold shadow-2xs'
-                        : 'bg-gray-100 dark:bg-white/10 text-slate-700 dark:text-[#C4C7C5] hover:bg-gray-200 dark:hover:bg-white/15'
+                        ? 'bg-neutral-900 dark:bg-[#282A2C] dark:border dark:border-white/20 text-white dark:text-[#E3E3E3] font-semibold'
+                        : 'bg-neutral-100 dark:bg-white/[0.06] text-neutral-700 dark:text-[#C4C7C5] hover:bg-neutral-200 dark:hover:bg-white/[0.1]'
                     }`}
                   >
                     {opt}
@@ -778,12 +744,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 );
               })}
             </div>
+            <input
+              type="text"
+              value={tempPosition}
+              onChange={(e) => setTempPosition(e.target.value)}
+              placeholder="หรือพิมพ์ตำแหน่งงานเอง..."
+              className="w-full px-3 py-2 rounded-xl bg-transparent border border-neutral-200 dark:border-white/10 text-xs font-medium outline-none focus:border-neutral-500 dark:focus:border-white/30 transition"
+            />
           </div>
 
           {/* Section 3: ลายเซ็นดิจิทัล A4 */}
           <div className="py-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-semibold text-slate-500 dark:text-[#8E918F]">
+              <label className="text-xs font-semibold text-neutral-500 dark:text-[#8E918F]">
                 ลายเซ็นดิจิทัล A4
               </label>
 
@@ -791,26 +764,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setPenColor('#000000')}
-                  className={`w-4 h-4 rounded-full bg-black border border-slate-300 dark:border-white/40 transition cursor-pointer ${
-                    penColor === '#000000' ? 'ring-2 ring-offset-1 ring-blue-500 dark:ring-offset-[#131314]' : 'opacity-65'
+                  className={`w-4 h-4 rounded-full bg-black border border-neutral-300 dark:border-white/40 transition cursor-pointer ${
+                    penColor === '#000000' ? 'ring-2 ring-offset-1 ring-neutral-700 dark:ring-neutral-300 dark:ring-offset-[#131314]' : 'opacity-60'
                   }`}
                   title="หมึกสีดำ"
                 />
                 <button
                   type="button"
                   onClick={() => setPenColor('#002B49')}
-                  className={`w-4 h-4 rounded-full bg-[#002B49] border border-slate-300 dark:border-white/40 transition cursor-pointer ${
-                    penColor === '#002B49' ? 'ring-2 ring-offset-1 ring-blue-500 dark:ring-offset-[#131314]' : 'opacity-65'
+                  className={`w-4 h-4 rounded-full bg-[#002B49] border border-neutral-300 dark:border-white/40 transition cursor-pointer ${
+                    penColor === '#002B49' ? 'ring-2 ring-offset-1 ring-neutral-700 dark:ring-neutral-300 dark:ring-offset-[#131314]' : 'opacity-60'
                   }`}
                   title="หมึกสีน้ำเงิน"
                 />
 
-                <span className="h-3.5 w-px bg-gray-200 dark:bg-white/10" />
+                <span className="h-3.5 w-px bg-neutral-200 dark:bg-white/10" />
 
                 <button
                   type="button"
                   onClick={handleClearSignaturePad}
-                  className="text-xs text-slate-500 hover:text-slate-800 dark:text-[#8E918F] dark:hover:text-white flex items-center gap-1 cursor-pointer"
+                  className="text-xs text-neutral-500 hover:text-neutral-900 dark:text-[#8E918F] dark:hover:text-white flex items-center gap-1 cursor-pointer"
                 >
                   <Eraser className="w-3.5 h-3.5" />
                   <span>ล้าง</span>
@@ -826,7 +799,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => signFileRef.current?.click()}
-                  className="text-xs text-blue-600 dark:text-[#A8C7FA] hover:underline flex items-center gap-1 cursor-pointer"
+                  className="text-xs text-neutral-700 dark:text-[#E3E3E3] hover:underline flex items-center gap-1 cursor-pointer font-medium"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>อัปโหลดรูป</span>
@@ -834,7 +807,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
 
-            <div className="rounded-xl bg-white dark:bg-zinc-100 border border-gray-200 dark:border-zinc-300 overflow-hidden shadow-2xs">
+            <div className="relative rounded-xl keep-white-surface bg-[#F8F8F6] border border-neutral-200 dark:border-white/20 overflow-hidden shadow-xs">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute left-5 right-5 bottom-5 border-b border-dashed border-neutral-300"
+              />
               <canvas
                 ref={signCanvasRef}
                 width={420}
@@ -846,14 +823,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onTouchStart={handleStartSign}
                 onTouchMove={handleDrawSign}
                 onTouchEnd={handleEndSign}
-                className="w-full h-24 touch-none cursor-crosshair block bg-white dark:bg-zinc-100"
+                className="relative z-10 w-full h-24 touch-none cursor-crosshair block bg-transparent"
               />
             </div>
           </div>
         </div>
 
         {/* Section 4: ปุ่มด้านล่างสุด [ออกจากระบบ] & [บันทึก] */}
-        <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between shrink-0">
+        <div className="px-5 py-3 border-t border-neutral-200 dark:border-white/[0.08] bg-white dark:bg-[#18191b] flex items-center justify-between shrink-0">
           {onLogout ? (
             <button
               type="button"
@@ -873,7 +850,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <button
             type="submit"
             disabled={isSavingProfile}
-            className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+            className="px-5 py-2 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] text-xs font-semibold transition cursor-pointer disabled:opacity-50"
           >
             {isSavingProfile ? 'กำลังบันทึก...' : 'บันทึก'}
           </button>

@@ -16,7 +16,7 @@ interface BottomBarProps {
   canExportSheets?: boolean;
 }
 
-export const BottomBar: React.FC<BottomBarProps> = ({
+export const BottomBar: React.FC<BottomBarProps> = React.memo(({
   currentView,
   theme = 'dark',
   onNavigate,
@@ -35,19 +35,19 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   return (
     <nav
       aria-hidden={!isVisible}
-      className={`fixed bottom-4 left-0 right-0 z-40 px-2.5 sm:px-3 pointer-events-none flex justify-center md:hidden transition-opacity duration-200 ${
+      className={`fixed bottom-4 left-0 right-0 z-40 px-2.5 sm:px-3 pointer-events-none flex justify-center md:hidden ${
         isVisible ? 'opacity-100' : 'opacity-0'
       }`}
       style={{
         paddingBottom: 'env(safe-area-inset-bottom, 0px)',
         willChange: 'transform, opacity',
         transform: isVisible ? 'translate3d(0, 0, 0)' : 'translate3d(0, calc(100% + 28px), 0)',
-        transition: 'transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease',
+        transition: 'transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.16s ease',
       }}
     >
       {/* ตัวแถบ Navigator หลัก: ทึบแสง 100%, โค้งมน 3xl, แบ่ง 5 ช่องเท่ากัน */}
       <div
-        className={`${isVisible ? 'pointer-events-auto' : 'pointer-events-none'} w-full max-w-md shadow-lg rounded-3xl px-2 py-2 flex items-center justify-between border transition-colors duration-200 ${
+        className={`${isVisible ? 'pointer-events-auto' : 'pointer-events-none'} w-full max-w-md shadow-lg rounded-2xl px-1.5 py-1.5 flex items-center justify-between border transition-colors duration-200 ${
           isDark
             ? 'bg-[#1E1F20] border-white/10 text-[#E3E3E3]'
             : 'bg-white border-slate-200 text-slate-800'
@@ -57,77 +57,91 @@ export const BottomBar: React.FC<BottomBarProps> = ({
         <button
           onClick={() => onNavigate('home')}
           type="button"
-          className={`flex-1 flex items-center justify-center py-2 transition-colors cursor-pointer active:scale-95 ${
+          aria-label="หน้าหลัก"
+          className={`flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[44px] rounded-xl transition-colors cursor-pointer active:scale-95 ${
             currentView === 'home' && !isDrawerOpen
-              ? 'text-blue-600'
+              ? isDark
+                ? 'text-[#A8C7FA] bg-white/5'
+                : 'text-blue-600 bg-blue-50/70'
               : isDark
               ? 'text-slate-400 hover:text-white'
-              : 'text-slate-500 hover:text-slate-700'
+              : 'text-slate-500 hover:text-slate-800'
           }`}
           title="หน้าหลัก"
         >
-          <Home className="w-5 h-5 sm:w-6 sm:h-6" />
+          <Home className="w-5 h-5" />
+          <span className="text-[11px] font-semibold leading-none whitespace-nowrap">หน้าหลัก</span>
         </button>
 
         {/* 2. รายงาน */}
         <button
           onClick={onOpenReport}
           type="button"
-          className={`flex-1 flex items-center justify-center py-2 transition-colors cursor-pointer active:scale-95 ${
-            isDark ? 'text-slate-400 hover:text-white' : 'text-slate-500 hover:text-slate-700'
+          aria-label="รายงาน"
+          className={`flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[44px] rounded-xl transition-colors cursor-pointer active:scale-95 ${
+            isDark ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900'
           }`}
           title="รายงาน"
         >
-          <FileText className="w-5 h-5 sm:w-6 sm:h-6" />
+          <FileText className="w-5 h-5" />
+          <span className="text-[11px] font-semibold leading-none whitespace-nowrap">รายงาน</span>
         </button>
 
-        {/* 3. ปุ่มสแกนอัจฉริยะตรงกลาง */}
+        {/* 3. ปุ่มสแกนตรงกลาง */}
         <div className="flex-1 flex items-center justify-center">
           <button
             onClick={onOpenBarcodeScanner}
             type="button"
-            className="w-12 h-12 rounded-full bg-gradient-to-tr from-blue-600 via-indigo-500 to-teal-400 text-white flex items-center justify-center shadow-lg shadow-blue-500/25 active:scale-90 active:opacity-90 transition-transform cursor-pointer"
-            title="สแกนอัจฉริยะ"
+            aria-label="สแกนบาร์โค้ด"
+            className="w-12 h-12 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white flex flex-col items-center justify-center shadow-md active:scale-95 transition-colors cursor-pointer"
+            title="สแกนบาร์โค้ด"
           >
-            <Barcode className="w-6 h-6 text-white shrink-0" />
+            <Barcode className="w-5 h-5 text-white shrink-0" />
+            <span className="text-[10px] font-bold leading-none mt-0.5">สแกน</span>
           </button>
         </div>
 
-        {/* 4. ชีต (เปิด Google Sheets จริงในแท็บใหม่ทันทีหากมี URL หรือเปิดตั้งค่าหากยังไม่มี — ล็อกเมื่อ Admin ปิดสิทธิ์) */}
+        {/* 4. ชีต */}
         {!canExportSheets ? (
           <button
             type="button"
             disabled
             aria-disabled="true"
-            className={`flex-1 flex items-center justify-center py-2 opacity-30 cursor-not-allowed ${
+            aria-label="ชีต (ถูกจำกัดสิทธิ์)"
+            className={`flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[44px] rounded-xl opacity-35 cursor-not-allowed ${
               isDark ? 'text-slate-500' : 'text-slate-400'
             }`}
             title="ผู้ดูแลระบบจำกัดสิทธิ์การใช้ Google Sheets"
           >
-            <FileSpreadsheet className="w-5 h-5 sm:w-6 sm:h-6" />
+            <FileSpreadsheet className="w-5 h-5" />
+            <span className="text-[11px] font-semibold leading-none whitespace-nowrap">ชีต</span>
           </button>
         ) : trimmedSheetUrl ? (
           <a
             href={trimmedSheetUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className={`flex-1 flex items-center justify-center py-2 transition-colors cursor-pointer active:scale-95 ${
-              isDark ? 'text-slate-400 hover:text-white' : 'text-slate-500 hover:text-slate-700'
+            aria-label="เปิด Google Sheets"
+            className={`flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[44px] rounded-xl transition-colors cursor-pointer active:scale-95 ${
+              isDark ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900'
             }`}
             title="เปิด Google Sheets"
           >
-            <FileSpreadsheet className="w-5 h-5 sm:w-6 sm:h-6" />
+            <FileSpreadsheet className="w-5 h-5" />
+            <span className="text-[11px] font-semibold leading-none whitespace-nowrap">ชีต</span>
           </a>
         ) : (
           <button
             onClick={onOpenGoogleSheet}
             type="button"
-            className={`flex-1 flex items-center justify-center py-2 transition-colors cursor-pointer active:scale-95 ${
-              isDark ? 'text-slate-400 hover:text-white' : 'text-slate-500 hover:text-slate-700'
+            aria-label="ตั้งค่า Google Sheets"
+            className={`flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[44px] rounded-xl transition-colors cursor-pointer active:scale-95 ${
+              isDark ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900'
             }`}
             title="ตั้งค่า Google Sheets"
           >
-            <FileSpreadsheet className="w-5 h-5 sm:w-6 sm:h-6" />
+            <FileSpreadsheet className="w-5 h-5" />
+            <span className="text-[11px] font-semibold leading-none whitespace-nowrap">ชีต</span>
           </button>
         )}
 
@@ -135,18 +149,22 @@ export const BottomBar: React.FC<BottomBarProps> = ({
         <button
           onClick={onOpenDrawer}
           type="button"
-          className={`flex-1 flex items-center justify-center py-2 transition-colors cursor-pointer active:scale-95 ${
+          aria-label="เปิดเมนู"
+          className={`flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[44px] rounded-xl transition-colors cursor-pointer active:scale-95 ${
             isDrawerOpen
-              ? 'text-blue-600'
+              ? isDark
+                ? 'text-[#A8C7FA] bg-white/5'
+                : 'text-blue-600 bg-blue-50/70'
               : isDark
-              ? 'text-slate-400 hover:text-white'
-              : 'text-slate-500 hover:text-slate-700'
+              ? 'text-slate-300 hover:text-white'
+              : 'text-slate-600 hover:text-slate-900'
           }`}
           title="เปิดเมนู"
         >
-          <Menu className="w-5 h-5 sm:w-6 sm:h-6" />
+          <Menu className="w-5 h-5" />
+          <span className="text-[11px] font-semibold leading-none whitespace-nowrap">เมนู</span>
         </button>
       </div>
     </nav>
   );
-};
+});

@@ -1,6 +1,7 @@
 import React from 'react';
 import { OfficialReportItemRow, formatAcquiredDate, formatThaiDate, formatRealQuantity } from './OfficialReportModal';
 import { User } from '../types';
+import { escapeHtml } from '../utils/safeUtils';
 
 // [PERMANENT LOCK]: Hardcoded 30 items to prevent empty tables forever
 export const FALLBACK_EQUIPMENT_ROWS: OfficialReportItemRow[] = [
@@ -138,7 +139,7 @@ export const EquipmentReportPreview: React.FC<EquipmentReportPreviewProps> = Rea
     return hasData ? items : FALLBACK_EQUIPMENT_ROWS;
   }, [items]);
 
-  const rawInspector = (inspector || currentUser?.displayName || currentUser?.name || 'สาธิต').trim();
+  const rawInspector = (inspector || currentUser?.displayName || currentUser?.name || '-').trim();
 
   return (
     <div
@@ -229,7 +230,7 @@ export function generateEquipmentPrintHtml(
     currentUser = null,
   } = options;
 
-  const rawPrintInspector = (inspector || currentUser?.displayName || currentUser?.name || 'สาธิต').trim();
+  const rawPrintInspector = (inspector || currentUser?.displayName || currentUser?.name || '-').trim();
 
   const rowsHtml = effectivePrintItems
     .map((item, idx) => {
@@ -238,16 +239,16 @@ export function generateEquipmentPrintHtml(
       return `
         <tr>
           <td style="text-align: center; border: 1px solid #000;">${idx + 1}</td>
-          <td style="text-align: center; border: 1px solid #000; font-family: monospace; font-size: 9pt;">${item.code || '-'}</td>
-          <td style="text-align: center; border: 1px solid #000; font-family: monospace; font-size: 9pt;">${item.sap || '-'}</td>
-          <td style="text-align: left; border: 1px solid #000; padding-left: 5px;">${item.name || '-'}</td>
-          <td style="text-align: left; border: 1px solid #000; padding-left: 5px; font-size: 9pt;">${item.spec || '-'}</td>
-          <td style="text-align: center; border: 1px solid #000; font-size: 9pt;">${item.source || '-'}</td>
-          <td style="text-align: center; border: 1px solid #000; font-size: 9pt;">${formatAcquiredDate(item.date)}</td>
-          <td style="text-align: center; border: 1px solid #000; white-space: nowrap;">${item.unitText || item.qty || '1'}</td>
-          <td style="text-align: center; border: 1px solid #000;">${item.tax || '7'}</td>
-          <td style="text-align: left; border: 1px solid #000; padding-left: 5px; font-weight: 500;">${item.price ? `${item.price} บาท` : '-'}</td>
-          <td style="text-align: left; border: 1px solid #000; padding-left: 5px; font-size: 9pt;">${item.location || '-'}</td>
+          <td style="text-align: center; border: 1px solid #000; font-family: monospace; font-size: 9pt;">${escapeHtml(item.code || '-')}</td>
+          <td style="text-align: center; border: 1px solid #000; font-family: monospace; font-size: 9pt;">${escapeHtml(item.sap || '-')}</td>
+          <td style="text-align: left; border: 1px solid #000; padding-left: 5px;">${escapeHtml(item.name || '-')}</td>
+          <td style="text-align: left; border: 1px solid #000; padding-left: 5px; font-size: 9pt;">${escapeHtml(item.spec || '-')}</td>
+          <td style="text-align: center; border: 1px solid #000; font-size: 9pt;">${escapeHtml(item.source || '-')}</td>
+          <td style="text-align: center; border: 1px solid #000; font-size: 9pt;">${escapeHtml(formatAcquiredDate(item.date))}</td>
+          <td style="text-align: center; border: 1px solid #000; white-space: nowrap;">${escapeHtml(item.unitText || item.qty || '1')}</td>
+          <td style="text-align: center; border: 1px solid #000;">${escapeHtml(item.tax || '7')}</td>
+          <td style="text-align: left; border: 1px solid #000; padding-left: 5px; font-weight: 500;">${item.price ? `${escapeHtml(item.price)} บาท` : '-'}</td>
+          <td style="text-align: left; border: 1px solid #000; padding-left: 5px; font-size: 9pt;">${escapeHtml(item.location || '-')}</td>
           <td style="text-align: center; border: 1px solid #000; font-weight: bold; color: #15803d; font-size: 13pt;">${isUsable ? '✓' : ''}</td>
           <td style="text-align: center; border: 1px solid #000; font-weight: bold; color: #b91c1c; font-size: 13pt;">${isUnusable ? '✓' : ''}</td>
           <td style="text-align: center; border: 1px solid #000; font-weight: bold; color: #b45309; font-size: 13pt;">${isNotFound ? '✓' : ''}</td>
@@ -261,7 +262,7 @@ export function generateEquipmentPrintHtml(
     <html>
       <head>
         <meta charset="utf-8" />
-        <title>${mainDocHeading}</title>
+        <title>${escapeHtml(mainDocHeading)}</title>
         <style>
           @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;600;700&display=swap');
           @page { size: A4 ${orientation}; margin: 10mm; }
@@ -272,21 +273,22 @@ export function generateEquipmentPrintHtml(
           .meta-header { display: flex; justify-content: space-between; align-items: center; font-size: 11pt; font-weight: 600; margin-bottom: 8px; }
           table { width: 100%; border-collapse: collapse; font-size: 10.5pt; }
           thead { display: table-header-group !important; }
-          tr { page-break-inside: avoid !important; }
+          tr { page-break-inside: avoid !important; break-inside: avoid !important; }
           th, td { border: 1px solid #000; padding: 5px 4px; vertical-align: middle; }
           th { background-color: #f1f5f9; font-weight: bold; text-align: center; }
+          .ha-print-footer { margin-top: 8px; display: flex; justify-content: space-between; font-size: 9pt; color: #475569; }
         </style>
       </head>
       <body>
         <div class="title-area">
-          <h2>${mainDocHeading}</h2>
-          <p>ณ วันที่ ${formatThaiDate(date) || '1 พฤศจิกายน 2569'}</p>
+          <h2>${escapeHtml(mainDocHeading)}</h2>
+          <p>ณ วันที่ ${escapeHtml(formatThaiDate(date) || '1 พฤศจิกายน 2569')}</p>
         </div>
         <div class="meta-header">
-          <div><strong>${clinicName}</strong></div>
+          <div><strong>${escapeHtml(clinicName)}</strong></div>
           <div>
-            <span>วัน, เดือน, ปี ที่สำรวจ: ${formatThaiDate(date) || '1 พฤศจิกายน 2569'}</span>
-            <span style="margin-left: 18px;">ผู้ตรวจ: <strong>${rawPrintInspector}</strong></span>
+            <span>วัน, เดือน, ปี ที่สำรวจ: ${escapeHtml(formatThaiDate(date) || '1 พฤศจิกายน 2569')}</span>
+            <span style="margin-left: 18px;">ผู้ตรวจ: <strong>${escapeHtml(rawPrintInspector)}</strong></span>
           </div>
         </div>
         <table>
@@ -318,6 +320,10 @@ export function generateEquipmentPrintHtml(
             ${rowsHtml || '<tr><td colspan="14" style="text-align:center; padding: 20px;">ไม่มีข้อมูลรายการ</td></tr>'}
           </tbody>
         </table>
+        <div class="ha-print-footer">
+          <span>พิมพ์เอกสารเมื่อ: ${escapeHtml(new Date().toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }))}</span>
+          <span>ผู้พิมพ์/ผู้ตรวจ: ${escapeHtml(rawPrintInspector)}</span>
+        </div>
       </body>
     </html>
   `;

@@ -2,6 +2,7 @@ import React from 'react';
 import { FileText, X, Pencil } from 'lucide-react';
 import { EquipmentItem } from '../types';
 import { formatAnyExpDisplayBE } from '../utils/dateUtils';
+import { AnimatedModal } from './AnimatedModal';
 
 interface EquipmentDetailModalProps {
   isOpen: boolean;
@@ -22,7 +23,7 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
   onEdit,
   onZoomImage,
 }) => {
-  if (!isOpen || !item) return null;
+  if (!item) return null;
 
   const orderNo = item.orderNo || item.no || item.orderNumber || '-';
   const assetCode = item.assetCode || item.code || '-';
@@ -71,8 +72,14 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
   ];
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-      <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-lg max-h-[85vh] flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+    <AnimatedModal
+      isOpen={isOpen}
+      onClose={onClose}
+      zIndexClass="z-[1050]"
+      ariaLabel="รายละเอียดทะเบียนครุภัณฑ์"
+      backdropClassName="items-center justify-center p-4 bg-slate-900/65 backdrop-blur-[2px]"
+      panelClassName="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-lg max-h-[85dvh] flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden"
+    >
         {/* Header */}
         <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5">
@@ -89,8 +96,10 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
+            aria-label="ปิดหน้าต่าง"
             onClick={onClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -103,8 +112,10 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
               <img
                 src={item.img}
                 alt={item.name}
+                loading="lazy"
+                decoding="async"
                 onClick={() => onZoomImage?.(item.img!)}
-                className="max-h-48 rounded-2xl mx-auto object-cover cursor-pointer hover:opacity-90 transition border border-slate-200 dark:border-slate-700 shadow-sm"
+                className="max-h-48 rounded-2xl mx-auto object-cover cursor-pointer hover:opacity-90 transition-opacity border border-slate-200 dark:border-slate-700 shadow-sm"
                 title="คลิกเพื่อดูภาพขนาดใหญ่"
               />
               <span className="text-[10px] text-slate-400 mt-1 block">
@@ -136,7 +147,7 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
                 onClose();
                 onEdit(item);
               }}
-              className="px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-900 transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
             >
               <Pencil className="w-3.5 h-3.5" />
               <span>แก้ไขข้อมูล</span>
@@ -144,13 +155,13 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
           ) : <div />}
 
           <button
+            type="button"
             onClick={onClose}
-            className="px-5 py-2 rounded-xl text-xs font-semibold bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 transition active:scale-95 cursor-pointer"
+            className="px-5 py-2 rounded-xl text-xs font-semibold bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 tap-press cursor-pointer"
           >
             ปิดหน้าต่าง
           </button>
         </div>
-      </div>
-    </div>
+    </AnimatedModal>
   );
 };

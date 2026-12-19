@@ -9,6 +9,7 @@ import {
   Trash2,
   ChevronDown,
   ChevronUp,
+  CloudUpload,
   RotateCcw,
   FileText,
   Pencil,
@@ -21,7 +22,6 @@ import {
   Hash,
   Pin,
   Truck,
-  Sparkles,
   Loader2,
 } from 'lucide-react';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
@@ -29,11 +29,14 @@ import { createPortal } from 'react-dom';
 import { CheckItemState, ListConfig, EquipmentItem } from '../types';
 import { EditItemModal, SubExpField } from './EditItemModal';
 import { MinimalExpiryDatePicker, formatDisplayDmy } from './MinimalExpiryDatePicker';
+import { ItemContextMenu } from './ItemContextMenu';
+import { FloatingActionMenu } from './FloatingActionMenu';
 import { getWednesdaysInfoForMonth } from '../utils/wednesdayUtils';
 import { formatAnyExpDisplayBE, normalizeExpDateToIso } from '../utils/dateUtils';
 import { compressImageForFirestore } from '../utils/helpers';
 import { useHistoryLayer } from '../hooks/useNavigationHistory';
 import { DEFAULT_LISTS } from '../constants/initialData';
+import { generateSafeId } from '../utils/safeUtils';
 
 import {
   getItemSizes,
@@ -114,6 +117,8 @@ export interface EmergencyChecklistProps {
   }) => void;
   onDeleteItem?: (type: 'bag' | 'cart' | string, itemKey: string) => void;
   onEditItem?: (item: EquipmentItem) => void;
+  onSaveItemToDb?: (item: EquipmentItem) => Promise<boolean>;
+  onSaveAllToDb?: () => Promise<boolean>;
   weekDates: Record<number, string>;
   onWeekDatesChange: (dates: Record<number, string>) => void;
   onSaveByWeek?: (week: number, weekDates: Record<number, string>) => Promise<void> | void;
@@ -140,7 +145,7 @@ export interface EmergencyChecklistProps {
   actionsHost?: HTMLElement | null;
 }
 
-export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
+export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.memo(({
   type,
   title,
   subtitle,
@@ -154,6 +159,8 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
   onAddItem,
   onDeleteItem,
   onEditItem,
+  onSaveItemToDb,
+  onSaveAllToDb,
   weekDates,
   onWeekDatesChange,
   onSaveByWeek,
@@ -184,6 +191,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
   const [pendingBulkAction, setPendingBulkAction] = useState<null | 'clear_all' | 'clear_checks' | 'pass_5_weeks' | 'reset_bag_22' | 'reset_cart_44'>(null);
   const [isExecutingBulk, setIsExecutingBulk] = useState<boolean>(false);
   const [isLoadingCartStandard, setIsLoadingCartStandard] = useState<boolean>(false);
+  const [isSavingAllToDb, setIsSavingAllToDb] = useState<boolean>(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   const handleLoadCartStandard = async () => {
@@ -209,12 +217,17 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
   const [isOverflowMenuOpen, setIsOverflowMenuOpen] = useState<boolean>(false);
   const [editingExpItemKey, setEditingExpItemKey] = useState<string | null>(null);
   const [openItemMenuKey, setOpenItemMenuKey] = useState<string | null>(null);
+  const [menuAnchorEl, setMenuAnchorEl] = useState<HTMLElement | null>(null);
   const [selectedItemKey, setSelectedItemKey] = useState<string | null>(null);
   const [hoveredItemKey, setHoveredItemKey] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<'hover' | 'click'>('hover');
   const [isInspectorEditing, setIsInspectorEditing] = useState<boolean>(false);
   const [showInspectorDetails, setShowInspectorDetails] = useState<boolean>(false);
   const hoverIntentTimerRef = useRef<number | null>(null);
+
+  // Right Inspector Directional Slide-Swap Transition State
+  const [inspSlideDir, setInspSlideDir] = useState<'next' | 'prev'>('next');
+  const prevEntrySnapRef = useRef<{ item: any; idx: number } | null>(null);
   const [isUploadingDetailPhoto, setIsUploadingDetailPhoto] = useState<boolean>(false);
   const [inspectorName, setInspectorName] = useState<string>('');
   const [inspectorCategory, setInspectorCategory] = useState<string>('');
@@ -288,14 +301,8 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
       if (isOverflowMenuOpen && overflowMenuRef.current && !overflowMenuRef.current.contains(target)) {
         setIsOverflowMenuOpen(false);
       }
-      if (openItemMenuKey && !target.closest('[data-item-menu-root="true"]')) {
-        setOpenItemMenuKey(null);
-      }
       if (editingExpItemKey && !target.closest(`[data-exp-editor-key="${editingExpItemKey}"]`)) {
         setEditingExpItemKey(null);
-      }
-      if (hasExpandedSub && !target.closest('[data-subitems-key]') && !target.closest('[data-inspector-panel="true"]')) {
-        setExpandedMultiItems({});
       }
     };
     const handleKey = (e: KeyboardEvent) => {
@@ -342,20 +349,15 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
     }
   }, [totalWeeksInMonth, selectedWeek]);
 
-  // 🌟 Auto Current Date Detection 100% (in-memory only to prevent wasteful Firestore writes on view mount)
+  // Default only the active selected week to today (never stamp future unchecked weeks)
   const effectiveWeekDates = useMemo(() => {
     const todayStr = getDeviceTodayDateStr();
     const next: Record<number, string> = { ...(weekDates || {}) };
     if (!next[selectedWeek] || !next[selectedWeek].trim()) {
       next[selectedWeek] = todayStr;
     }
-    availableWeeks.forEach((wk) => {
-      if (!next[wk] || !next[wk].trim()) {
-        next[wk] = todayStr;
-      }
-    });
     return next;
-  }, [selectedWeek, availableWeeks, weekDates]);
+  }, [selectedWeek, weekDates]);
 
   const handleDateChange = (wk: number, dateVal: string) => {
     onWeekDatesChange({ ...effectiveWeekDates, [wk]: dateVal });
@@ -390,6 +392,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
   // Edit Item Modal State
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
   const [itemToEdit, setItemToEdit] = useState<EquipmentItem | null>(null);
+  const [contextMenuState, setContextMenuState] = useState<{ x: number; y: number; item: any } | null>(null);
 
   const handleOpenEditModal = (item: EquipmentItem) => {
     const key = (item as any).itemKey || item.id;
@@ -602,6 +605,17 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
   // Sync Right Inspector Edit Form whenever selected item or its persisted metadata updates
   const activeSelItem = activeSelectedEntry?.item || null;
   const activeSelCheckExp = activeSelItem ? checks[activeSelItem.itemKey]?.exp : undefined;
+
+  // Directional horizontal slide transition when switching inspected equipment item
+  useEffect(() => {
+    if (!activeSelectedEntry) return;
+    const prevSnap = prevEntrySnapRef.current;
+    if (prevSnap && prevSnap.item.itemKey !== activeSelectedEntry.item.itemKey) {
+      const dir: 'next' | 'prev' = activeSelectedEntry.idx >= prevSnap.idx ? 'next' : 'prev';
+      setInspSlideDir(dir);
+    }
+    prevEntrySnapRef.current = activeSelectedEntry;
+  }, [activeSelectedEntry?.item.itemKey, activeSelectedEntry?.idx]);
   useEffect(() => {
     if (!activeSelItem) return;
     setInspectorError(null);
@@ -1030,11 +1044,12 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
 
   const headerActionsNode = (
     <>
-      <div
-        role="tablist"
-        aria-label={title}
-        className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-[#1E1F20] shrink-0"
-      >
+      <div className="flex-1 xl:flex-none min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+        <div
+          role="tablist"
+          aria-label={title}
+          className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-[#1E1F20] shrink-0"
+        >
         {availableWeeks.map((wk) => (
           <button
             key={wk}
@@ -1042,10 +1057,10 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
             role="tab"
             aria-selected={selectedWeek === wk}
             onClick={() => setSelectedWeek(wk)}
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
+            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
               selectedWeek === wk
                 ? 'bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] shadow-2xs'
-                : 'text-slate-500 dark:text-[#9AA0A6] hover:text-slate-800 dark:hover:text-[#E3E3E3]'
+                : 'text-slate-500 dark:text-[#B4BAC2] hover:text-slate-800 dark:hover:text-[#E3E3E3]'
             }`}
           >
             W{wk}
@@ -1058,7 +1073,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
         aria-label={`วันที่ตรวจเช็กสัปดาห์ที่ ${selectedWeek}`}
         value={effectiveWeekDates[selectedWeek] || getDeviceTodayDateStr()}
         onChange={(e) => handleDateChange(selectedWeek, e.target.value)}
-        className="h-8 px-2 rounded-xl border border-slate-200 dark:border-white/10 bg-transparent text-[11px] font-semibold text-slate-700 dark:text-[#E3E3E3] focus:border-blue-500 dark:focus:border-[#A8C7FA] outline-none tabular-nums w-[116px] sm:w-[124px] shrink-0"
+        className="h-8 px-2 rounded-xl border border-slate-200 dark:border-white/10 bg-transparent text-xs font-semibold text-slate-700 dark:text-[#E3E3E3] focus:border-blue-500 dark:focus:border-[#A8C7FA] outline-none tabular-nums w-[124px] sm:w-[132px] shrink-0"
       />
 
       <div className="flex items-center gap-2 shrink-0">
@@ -1081,13 +1096,13 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
             type="button"
             disabled={isLoadingCartStandard}
             onClick={handleLoadCartStandard}
-            className="h-8 px-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs transition flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap shrink-0 disabled:opacity-50"
+            className="h-8 px-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-semibold text-xs transition flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap shrink-0 disabled:opacity-50"
             title="โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการ"
           >
             {isLoadingCartStandard ? (
               <Loader2 size={13} className="animate-spin" />
             ) : (
-              <Sparkles size={13} />
+              <RotateCcw size={13} />
             )}
             <span>โหลดมาตรฐาน 44 รายการ</span>
           </button>
@@ -1111,7 +1126,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
           type="button"
           disabled={isSavingReport}
           onClick={handleSaveAndPreview}
-          className="h-8 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] disabled:opacity-60 disabled:cursor-not-allowed text-white dark:text-[#131314] font-semibold text-xs transition flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
+          className="h-8 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 disabled:opacity-60 disabled:cursor-not-allowed text-white dark:text-[#E3E3E3] font-semibold text-xs transition flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
           title="บันทึกและพรีวิว PDF"
         >
           {isSavingReport ? (
@@ -1121,8 +1136,10 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
           )}
           <span>PDF</span>
         </button>
+        </div>
+      </div>
 
-        <div className="relative shrink-0" ref={overflowMenuRef}>
+      <div className="relative shrink-0" ref={overflowMenuRef}>
           <button
             type="button"
             onClick={() => setIsOverflowMenuOpen((prev) => !prev)}
@@ -1135,7 +1152,37 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
           </button>
 
           {isOverflowMenuOpen && (
-            <div className="absolute right-0 top-9 z-50 w-52 rounded-xl bg-white dark:bg-[#282A2C] border border-slate-200 dark:border-white/15 shadow-lg py-1 text-xs font-bold text-slate-800 dark:text-[#E3E3E3] animate-in fade-in duration-100">
+            <div className="absolute right-0 top-9 z-50 w-56 rounded-xl bg-white dark:bg-[#23252a] border border-slate-200 dark:border-zinc-700 shadow-lg py-1 text-xs font-semibold text-slate-800 dark:text-[#E3E3E3] animate-in fade-in duration-100">
+              {onSaveAllToDb && (
+                <button
+                  type="button"
+                  disabled={isSavingAllToDb || allItems.length === 0}
+                  onClick={async () => {
+                    setIsOverflowMenuOpen(false);
+                    setIsSavingAllToDb(true);
+                    try {
+                      const ok = await onSaveAllToDb();
+                      setActionNotice(
+                        ok
+                          ? `✓ บันทึกทั้งหมด (${allItems.length} รายการ) ลงฐานข้อมูลแล้ว`
+                          : 'ไม่สามารถบันทึกข้อมูลทั้งหมดได้ กรุณาลองใหม่'
+                      );
+                      window.setTimeout(() => setActionNotice(null), 2800);
+                    } finally {
+                      setIsSavingAllToDb(false);
+                    }
+                  }}
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-900 dark:text-zinc-100 border-b border-slate-100 dark:border-white/10 mb-0.5 disabled:opacity-50 cursor-pointer"
+                >
+                  {isSavingAllToDb ? (
+                    <Loader2 size={14} className="animate-spin shrink-0 text-slate-500" />
+                  ) : (
+                    <CloudUpload size={14} className="shrink-0 text-emerald-600 dark:text-[#81C995]" />
+                  )}
+                  <span>{isSavingAllToDb ? 'กำลังบันทึกทั้งหมด...' : 'บันทึกทั้งหมดเข้าฐานข้อมูล'}</span>
+                </button>
+              )}
+
               {canEditStructure && (
                 <button
                   type="button"
@@ -1144,9 +1191,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     setNewItemGroup(groups[0] || 'ทั่วไป');
                     setIsAddItemModalOpen(true);
                   }}
-                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-blue-700 dark:text-[#A8C7FA] cursor-pointer"
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-800 dark:text-zinc-100 cursor-pointer"
                 >
-                  <Plus size={14} />
+                  <Plus size={14} className="text-slate-400" />
                   <span>เพิ่มรายการ</span>
                 </button>
               )}
@@ -1198,9 +1245,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     setIsOverflowMenuOpen(false);
                     setPendingBulkAction('reset_bag_22');
                   }}
-                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-amber-700 dark:text-[#FDD663] cursor-pointer"
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-700 dark:text-zinc-200 cursor-pointer"
                 >
-                  <RotateCcw size={14} />
+                  <RotateCcw size={14} className="text-slate-400" />
                   <span>รีเซ็ตมาตรฐาน 22 รายการ</span>
                 </button>
               )}
@@ -1212,9 +1259,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     setIsOverflowMenuOpen(false);
                     setPendingBulkAction('reset_cart_44');
                   }}
-                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-blue-700 dark:text-[#A8C7FA] cursor-pointer"
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-700 dark:text-zinc-200 cursor-pointer"
                 >
-                  <RotateCcw size={14} />
+                  <RotateCcw size={14} className="text-slate-400" />
                   <span>โหลดข้อมูลมาตรฐานรถฉุกเฉิน (44 รายการ)</span>
                 </button>
               )}
@@ -1222,25 +1269,25 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
               {canDelete && (
                 <button
                   type="button"
+                  disabled={allItems.length === 0}
                   onClick={() => {
                     setIsOverflowMenuOpen(false);
                     setPendingBulkAction('clear_all');
                   }}
-                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-500/15 text-rose-600 dark:text-[#F28B82] border-t border-slate-100 dark:border-white/10 mt-0.5 pt-2 cursor-pointer"
+                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-500/15 text-rose-600 dark:text-[#F28B82] border-t border-slate-100 dark:border-white/10 mt-0.5 pt-2 disabled:opacity-40 cursor-pointer"
                 >
                   <Trash2 size={14} />
-                  <span>ลบทั้งหมด</span>
+                  <span>ลบรายการทั้งหมด</span>
                 </button>
               )}
             </div>
           )}
         </div>
-      </div>
     </>
   );
 
   return (
-    <div className="space-y-3 font-['TH_Sarabun_New','Sarabun',sans-serif] pb-8 animate-in fade-in duration-200 text-slate-800 dark:text-[#E3E3E3] relative">
+    <div className="space-y-3 font-sans pb-8 animate-in fade-in duration-200 text-slate-800 dark:text-[#E3E3E3] relative">
       {/* Portal Week/Actions directly into the single App Top Bar */}
       {actionsHost ? createPortal(headerActionsNode, actionsHost) : null}
 
@@ -1300,7 +1347,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     setIsInspectorEditing(false);
                   }
                 }}
-                className="inspector-tonal-panel rounded-2xl overflow-hidden font-sans bg-white border border-slate-200/80 text-slate-800 dark:bg-[#1c1d20] dark:border-zinc-800/80 dark:text-[#E3E3E3] lg:max-h-[calc(100vh-5.5rem)] flex flex-col"
+                className="inspector-tonal-panel rounded-2xl overflow-hidden font-sans bg-white border border-slate-200/80 text-slate-800 dark:bg-[#18191b] dark:border-white/[0.08] dark:text-[#E3E3E3] lg:max-h-[calc(100dvh-5.5rem)] flex flex-col"
               >
                 <input
                   ref={detailPhotoInputRef}
@@ -1311,27 +1358,34 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                 />
 
                 {/* Clean Header Strip + [ ตามเมาส์ | คลิกเลือก ] Toggle */}
-                <div className="inspector-tonal-header px-4 py-2.5 flex items-center justify-between gap-2 border-b border-slate-100 dark:border-zinc-800/80 shrink-0">
-                  <div className="min-w-0 flex items-center gap-1.5">
-                    <span className="text-xs font-bold text-slate-400 dark:text-zinc-500 tabular-nums shrink-0">
-                      #{selIdx + 1}
-                    </span>
-                    <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 truncate">
-                      {sel.groupName}
+                <div className="inspector-tonal-header px-4 py-2.5 flex items-center justify-between gap-2 border-b border-slate-100 dark:border-white/[0.07] shrink-0">
+                  <div className="min-w-0 flex items-center gap-1.5 overflow-hidden">
+                    <span
+                      key={`hdr-${sel.itemKey}`}
+                      className={`inline-flex items-center gap-1.5 min-w-0 ${
+                        inspSlideDir === 'next' ? 'inspector-in-next' : 'inspector-in-prev'
+                      }`}
+                    >
+                      <span className="text-xs font-bold text-slate-500 dark:text-zinc-400 tabular-nums shrink-0">
+                        #{selIdx + 1}
+                      </span>
+                      <span className="text-xs font-medium text-slate-600 dark:text-zinc-300 truncate">
+                        {sel.groupName}
+                      </span>
                     </span>
                   </div>
 
-                  <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#24262a] shrink-0">
+                  <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#232428] shrink-0">
                     <button
                       type="button"
                       onClick={() => {
                         setPreviewMode('hover');
                         setHoveredItemKey(sel.itemKey);
                       }}
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`px-2 py-0.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                         previewMode === 'hover'
-                          ? 'bg-white dark:bg-[#1c1d20] text-slate-900 dark:text-white shadow-2xs'
-                          : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
+                          ? 'bg-white dark:bg-[#18191b] text-slate-900 dark:text-white shadow-2xs'
+                          : 'text-slate-500 dark:text-zinc-300 hover:text-slate-800 dark:hover:text-zinc-100'
                       }`}
                       title="ชี้เมาส์ค้างสั้นๆ เพื่อพรีวิวแต่ละรายการอัตโนมัติ"
                     >
@@ -1344,26 +1398,33 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                         setSelectedItemKey(sel.itemKey);
                         setPreviewMode('click');
                       }}
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1 ${
+                      className={`px-2 py-0.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1 ${
                         previewMode === 'click'
-                          ? 'bg-white dark:bg-[#1c1d20] text-blue-600 dark:text-[#A8C7FA] shadow-2xs'
-                          : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
+                          ? 'bg-white dark:bg-[#18191b] text-slate-900 dark:text-white shadow-2xs'
+                          : 'text-slate-500 dark:text-zinc-300 hover:text-slate-800 dark:hover:text-zinc-100'
                       }`}
                       title="ปักหมุดค้างไว้ที่รายการที่เลือก"
                     >
-                      <Pin size={10} className="shrink-0" />
+                      <Pin size={11} className="shrink-0" />
                       <span>คลิกเลือก</span>
                     </button>
                   </div>
                 </div>
 
-                {/* Scrollable Body */}
-                <div className="flex-1 overflow-y-auto p-4 space-y-3.5 min-h-0">
-                  {inspectorSavedMsg && (
-                    <div className="px-3 py-1.5 rounded-xl bg-emerald-500/12 text-emerald-700 dark:text-[#81C995] text-xs font-semibold">
-                      {inspectorSavedMsg}
-                    </div>
-                  )}
+                {/* Slide-Swap Viewport (Clean slide-in without ghost skeleton overlay) */}
+                <div className="relative flex-1 overflow-hidden min-h-0 flex flex-col">
+                  {/* Scrollable Active Body */}
+                  <div
+                    key={`in-${sel.itemKey}`}
+                    className={`flex-1 overflow-y-auto p-4 space-y-3.5 min-h-0 ${
+                      inspSlideDir === 'next' ? 'inspector-in-next' : 'inspector-in-prev'
+                    }`}
+                  >
+                    {inspectorSavedMsg && (
+                      <div className="px-3 py-1.5 rounded-xl bg-emerald-500/12 text-emerald-700 dark:text-[#81C995] text-xs font-semibold">
+                        {inspectorSavedMsg}
+                      </div>
+                    )}
 
                   {inspectorError && (
                     <div className="px-3 py-1.5 rounded-xl bg-rose-500/12 text-rose-700 dark:text-[#F28B82] text-xs font-semibold flex items-center justify-between gap-2">
@@ -1374,19 +1435,32 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     </div>
                   )}
 
-                  {/* Readable Title & Compact Media Row */}
+                  {/* Readable Title & Compact Inline Media Action */}
                   <div className="space-y-2.5">
                     <div>
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                      <h3 className="text-[15px] font-bold text-slate-900 dark:text-white leading-snug">
                         {sanitizeItemName(inspectorName || sel.name)}
                       </h3>
-                      <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 tabular-nums">
-                        {inspectorUnitText || sel.unitText || sel.qty || '1 ชิ้น'}
-                        {inspectorCheckType === 'sub_items' ? ` · ${inspectorSubExps.length} ชิ้นย่อย` : ''}
-                      </p>
+                      <div className="flex items-center justify-between gap-2 mt-1 text-[13px] tabular-nums">
+                        <p className="text-slate-500 dark:text-zinc-300 truncate">
+                          {inspectorUnitText || sel.unitText || sel.qty || '1 ชิ้น'}
+                          {inspectorCheckType === 'sub_items' ? ` · ${inspectorSubExps.length} ชิ้นย่อย` : ''}
+                        </p>
+                        {!inspectorImg && (
+                          <button
+                            type="button"
+                            disabled={isUploadingDetailPhoto}
+                            onClick={() => detailPhotoInputRef.current?.click()}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                          >
+                            <ImagePlus size={12} className="pointer-events-none" />
+                            <span>{isUploadingDetailPhoto ? 'กำลังอัปโหลด...' : '+ เพิ่มรูป'}</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
-                    {inspectorImg ? (
+                    {inspectorImg && (
                       <div className="relative group">
                         <button
                           type="button"
@@ -1406,7 +1480,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                             type="button"
                             disabled={isUploadingDetailPhoto}
                             onClick={() => detailPhotoInputRef.current?.click()}
-                            className="px-2 py-1 rounded-lg text-slate-600 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800 font-medium text-[11px] flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            className="px-2 py-1 rounded-lg text-slate-600 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800 font-medium text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50"
                           >
                             <ImagePlus size={12} className="pointer-events-none" />
                             <span>{isUploadingDetailPhoto ? 'กำลังอัปโหลด...' : 'เปลี่ยนรูป'}</span>
@@ -1414,23 +1488,13 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                           <button
                             type="button"
                             onClick={handleRemoveInspectorPhoto}
-                            className="px-2 py-1 rounded-lg text-rose-600 hover:bg-rose-50 dark:text-[#F28B82] dark:hover:bg-rose-500/10 font-medium text-[11px] flex items-center gap-1 cursor-pointer"
+                            className="px-2 py-1 rounded-lg text-rose-600 hover:bg-rose-50 dark:text-[#F28B82] dark:hover:bg-rose-500/10 font-medium text-xs flex items-center gap-1 cursor-pointer"
                           >
                             <Trash2 size={12} className="pointer-events-none" />
                             <span>ลบรูป</span>
                           </button>
                         </div>
                       </div>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={isUploadingDetailPhoto}
-                        onClick={() => detailPhotoInputRef.current?.click()}
-                        className="w-full h-10 px-3 rounded-xl border border-dashed border-slate-200 dark:border-zinc-700/80 hover:border-blue-400 dark:hover:border-[#A8C7FA]/50 text-slate-500 dark:text-zinc-400 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
-                      >
-                        <ImagePlus size={14} className="pointer-events-none opacity-75" />
-                        <span>{isUploadingDetailPhoto ? 'กำลังอัปโหลดรูป...' : 'เพิ่มรูปภาพอ้างอิง'}</span>
-                      </button>
                     )}
                   </div>
 
@@ -1442,7 +1506,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                         <span className="font-semibold text-slate-600 dark:text-zinc-300">
                           จำนวนที่ตรวจนับ (W{selectedWeek})
                         </span>
-                        <div className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-[#24262a] rounded-lg p-0.5">
+                        <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 divide-x divide-slate-200 dark:divide-zinc-700 overflow-hidden">
                           <button
                             type="button"
                             disabled={selCount === 0}
@@ -1450,11 +1514,11 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                               const next = Math.max(0, (selCount ?? selClass.totalQty) - 1);
                               onToggleCheck(sel.itemKey, next >= selClass.totalQty ? 'ปกติ' : 'ผิดปกติ', sel.name, selectedWeek, true, String(next));
                             }}
-                            className="w-6 h-6 rounded bg-white hover:bg-slate-200 text-slate-800 dark:bg-[#1c1d20] dark:hover:bg-zinc-700 dark:text-zinc-100 font-bold flex items-center justify-center cursor-pointer disabled:opacity-40 select-none"
+                            className="w-7 h-7 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white flex items-center justify-center cursor-pointer disabled:opacity-40 select-none"
                           >
                             <Minus size={12} className="pointer-events-none" />
                           </button>
-                          <span className="px-2 tabular-nums font-bold text-slate-900 dark:text-white">
+                          <span className="px-2.5 tabular-nums font-semibold text-slate-900 dark:text-white">
                             {selCount !== null ? selCount : '-'} / {selClass.totalQty}
                           </span>
                           <button
@@ -1463,7 +1527,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                               const next = (selCount ?? 0) + 1;
                               onToggleCheck(sel.itemKey, next >= selClass.totalQty ? 'ปกติ' : 'ผิดปกติ', sel.name, selectedWeek, true, String(next));
                             }}
-                            className="w-6 h-6 rounded bg-white hover:bg-slate-200 text-slate-800 dark:bg-[#1c1d20] dark:hover:bg-zinc-700 dark:text-zinc-100 font-bold flex items-center justify-center cursor-pointer select-none"
+                            className="w-7 h-7 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white flex items-center justify-center cursor-pointer select-none"
                           >
                             <Plus size={12} className="pointer-events-none" />
                           </button>
@@ -1488,17 +1552,19 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                         <div className="grid grid-cols-2 gap-2 pt-0.5">
                           <input
                             type="number"
+                            inputMode="numeric"
                             value={psi1}
                             onChange={(e) => updateO2(e.target.value.replace(/[^0-9]/g, ''), psi2)}
                             placeholder="ถัง 1 (PSI)"
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#24262a] text-slate-900 dark:text-white text-xs font-bold text-center outline-none focus:border-blue-500"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#17181b] text-slate-900 dark:text-white text-xs font-semibold text-center tabular-nums outline-none focus:border-slate-500 dark:focus:border-zinc-400"
                           />
                           <input
                             type="number"
+                            inputMode="numeric"
                             value={psi2}
                             onChange={(e) => updateO2(psi1, e.target.value.replace(/[^0-9]/g, ''))}
                             placeholder="ถัง 2 (PSI)"
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#24262a] text-slate-900 dark:text-white text-xs font-bold text-center outline-none focus:border-blue-500"
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#17181b] text-slate-900 dark:text-white text-xs font-semibold text-center tabular-nums outline-none focus:border-slate-500 dark:focus:border-zinc-400"
                           />
                         </div>
                       );
@@ -1569,10 +1635,10 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     {inspectorCheckType === 'single' && (
                       <div className="space-y-1.5 pt-1">
                         <div className="flex items-center justify-between gap-2">
-                          <label className="text-slate-600 dark:text-zinc-300 font-bold">
+                          <label className="text-slate-600 dark:text-zinc-300 font-semibold">
                             วันหมดอายุ (EXP)
                           </label>
-                          <label className="flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-bold text-blue-600 dark:text-[#A8C7FA]">
+                          <label className="flex items-center gap-1.5 cursor-pointer select-none text-xs font-medium text-slate-500 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white">
                             <input
                               type="checkbox"
                               checked={inspectorNoExp}
@@ -1583,7 +1649,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                   setInspectorSingleExp('');
                                 }
                               }}
-                              className="w-3.5 h-3.5 rounded text-blue-600 cursor-pointer"
+                              className="w-3.5 h-3.5 rounded text-slate-900 dark:text-white cursor-pointer"
                             />
                             <span>No EXP</span>
                           </label>
@@ -1596,7 +1662,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                               value={inspectorSingleExp}
                               onChange={(e) => setInspectorSingleExp(e.target.value)}
                               placeholder="เช่น - หรือ ไม่ระบุ"
-                              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white text-xs font-bold outline-none focus:border-blue-500"
+                              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white text-xs font-semibold outline-none focus:border-slate-500"
                             />
                           ) : (
                             <MinimalExpiryDatePicker
@@ -1611,21 +1677,24 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                               className="flex-1 min-w-0"
                             />
                           )}
-                          <button
-                            type="button"
-                            onClick={handleClearInspectorExpInline}
-                            className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 hover:bg-rose-500/10 text-slate-600 hover:text-rose-600 dark:bg-[#24262a] dark:text-zinc-300 dark:hover:text-[#F28B82] font-bold text-[11px] shrink-0 cursor-pointer whitespace-nowrap"
-                            title="ล้างวันที่หมดอายุ"
-                          >
-                            ล้าง
-                          </button>
+                          {inspectorSingleExp && inspectorSingleExp !== '-' && (
+                            <button
+                              type="button"
+                              onClick={handleClearInspectorExpInline}
+                              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white hover:bg-rose-50 text-slate-600 hover:text-rose-600 dark:bg-[#24262a] dark:text-zinc-200 dark:hover:text-[#F28B82] font-medium text-xs shrink-0 cursor-pointer whitespace-nowrap"
+                              title="ล้างวันที่หมดอายุ"
+                            >
+                              ล้าง
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={handleSaveInspectorExpInline}
-                            className="h-8 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] text-white dark:text-[#131314] font-bold text-[11px] shrink-0 cursor-pointer whitespace-nowrap"
-                            title="บันทึกวันหมดอายุ"
+                            className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white hover:bg-slate-50 text-slate-700 dark:bg-[#24262a] dark:hover:bg-zinc-800 dark:text-zinc-200 font-medium text-xs shrink-0 cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
+                            title="อัปเดตวันหมดอายุทันที"
                           >
-                            บันทึก
+                            <Check size={12} className="pointer-events-none" />
+                            <span>อัปเดต</span>
                           </button>
                         </div>
                       </div>
@@ -1633,7 +1702,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
 
                     {/* Note / Defect Input */}
                     <div>
-                      <label className="block text-slate-600 dark:text-zinc-300 font-bold mb-1">
+                      <label className="block text-slate-600 dark:text-zinc-300 font-semibold mb-1">
                         หมายเหตุตรวจเช็ก / อาการชำรุด
                       </label>
                       <input
@@ -1641,7 +1710,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                         value={selCheck?.note && selCheck.note.startsWith('PSI:') ? '' : (selCheck?.note || '')}
                         onChange={(e) => onUpdateNote(sel.itemKey, e.target.value)}
                         placeholder="พิมพ์หมายเหตุหรือปัญหาที่พบ..."
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#17181b] text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400"
                       />
                     </div>
                   </div>
@@ -1660,7 +1729,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     {showInspectorDetails && (
                       <div className="space-y-2.5 pt-2">
                         {structureLocked && (
-                          <div className="px-2.5 py-1.5 rounded-lg bg-amber-500/10 text-amber-700 dark:text-[#FDD663] text-[11px] font-medium">
+                          <div className="px-2.5 py-1.5 rounded-lg bg-amber-500/10 text-amber-700 dark:text-[#FDD663] text-xs font-medium">
                             ล็อกโครงสร้างหลักโดยผู้ดูแล — แก้ไขสเปกและหมายเหตุได้
                           </div>
                         )}
@@ -1674,7 +1743,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                             disabled={structureLocked}
                             onChange={(e) => setInspectorName(e.target.value)}
                             placeholder="ชื่อรายการอุปกรณ์..."
-                            className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-blue-500 font-semibold disabled:opacity-55"
+                            className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400 font-semibold disabled:opacity-55"
                             required
                           />
                         </div>
@@ -1690,7 +1759,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                               disabled={structureLocked}
                               onChange={(e) => setInspectorUnitText(e.target.value)}
                               placeholder="เช่น อย่างละ 2"
-                              className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-blue-500 font-semibold disabled:opacity-55"
+                              className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400 font-semibold disabled:opacity-55"
                             />
                           </div>
                           {inspectorCheckType === 'single' ? (
@@ -1704,12 +1773,12 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                 disabled={structureLocked}
                                 onChange={(e) => setInspectorQty(e.target.value)}
                                 placeholder="1"
-                                className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-blue-500 font-semibold tabular-nums disabled:opacity-55"
+                                className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400 font-semibold tabular-nums disabled:opacity-55"
                               />
                             </div>
                           ) : (
                             <div className="flex items-end pb-1.5">
-                              <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                              <span className="text-xs font-medium text-slate-500 dark:text-zinc-300">
                                 {inspectorSubExps.length} ชิ้นย่อย · {inspectorSubExps.reduce((a, b) => a + (parseInt(String(b.qty || '1').replace(/\D/g, ''), 10) || 1), 0)} ชิ้น
                               </span>
                             </div>
@@ -1724,7 +1793,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                             value={inspectorCategory}
                             disabled={structureLocked}
                             onChange={(e) => setInspectorCategory(e.target.value)}
-                            className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-blue-500 font-semibold disabled:opacity-55"
+                            className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400 font-semibold disabled:opacity-55"
                           >
                             {groups.map((g) => (
                               <option key={g} value={g}>{g}</option>
@@ -1738,7 +1807,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                               disabled={structureLocked}
                               onChange={(e) => setInspectorCustomCategory(e.target.value)}
                               placeholder="พิมพ์ชื่อหมวดหมู่ใหม่..."
-                              className="w-full mt-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-blue-500 font-semibold disabled:opacity-55"
+                              className="w-full mt-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400 font-semibold disabled:opacity-55"
                               required
                             />
                           )}
@@ -1749,9 +1818,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                             <button
                               type="button"
                               onClick={() => setInspectorCheckType('single')}
-                              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                              className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
                                 inspectorCheckType === 'single'
-                                  ? 'bg-blue-500/10 text-blue-600 border-blue-500/40 dark:text-[#A8C7FA]'
+                                  ? 'bg-neutral-900 text-white border-neutral-900 dark:bg-[#282A2C] dark:text-[#E3E3E3] dark:border-white/20'
                                   : 'text-slate-600 border-slate-200 dark:text-zinc-300 dark:border-zinc-700'
                               }`}
                             >
@@ -1761,9 +1830,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                             <button
                               type="button"
                               onClick={() => setInspectorCheckType('sub_items')}
-                              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                              className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
                                 inspectorCheckType === 'sub_items'
-                                  ? 'bg-purple-500/10 text-purple-600 border-purple-500/40 dark:text-purple-300'
+                                  ? 'bg-neutral-900 text-white border-neutral-900 dark:bg-[#282A2C] dark:text-[#E3E3E3] dark:border-white/20'
                                   : 'text-slate-600 border-slate-200 dark:text-zinc-300 dark:border-zinc-700'
                               }`}
                             >
@@ -1782,7 +1851,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                             value={inspectorSpec}
                             onChange={(e) => setInspectorSpec(e.target.value)}
                             placeholder="เช่น ชุดพร้อมใช้, ขนาดมาตรฐาน"
-                            className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                            className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400"
                           />
                         </div>
                       </div>
@@ -1802,10 +1871,10 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                 onClick={() =>
                                   setInspectorSubExps((prev) => [
                                     ...prev,
-                                    { id: `sub_${Date.now()}`, label: `เบอร์ ${prev.length + 1}`, date: '', qty: 1, hasNoExp: false },
+                                    { id: generateSafeId('sub'), label: `เบอร์ ${prev.length + 1}`, date: '', qty: 1, hasNoExp: false },
                                   ])
                                 }
-                                className="px-2 py-1 rounded-lg bg-blue-500/12 text-blue-700 dark:bg-[#A8C7FA]/15 dark:text-[#A8C7FA] font-bold text-[10.5px] cursor-pointer"
+                                className="px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#24262a] text-slate-700 dark:text-zinc-200 hover:bg-slate-50 font-medium text-xs cursor-pointer"
                               >
                                 + เพิ่มชิ้น
                               </button>
@@ -1813,9 +1882,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                             <button
                               type="button"
                               onClick={handleSaveInspectorExpInline}
-                              className="px-2 py-1 rounded-lg bg-slate-900 dark:bg-[#A8C7FA] text-white dark:text-[#131314] font-bold text-[10.5px] cursor-pointer"
+                              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#24262a] text-slate-700 dark:text-zinc-200 hover:bg-slate-50 font-medium text-xs cursor-pointer"
                             >
-                              บันทึก EXP
+                              อัปเดต EXP
                             </button>
                           </div>
                         </div>
@@ -1834,17 +1903,18 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                   onChange={(e) =>
                                     setInspectorSubExps((prev) => prev.map((it) => (it.id === sub.id ? { ...it, label: e.target.value } : it)))
                                   }
-                                  className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] text-[11px] font-bold text-slate-900 dark:text-white disabled:opacity-60"
+                                  className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] text-xs font-bold text-slate-900 dark:text-white disabled:opacity-60"
                                 />
                                 <input
                                   type="number"
+                                  inputMode="numeric"
                                   min={1}
                                   value={sub.qty}
                                   disabled={structureLocked}
                                   onChange={(e) =>
                                     setInspectorSubExps((prev) => prev.map((it) => (it.id === sub.id ? { ...it, qty: Number(e.target.value) } : it)))
                                   }
-                                  className="w-12 px-1.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] text-[11px] font-bold text-center tabular-nums disabled:opacity-60"
+                                  className="w-12 px-1.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] text-xs font-bold text-center tabular-nums disabled:opacity-60"
                                 />
                                 {!structureLocked && inspectorSubExps.length > 1 && (
                                   <button
@@ -1866,7 +1936,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                       setInspectorSubExps((prev) => prev.map((it) => (it.id === sub.id ? { ...it, date: e.target.value } : it)))
                                     }
                                     placeholder="-"
-                                    className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] text-[11px] font-bold"
+                                    className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] text-xs font-bold"
                                   />
                                 ) : (
                                   <MinimalExpiryDatePicker
@@ -1883,7 +1953,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                     className="flex-1 min-w-0"
                                   />
                                 )}
-                                <label className="flex items-center gap-1 text-[10px] font-bold text-slate-600 dark:text-zinc-300 shrink-0 cursor-pointer">
+                                <label className="flex items-center gap-1 text-xs font-bold text-slate-600 dark:text-zinc-300 shrink-0 cursor-pointer">
                                   <input
                                     type="checkbox"
                                     checked={!!sub.hasNoExp}
@@ -1896,7 +1966,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                         )
                                       )
                                     }
-                                    className="w-3 h-3 rounded cursor-pointer"
+                                    className="w-3.5 h-3.5 rounded cursor-pointer"
                                   />
                                   <span>No EXP</span>
                                 </label>
@@ -1907,10 +1977,11 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                       </div>
                     )}
                   </div>
+                  </div>
                 </div>
 
                 {/* Sticky Tonal Action Footer: Save All + Delete (Respecting Admin Lock) */}
-                <div className="inspector-tonal-footer px-3.5 py-2.5 bg-slate-50/90 dark:bg-[#18191c] border-t border-slate-200/80 dark:border-zinc-800/80 flex items-center justify-between gap-2 shrink-0">
+                <div className="inspector-tonal-footer px-3.5 py-2.5 bg-slate-50/90 dark:bg-[#141517] border-t border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-2 shrink-0">
                   {canDelete && onDeleteItem ? (
                     inspectorConfirmDelete ? (
                       <div className="flex items-center gap-1">
@@ -1936,11 +2007,11 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                       <button
                         type="button"
                         onClick={() => setInspectorConfirmDelete(true)}
-                        className="px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-[#F28B82] border border-rose-500/25 font-bold text-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+                        className="px-2.5 py-2 rounded-xl hover:bg-rose-50 text-slate-500 hover:text-rose-600 dark:text-zinc-400 dark:hover:text-[#F28B82] dark:hover:bg-rose-500/10 font-medium text-xs flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
                         title="ลบรายการนี้"
                       >
                         <Trash2 size={14} className="pointer-events-none" />
-                        <span className="pointer-events-none">ลบรายการนี้</span>
+                        <span className="pointer-events-none">ลบรายการ</span>
                       </button>
                     )
                   ) : (
@@ -1950,7 +2021,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                   {onEditItem && (
                     <button
                       type="submit"
-                      className="flex-1 py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+                      className="flex-1 py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                     >
                       <Save size={14} className="pointer-events-none" />
                       <span className="pointer-events-none">บันทึกการเปลี่ยนแปลง</span>
@@ -1975,7 +2046,6 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                 const isSelected = selectedGroup === 'all';
                 const total = allItems.length;
                 const checked = allItems.filter((i) => getItemWeekStatus(i) !== '').length;
-                const defective = allItems.filter((i) => getItemWeekStatus(i) === 'defective').length;
                 return (
                   <button
                     type="button"
@@ -1984,14 +2054,14 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                       e.stopPropagation();
                       setSelectedGroup('all');
                     }}
-                    className={`shrink-0 pb-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 select-none ${
+                    className={`shrink-0 pb-2.5 text-[13px] font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 select-none ${
                       isSelected
-                        ? 'border-blue-600 text-blue-600 dark:border-[#A8C7FA] dark:text-[#A8C7FA]'
-                        : 'border-transparent text-slate-500 dark:text-[#9AA0A6] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
+                        ? 'border-slate-900 text-slate-900 dark:border-white dark:text-white'
+                        : 'border-transparent text-slate-500 dark:text-[#A3A8AE] hover:text-slate-900 dark:hover:text-[#F1F3F5]'
                     }`}
                   >
                     <span>ทั้งหมด</span>
-                    <span className={`text-[11px] tabular-nums ${defective > 0 ? 'text-rose-500 dark:text-[#F28B82]' : 'opacity-75'}`}>
+                    <span className={`text-xs tabular-nums ${isSelected ? 'text-slate-500 dark:text-zinc-300' : 'text-slate-400 dark:text-zinc-400'}`}>
                       {checked}/{total}
                     </span>
                   </button>
@@ -2003,7 +2073,6 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                 const grpItems = allItems.filter((i) => i.groupName === grp);
                 const total = grpItems.length;
                 const checked = grpItems.filter((i) => getItemWeekStatus(i) !== '').length;
-                const defective = grpItems.filter((i) => getItemWeekStatus(i) === 'defective').length;
 
                 return (
                   <button
@@ -2014,21 +2083,17 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                       e.stopPropagation();
                       setSelectedGroup(grp);
                     }}
-                    className={`shrink-0 pb-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 select-none ${
+                    className={`shrink-0 pb-2.5 text-[13px] font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 select-none ${
                       isSelected
-                        ? 'border-blue-600 text-blue-600 dark:border-[#A8C7FA] dark:text-[#A8C7FA]'
-                        : 'border-transparent text-slate-500 dark:text-[#9AA0A6] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
+                        ? 'border-slate-900 text-slate-900 dark:border-white dark:text-white'
+                        : 'border-transparent text-slate-500 dark:text-[#A3A8AE] hover:text-slate-900 dark:hover:text-[#F1F3F5]'
                     }`}
                     title={grp}
                   >
                     <span className="max-w-[180px] truncate">{grp}</span>
                     <span
-                      className={`text-[11px] tabular-nums ${
-                        defective > 0
-                          ? 'text-rose-500 dark:text-[#F28B82]'
-                          : checked === total && total > 0
-                          ? 'text-emerald-600 dark:text-[#81C995]'
-                          : 'opacity-75'
+                      className={`text-xs tabular-nums ${
+                        isSelected ? 'text-slate-500 dark:text-zinc-300' : 'text-slate-400 dark:text-zinc-400'
                       }`}
                     >
                       {checked}/{total}
@@ -2042,37 +2107,33 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 items-start">
             {filteredItems.length === 0 ? (
               totalCount === 0 && type === 'cart' ? (
-                <div className="col-span-full w-full p-6 sm:p-10 text-center bg-gradient-to-b from-blue-50/90 via-slate-50/50 to-white dark:from-blue-950/20 dark:via-[#1E1F20] dark:to-[#18191A] rounded-2xl border-2 border-dashed border-blue-300/80 dark:border-blue-500/30 shadow-sm space-y-4 my-2 animate-in fade-in zoom-in-95 duration-200">
-                  <div className="w-16 h-16 mx-auto rounded-2xl bg-blue-500/10 dark:bg-blue-400/15 text-blue-600 dark:text-[#A8C7FA] flex items-center justify-center shadow-inner">
-                    <Truck size={32} />
+                <div className="col-span-full w-full p-6 sm:p-10 text-center bg-white dark:bg-[#1E1F20] rounded-2xl border border-slate-200 dark:border-zinc-800 space-y-4 my-2">
+                  <div className="w-12 h-12 mx-auto rounded-xl bg-slate-100 dark:bg-[#282A2C] text-slate-600 dark:text-zinc-300 flex items-center justify-center">
+                    <Truck size={24} />
                   </div>
-                  <div className="space-y-1.5 max-w-lg mx-auto">
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-[#A8C7FA] text-xs font-bold">
-                      <Sparkles size={13} />
-                      <span>รายการว่าง 0/0 รายการ</span>
-                    </div>
-                    <h3 className="text-base sm:text-lg font-bold text-slate-800 dark:text-[#E3E3E3]">
-                      ยังไม่มีรายการในรถฉุกเฉิน (0/0 รายการ)
+                  <div className="space-y-1 max-w-md mx-auto">
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-[#E3E3E3]">
+                      ยังไม่มีรายการในรถฉุกเฉิน
                     </h3>
-                    <p className="text-xs sm:text-sm text-slate-500 dark:text-[#9AA0A6] leading-relaxed">
-                      กดปุ่มด้านล่างเพื่อนำเข้าข้อมูลมาตรฐานรถฉุกเฉินครบทั้ง 44 รายการ (อุปกรณ์ช่วยหายใจ, อุปกรณ์ให้สารน้ำ, และวัสดุพร้อมใช้) พร้อมวันที่หมดอายุ พ.ศ. ล่าสุดลงฐานข้อมูล Firestore ได้ทันทีใน 1 วินาที
+                    <p className="text-xs text-slate-500 dark:text-[#9AA0A6] leading-relaxed">
+                      นำเข้าข้อมูลมาตรฐานรถฉุกเฉินครบ 44 รายการ พร้อมหมวดหมู่และวันหมดอายุ พ.ศ. ล่าสุด
                     </p>
                   </div>
-                  <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
+                  <div className="pt-1 flex items-center justify-center">
                     <button
                       type="button"
                       disabled={isLoadingCartStandard || isExecutingBulk || !onResetCartToStandard44}
                       onClick={handleLoadCartStandard}
-                      className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold text-xs sm:text-sm shadow-md hover:shadow-lg transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                      className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50"
                     >
                       {isLoadingCartStandard ? (
                         <>
-                          <Loader2 size={18} className="animate-spin" />
-                          <span>กำลังนำเข้า 44 รายการลง Firestore...</span>
+                          <Loader2 size={15} className="animate-spin" />
+                          <span>กำลังนำเข้า 44 รายการ...</span>
                         </>
                       ) : (
                         <>
-                          <Sparkles size={18} />
+                          <RotateCcw size={15} />
                           <span>โหลดข้อมูลมาตรฐานรถฉุกเฉิน (44 รายการ)</span>
                         </>
                       )}
@@ -2080,7 +2141,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="col-span-full w-full p-6 text-center bg-white dark:bg-[#1E1F20] rounded-xl border border-slate-200 dark:border-white/10 text-slate-500 dark:text-[#8E918F] text-xs md:text-sm">
+                <div className="col-span-full w-full p-6 text-center bg-white dark:bg-[#1E1F20] rounded-xl border border-slate-200 dark:border-white/10 text-slate-500 dark:text-[#A3A8AE] text-sm">
                   {totalCount === 0 ? 'ยังไม่มีรายการอุปกรณ์ในหมวดนี้' : 'ไม่พบรายการอุปกรณ์ตรงตามคำค้นหา'}
                 </div>
               )
@@ -2152,18 +2213,57 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     item.name.includes('ออกซิเจน')) &&
                   (item.name.toLowerCase().includes('tank') || item.name.includes('ถัง'));
 
+                const handleToggleMobileCheck = () => {
+                  if (isOk) {
+                    onToggleCheck(item.itemKey, '', item.name, selectedWeek, true, '');
+                  } else if (isType2) {
+                    handleMasterAllOk();
+                  } else if (isType1) {
+                    handleSetCount(targetTotalQty);
+                  } else {
+                    onToggleCheck(item.itemKey, 'ปกติ', item.name, selectedWeek, true, getRealTargetCheckValue(item));
+                  }
+                };
+
+                const handleToggleDefect = () => {
+                  if (isBad) {
+                    onToggleCheck(item.itemKey, '', item.name, selectedWeek, true, '');
+                  } else if (isType2) {
+                    onToggleCheck(item.itemKey, 'ผิดปกติ', item.name, selectedWeek, true, Array(subItems.length).fill('0').join(', '));
+                  } else if (isType1) {
+                    handleSetCount(0);
+                  } else {
+                    onToggleCheck(item.itemKey, 'ผิดปกติ', item.name, selectedWeek, true, '0');
+                  }
+                };
+
                 return (
                   <div
                     key={item.itemKey}
                     onMouseEnter={() => scheduleHoverPreview(item.itemKey)}
                     onMouseLeave={clearHoverIntent}
-                    onClick={() => handleSelectCard(item.itemKey, false, true, false)}
-                    className={`w-full px-3.5 py-3 rounded-2xl border transition-colors duration-150 space-y-2 text-slate-900 dark:text-zinc-100 relative cursor-pointer select-none ${
-                      isCardSelected
-                        ? 'bg-white dark:bg-[#1c1d20] border-blue-500 dark:border-[#A8C7FA] z-10'
-                        : isBad
-                        ? 'bg-white dark:bg-[#1a1b1e] border-rose-200/80 dark:border-rose-500/35 hover:border-slate-300 dark:hover:border-zinc-700'
-                        : 'bg-white dark:bg-[#1a1b1e] border-slate-200/80 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700'
+                    onClick={() => {
+                      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                        handleSelectCard(item.itemKey, false, true, false);
+                        handleToggleMobileCheck();
+                      } else {
+                        handleSelectCard(item.itemKey, false, true, false);
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleSelectCard(item.itemKey, false, true, false);
+                      setContextMenuState({ x: e.clientX, y: e.clientY, item });
+                    }}
+                    className={`list-card-perf w-full px-3.5 py-3 rounded-2xl transition-[background-image,box-shadow,transform] duration-200 space-y-2 text-slate-900 dark:text-[#E3E3E3] relative cursor-pointer select-none active:scale-[0.992] ${
+                      isBad
+                        ? 'card-surface-bad'
+                        : isOk
+                        ? 'card-surface-ok'
+                        : isCardSelected
+                        ? 'card-surface-selected z-10'
+                        : 'card-surface-default'
                     }`}
                   >
                     {/* Card Header: Quiet Numbered Title + Top-Right Status & Overflow */}
@@ -2191,14 +2291,14 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                         )}
 
                         <div className="min-w-0 flex-1 space-y-1">
-                          <h3 className="text-xs sm:text-[13px] font-semibold text-slate-900 dark:text-[#E3E3E3] leading-snug line-clamp-2">
-                            <span className="text-slate-400 dark:text-zinc-500 font-medium tabular-nums mr-1.5">
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-[#F1F3F5] leading-snug line-clamp-2">
+                            <span className="text-slate-400 dark:text-[#9AA0A6] font-medium tabular-nums mr-1.5">
                               {idx + 1}.
                             </span>
                             {sanitizeItemName(item.name)}
                           </h3>
 
-                          <div className="flex items-center gap-2 flex-wrap text-[11px] leading-tight text-slate-500 dark:text-[#8E918F]">
+                          <div className="flex items-center gap-2 flex-wrap text-xs leading-tight text-slate-500 dark:text-[#A3A8AE]">
                             {!isType1 && (
                               <span className="tabular-nums">
                                 {item.unitText || item.qty || '1 ชิ้น'}
@@ -2230,7 +2330,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                       e.stopPropagation();
                                       setEditingExpItemKey(null);
                                     }}
-                                    className="h-8 px-2.5 rounded-lg bg-slate-900 dark:bg-[#A8C7FA] text-white dark:text-[#131314] font-bold hover:opacity-90 cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 relative z-10"
+                                    className="h-8 px-2.5 rounded-lg bg-neutral-900 dark:bg-[#282A2C] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-semibold hover:opacity-90 cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 relative z-10"
                                     title="เสร็จสิ้น"
                                   >
                                     <Check size={12} strokeWidth={2.5} />
@@ -2249,7 +2349,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                   className={`text-left cursor-pointer hover:underline tabular-nums transition-colors ${
                                     hasValidExp
                                       ? 'text-rose-600 dark:text-[#F28B82] font-semibold'
-                                      : 'text-slate-400 dark:text-[#8E918F] hover:text-blue-600 dark:hover:text-[#A8C7FA]'
+                                      : 'text-slate-500 dark:text-[#A3A8AE] hover:text-slate-900 dark:hover:text-white'
                                   }`}
                                   title="แตะเพื่อแก้ไขวันหมดอายุ (EXP)"
                                 >
@@ -2270,7 +2370,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                   handleSelectCard(item.itemKey, false, true, false);
                                   setExpandedMultiItems(nextOpen ? { [item.itemKey]: true } : {});
                                 }}
-                                className="inline-flex items-center gap-0.5 text-slate-500 dark:text-[#C4C7C5] hover:text-blue-600 dark:hover:text-[#A8C7FA] font-medium cursor-pointer tabular-nums"
+                                className="inline-flex items-center gap-0.5 text-slate-500 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-white font-medium cursor-pointer tabular-nums"
                               >
                                 <span>{subItems.length} ขนาด</span>
                                 {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
@@ -2280,26 +2380,18 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                         </div>
                       </div>
 
-                      {/* Quick Action Check (✓) + Defect (✕) + Mobile Overflow */}
+                      {/* Desktop Quick Action Check (✓) + Defect (✕) | Mobile 3-Dot Portal Menu */}
                       <div className="flex items-center gap-1 shrink-0" data-item-menu-root="true" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (isBad) {
-                              onToggleCheck(item.itemKey, '', item.name, selectedWeek, true, '');
-                            } else if (isType2) {
-                              onToggleCheck(item.itemKey, 'ผิดปกติ', item.name, selectedWeek, true, Array(subItems.length).fill('0').join(', '));
-                            } else if (isType1) {
-                              handleSetCount(0);
-                            } else {
-                              onToggleCheck(item.itemKey, 'ผิดปกติ', item.name, selectedWeek, true, '0');
-                            }
+                            handleToggleDefect();
                           }}
                           aria-label={isBad ? `ยกเลิกสถานะชำรุด: ${item.name}` : `ทำเครื่องหมายชำรุด: ${item.name}`}
                           aria-pressed={isBad}
                           title={isBad ? 'ชำรุด (แตะเพื่อยกเลิก)' : 'ทำเครื่องหมายชำรุด'}
-                          className={`w-8 h-8 lg:w-6 lg:h-6 rounded-full flex items-center justify-center shrink-0 transition cursor-pointer ${
+                          className={`hidden lg:flex w-6 h-6 rounded-full items-center justify-center shrink-0 transition cursor-pointer ${
                             isBad
                               ? 'bg-rose-500/15 text-rose-600 dark:text-[#F28B82]'
                               : 'text-slate-300 dark:text-zinc-600 hover:text-rose-500 hover:bg-rose-500/10'
@@ -2312,20 +2404,12 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (isOk) {
-                              onToggleCheck(item.itemKey, '', item.name, selectedWeek, true, '');
-                            } else if (isType2) {
-                              handleMasterAllOk();
-                            } else if (isType1) {
-                              handleSetCount(targetTotalQty);
-                            } else {
-                              onToggleCheck(item.itemKey, 'ปกติ', item.name, selectedWeek, true, getRealTargetCheckValue(item));
-                            }
+                            handleToggleMobileCheck();
                           }}
                           aria-label={isOk ? `ยกเลิกสถานะตรวจผ่าน: ${item.name}` : `ตรวจผ่าน: ${item.name}`}
                           aria-pressed={isOk}
                           title={isOk ? 'ตรวจผ่านแล้ว (แตะเพื่อยกเลิก)' : 'แตะเพื่อทำเครื่องหมายตรวจผ่าน'}
-                          className={`w-9 h-9 lg:w-6 lg:h-6 rounded-full flex items-center justify-center shrink-0 touch-manipulation active:scale-95 transition cursor-pointer ${
+                          className={`hidden lg:flex w-6 h-6 rounded-full items-center justify-center shrink-0 transition cursor-pointer ${
                             isOk
                               ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/35'
                               : 'border border-slate-200 dark:border-zinc-700 text-slate-300 dark:text-zinc-600 hover:border-emerald-400 hover:text-emerald-600'
@@ -2337,58 +2421,63 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                         <div className="relative lg:hidden">
                           <button
                             type="button"
-                            onClick={() => setOpenItemMenuKey(isItemMenuOpen ? null : item.itemKey)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isItemMenuOpen) {
+                                setOpenItemMenuKey(null);
+                                setMenuAnchorEl(null);
+                              } else {
+                                setMenuAnchorEl(e.currentTarget);
+                                setOpenItemMenuKey(item.itemKey);
+                              }
+                            }}
                             aria-label={`ตัวเลือก: ${item.name}`}
-                            className="w-8 h-8 rounded-lg hover:bg-slate-100 dark:hover:bg-[#282A2C] text-slate-400 hover:text-slate-700 dark:hover:text-[#E3E3E3] flex items-center justify-center transition cursor-pointer touch-manipulation"
-                            title="แก้ไข / ลบ"
+                            aria-expanded={isItemMenuOpen}
+                            className="w-8 h-8 rounded-lg hover:bg-black/5 dark:hover:bg-white/[0.08] text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-[#E3E3E3] flex items-center justify-center transition cursor-pointer touch-manipulation"
+                            title="ตัวเลือก"
                           >
                             <MoreVertical size={15} />
                           </button>
 
-                        {isItemMenuOpen && (
-                          <div className="absolute right-0 top-8 z-30 w-40 rounded-xl bg-white dark:bg-[#282A2C] border border-slate-200 dark:border-white/15 shadow-lg py-1 text-xs font-bold text-slate-800 dark:text-[#E3E3E3] animate-in fade-in duration-100">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenItemMenuKey(null);
-                                handleOpenEditModal(item as any);
-                              }}
-                              className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
-                            >
-                              <Pencil size={13} />
-                              <span>แก้ไขรายละเอียด</span>
-                            </button>
-
-                            {!hasMultipleSubItems && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOpenItemMenuKey(null);
-                                  handleSelectCard(item.itemKey, true, false, true);
-                                  setEditingExpItemKey(item.itemKey);
-                                }}
-                                className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
-                              >
-                                <FileText size={13} />
-                                <span>แก้ไขวันหมดอายุ</span>
-                              </button>
-                            )}
-
-                            {canDelete && onDeleteItem && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOpenItemMenuKey(null);
-                                  onDeleteItem(type, item.id || item.itemKey);
-                                }}
-                                className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-500/15 text-rose-600 dark:text-[#F28B82] border-t border-slate-100 dark:border-white/10 mt-0.5 pt-1.5 cursor-pointer"
-                              >
-                                <Trash2 size={13} />
-                                <span>ลบรายการ</span>
-                              </button>
-                            )}
-                          </div>
-                        )}
+                          <FloatingActionMenu
+                            isOpen={isItemMenuOpen}
+                            anchorEl={isItemMenuOpen ? menuAnchorEl : null}
+                            itemName={sanitizeItemName(item.name)}
+                            isDefective={isBad}
+                            canDelete={Boolean(canDelete && onDeleteItem)}
+                            onClose={() => {
+                              setOpenItemMenuKey(null);
+                              setMenuAnchorEl(null);
+                            }}
+                            onEdit={() => handleOpenEditModal(item as any)}
+                            onSaveToDatabase={
+                              onSaveItemToDb
+                                ? async () => {
+                                    const ok = await onSaveItemToDb(item as any);
+                                    setActionNotice(
+                                      ok
+                                        ? `✓ บันทึก "${sanitizeItemName(item.name)}" ลงฐานข้อมูลแล้ว`
+                                        : `! ไม่สามารถบันทึก "${sanitizeItemName(item.name)}" ได้`
+                                    );
+                                    window.setTimeout(() => setActionNotice(null), 2600);
+                                  }
+                                : undefined
+                            }
+                            onToggleDefect={() => {
+                              handleToggleDefect();
+                              setActionNotice(
+                                isBad
+                                  ? `✓ ยกเลิกสถานะชำรุด "${sanitizeItemName(item.name)}"`
+                                  : `! แจ้งชำรุด "${sanitizeItemName(item.name)}" แล้ว`
+                              );
+                              window.setTimeout(() => setActionNotice(null), 2400);
+                            }}
+                            onDelete={
+                              canDelete && onDeleteItem
+                                ? () => onDeleteItem(type, item.id || item.itemKey)
+                                : undefined
+                            }
+                          />
                         </div>
                       </div>
                     </div>
@@ -2396,28 +2485,28 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     {/* Inline Qty Stepper ONLY when Type 1 */}
                     {isType1 && (
                       <div
-                        className="flex items-center justify-between gap-2 pt-1 text-[11px]"
+                        className="flex items-center justify-between gap-2 pt-1 text-xs"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <span className="text-slate-500 dark:text-[#8E918F]">
+                        <span className="text-slate-500 dark:text-[#A3A8AE]">
                           เป้าหมาย {targetTotalQty} {item.unitText || ''}
                         </span>
-                        <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-[#24262a] rounded-lg p-0.5">
+                        <div className="inline-flex items-center rounded-lg border border-slate-200/85 dark:border-zinc-800 divide-x divide-slate-200/80 dark:divide-zinc-800 overflow-hidden">
                           <button
                             type="button"
                             disabled={currentCount === 0}
                             onClick={() => handleSetCount(Math.max(0, (currentCount ?? targetTotalQty) - 1))}
-                            className="w-6 h-6 rounded bg-white dark:bg-[#1c1d20] text-slate-700 dark:text-zinc-200 flex items-center justify-center font-bold cursor-pointer disabled:opacity-40"
+                            className="w-6 h-6 text-slate-500 dark:text-zinc-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-zinc-800 dark:hover:text-white flex items-center justify-center cursor-pointer disabled:opacity-40"
                           >
                             <Minus size={11} />
                           </button>
-                          <span className="px-1.5 font-bold tabular-nums text-slate-800 dark:text-white">
+                          <span className="px-2 font-semibold tabular-nums text-slate-800 dark:text-white">
                             {currentCount !== null ? currentCount : '-'}
                           </span>
                           <button
                             type="button"
                             onClick={() => handleSetCount((currentCount ?? 0) + 1)}
-                            className="w-6 h-6 rounded bg-white dark:bg-[#1c1d20] text-slate-700 dark:text-zinc-200 flex items-center justify-center font-bold cursor-pointer"
+                            className="w-6 h-6 text-slate-500 dark:text-zinc-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-zinc-800 dark:hover:text-white flex items-center justify-center cursor-pointer"
                           >
                             <Plus size={11} />
                           </button>
@@ -2473,17 +2562,17 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                 className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 flex items-center justify-between gap-2 bg-slate-50 dark:bg-[#282A2C]"
                               >
                                 <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                                  <span className="font-bold text-xs text-slate-800 dark:text-[#E3E3E3] truncate" title={subLabel}>
+                                  <span className="font-bold text-[13px] text-slate-800 dark:text-[#F1F3F5] truncate" title={subLabel}>
                                     {subLabel}
                                   </span>
                                   {formattedSubExp && (
-                                    <span className="text-[10px] text-rose-600 dark:text-[#F28B82] font-semibold truncate tabular-nums">
+                                    <span className="text-xs text-rose-600 dark:text-[#F28B82] font-semibold truncate tabular-nums">
                                       · {formattedSubExp}
                                     </span>
                                   )}
                                 </div>
 
-                                <span className="text-[10px] font-bold text-slate-500 dark:text-[#8E918F] tabular-nums shrink-0">
+                                <span className="text-xs font-bold text-slate-500 dark:text-[#A3A8AE] tabular-nums shrink-0">
                                   x{subQty}
                                 </span>
                               </div>
@@ -2523,6 +2612,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                           <div>
                             <input
                               type="number"
+                              inputMode="numeric"
                               max="9999"
                               maxLength={4}
                               value={psi1}
@@ -2531,10 +2621,10 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                 handleUpdateO2(val, psi2);
                               }}
                               placeholder="ถัง 1 (PSI)"
-                              className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-xs font-bold text-center text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA]"
+                              className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-xs font-bold text-center tabular-nums text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA]"
                             />
                             {isLow1 && (
-                              <span className="text-[10px] text-rose-500 dark:text-[#F28B82] font-bold block mt-0.5">
+                              <span className="text-xs text-rose-500 dark:text-[#F28B82] font-bold block mt-0.5">
                                 ต่ำกว่า 500 PSI
                               </span>
                             )}
@@ -2542,6 +2632,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                           <div>
                             <input
                               type="number"
+                              inputMode="numeric"
                               max="9999"
                               maxLength={4}
                               value={psi2}
@@ -2550,10 +2641,10 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                                 handleUpdateO2(psi1, val);
                               }}
                               placeholder="ถัง 2 (PSI)"
-                              className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-xs font-bold text-center text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA]"
+                              className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-xs font-bold text-center tabular-nums text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA]"
                             />
                             {isLow2 && (
-                              <span className="text-[10px] text-rose-500 dark:text-[#F28B82] font-bold block mt-0.5">
+                              <span className="text-xs text-rose-500 dark:text-[#F28B82] font-bold block mt-0.5">
                                 ต่ำกว่า 500 PSI
                               </span>
                             )}
@@ -2607,9 +2698,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
       />
 
       {/* 🛡️ In-UI Bulk Action Confirmation Modal (Replaces native window.confirm) */}
-      {pendingBulkAction && (
+      {pendingBulkAction && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-black/60 animate-in fade-in"
+          className="fixed inset-0 z-[1050] flex items-center justify-center p-4 bg-black/60 animate-in fade-in"
           onClick={() => !isExecutingBulk && setPendingBulkAction(null)}
         >
           <div
@@ -2648,7 +2739,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                     ? 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน (44 รายการ)?'
                     : 'ตรวจผ่านปกติครบ 5 สัปดาห์?'}
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-[#8E918F] mt-0.5">
+                <p className="text-xs text-slate-500 dark:text-[#A3A8AE] mt-0.5">
                   {pendingBulkAction === 'clear_all'
                     ? 'รายการอุปกรณ์ทั้งหมดในหมวดนี้จะถูกลบถาวร ไม่สามารถย้อนกลับได้'
                     : pendingBulkAction === 'clear_checks'
@@ -2730,12 +2821,12 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
                   }
                   setPendingBulkAction(null);
                 }}
-                className={`flex-1 py-2.5 rounded-xl text-white font-bold text-xs cursor-pointer transition active:scale-95 disabled:opacity-60 ${
+                className={`flex-1 py-2.5 rounded-xl font-bold text-xs cursor-pointer transition active:scale-95 disabled:opacity-60 ${
                   pendingBulkAction === 'pass_5_weeks'
-                    ? 'bg-indigo-600 hover:bg-indigo-700'
+                    ? 'bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3]'
                     : pendingBulkAction === 'reset_bag_22'
-                    ? 'bg-amber-600 hover:bg-amber-700'
-                    : 'bg-rose-600 hover:bg-rose-700'
+                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                    : 'bg-rose-600 hover:bg-rose-700 text-white'
                 }`}
               >
                 {pendingBulkAction === 'reset_bag_22' && isExecutingBulk
@@ -2744,8 +2835,23 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
+      <ItemContextMenu
+        isOpen={Boolean(contextMenuState)}
+        x={contextMenuState?.x ?? 0}
+        y={contextMenuState?.y ?? 0}
+        itemName={contextMenuState ? sanitizeItemName(contextMenuState.item.name) : ''}
+        onClose={() => setContextMenuState(null)}
+        onEdit={contextMenuState ? () => handleOpenEditModal(contextMenuState.item) : undefined}
+        onDelete={
+          contextMenuState && canDelete && onDeleteItem
+            ? () => onDeleteItem(type, contextMenuState.item.id || contextMenuState.item.itemKey)
+            : undefined
+        }
+        canDelete={canDelete}
+      />
     </div>
   );
-};
+});

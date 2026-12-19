@@ -100,7 +100,7 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
       case 'cart':
         return <Truck size={14} className="text-[#F57C00]" />;
       default:
-        return <Stethoscope size={14} className="text-[#1877F2]" />;
+        return <Stethoscope size={14} className="text-blue-600" />;
     }
   };
 
@@ -180,19 +180,12 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
   ];
 
   return (
-    <div
-      style={{
-        fontFamily: "'Sarabun', 'Inter', sans-serif !important",
-      }}
-      className="relative py-2.5 transition-all duration-500 overflow-hidden rounded-3xl"
-    >
+    <div className="relative py-2.5 overflow-hidden rounded-3xl">
       {/* Dynamic Atmospheric Background Overlay */}
       <div
-        className="absolute inset-0 pointer-events-none transition-all duration-700 ease-out -z-10 rounded-3xl"
+        className="absolute inset-0 pointer-events-none transition-opacity duration-300 ease-out -z-10 rounded-3xl"
         style={{
-          background: `radial-gradient(circle at 50% 25%, ${getDynamicMoodColor()} 0%, rgba(240, 242, 245, 0.4) 80%)`,
-          backdropFilter: 'blur(20px)',
-          WebkitBackdropFilter: 'blur(20px)',
+          background: `radial-gradient(circle at 50% 25%, ${getDynamicMoodColor()} 0%, rgba(240, 242, 245, 0.85) 80%)`,
         }}
       />
 
@@ -200,19 +193,13 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
       <div className="px-3 sm:px-4 mb-3 flex items-center justify-between">
         <div>
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#1877F2] animate-pulse" />
-            <h3
-              style={{ fontFamily: "'Sarabun', sans-serif !important", fontWeight: 700 }}
-              className="text-base sm:text-lg text-[#050505] tracking-tight"
-            >
+            <span className="w-2.5 h-2.5 rounded-full bg-blue-600" />
+            <h3 className="text-base sm:text-lg font-bold text-[#050505] tracking-tight">
               {title}
             </h3>
           </div>
           {subtitle && (
-            <p
-              style={{ fontFamily: "'Sarabun', sans-serif !important", fontWeight: 400 }}
-              className="text-xs text-[#65676B] mt-0.5"
-            >
+            <p className="text-xs sm:text-[13px] font-normal text-[#4b5563] mt-0.5">
               {subtitle}
             </p>
           )}
@@ -220,10 +207,7 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
 
         <div className="flex items-center gap-2">
           {filteredItems.length > 0 && (
-            <span
-              style={{ fontFamily: "'Sarabun', sans-serif !important", fontWeight: 600 }}
-              className="text-xs text-[#1877F2] bg-[#E7F3FF] px-2.5 py-1 rounded-full border border-[#1877F2]/20"
-            >
+            <span className="text-xs font-semibold text-blue-600 bg-[#E7F3FF] px-2.5 py-1 rounded-full border border-blue-600/20 tabular-nums">
               {Math.min(activeIndex + 1, filteredItems.length)} / {filteredItems.length}
             </span>
           )}
@@ -231,7 +215,7 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
             <button
               onClick={onOpenBarcodeScan}
               type="button"
-              className="p-2 rounded-xl bg-white border border-[#E4E6EB] text-[#1877F2] hover:bg-[#F0F2F5] transition shadow-xs flex items-center gap-1.5 cursor-pointer"
+              className="p-2 rounded-xl bg-white border border-[#E4E6EB] text-blue-600 hover:bg-slate-100 transition shadow-xs flex items-center gap-1.5 cursor-pointer"
               title="สแกนบาร์โค้ดด่วน"
             >
               <Camera size={16} />
@@ -254,20 +238,16 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
                 setCategoryFilter(cat.key);
                 setActiveIndex(0);
               }}
-              style={{
-                fontFamily: "'Sarabun', sans-serif !important",
-                fontWeight: isActive ? 600 : 500,
-              }}
-              className={`px-3 py-1 rounded-full text-xs transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+              className={`px-3 py-1 rounded-full text-xs transition-colors duration-150 cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
                 isActive
-                  ? 'bg-[#1877F2] text-white shadow-xs'
-                  : 'bg-white text-[#65676B] border border-[#E4E6EB] hover:bg-[#F0F2F5]'
+                  ? 'font-semibold bg-blue-600 text-white shadow-xs'
+                  : 'font-medium bg-white text-[#4b5563] border border-[#E4E6EB] hover:bg-slate-100'
               }`}
             >
               <span>{cat.label}</span>
               <span
-                className={`text-[10px] px-1.5 py-0.2 rounded-full ${
-                  isActive ? 'bg-white/25 text-white' : 'bg-[#F0F2F5] text-[#65676B]'
+                className={`text-xs px-1.5 py-0.2 rounded-full tabular-nums ${
+                  isActive ? 'bg-white/25 text-white' : 'bg-slate-100 text-[#4b5563]'
                 }`}
               >
                 {cat.count}
@@ -300,7 +280,6 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
                 <div key={slideKey} className="swiper-slide h-auto">
                   <div
                     style={{
-                      fontFamily: "'Sarabun', sans-serif !important",
                       backgroundColor: '#FFFFFF',
                       borderRadius: '24px',
                       border: itemIsBad
@@ -308,52 +287,41 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
                         : itemIsOk
                         ? '2px solid #00A400'
                         : isCurrentActive
-                        ? '2px solid #1877F2'
-                        : '1px solid #E4E6EB',
+                        ? '2px solid #2563EB'
+                        : '1px solid #E2E8F0',
                       boxShadow: isCurrentActive
-                        ? '0 20px 40px -10px rgba(24, 119, 242, 0.22), 0 2px 6px rgba(0, 0, 0, 0.04)'
+                        ? '0 20px 40px -10px rgba(37, 99, 235, 0.22), 0 2px 6px rgba(0, 0, 0, 0.04)'
                         : '0 4px 16px rgba(0, 0, 0, 0.06)',
                     }}
-                    className="flex flex-col justify-between h-full bg-white transition-all duration-300 relative select-none overflow-hidden transform-gpu contain-content"
+                    className="flex flex-col justify-between h-full bg-white transition-[transform,border-color,opacity] duration-200 relative select-none overflow-hidden transform-gpu contain-content"
                   >
-                    {/* 3. Cover Banner (Cinematic Deep Blue Medical with Frosted Glass Badge Overlay) */}
+                    {/* 3. Cover Banner (Cinematic Deep Blue Medical with Crisp Badge Overlay) */}
                     <div className="relative w-full h-32 sm:h-36 overflow-hidden bg-slate-900 shrink-0">
                       <img
                         src={coverImgSrc}
                         alt={item.categoryName || 'Medical Cover'}
-                        className="w-full h-full object-cover opacity-90 transition-transform duration-700 ease-out group-hover:scale-105"
+                        className="w-full h-full object-cover opacity-90 transition-transform duration-300 ease-out group-hover:scale-105"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/30 to-black/10" />
 
-                      {/* Translucent Glass Pill on Cover Banner */}
+                      {/* Crisp Pill on Cover Banner */}
                       <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-1.5">
                         <div
                           style={{
-                            backdropFilter: 'blur(10px)',
-                            WebkitBackdropFilter: 'blur(10px)',
-                            backgroundColor: 'rgba(255, 255, 255, 0.85)',
-                            border: '1px solid rgba(255, 255, 255, 0.6)',
+                            backgroundColor: 'rgba(255, 255, 255, 0.94)',
+                            border: '1px solid rgba(255, 255, 255, 0.7)',
                           }}
                           className="px-2.5 py-1 rounded-full flex items-center gap-1.5 shadow-xs"
                         >
                           {getCategoryIcon(item.category)}
-                          <span
-                            style={{ fontFamily: "'Sarabun', sans-serif !important", fontWeight: 600 }}
-                            className="text-[11px] text-[#050505] tracking-tight"
-                          >
+                          <span className="text-xs font-semibold text-[#050505] tracking-tight">
                             {item.categoryName || 'อุปกรณ์วิสัญญี'}
                           </span>
                         </div>
 
                         {/* Status Chip on Cover */}
                         <span
-                          style={{
-                            backdropFilter: 'blur(8px)',
-                            WebkitBackdropFilter: 'blur(8px)',
-                            fontFamily: "'Sarabun', sans-serif !important",
-                            fontWeight: 600,
-                          }}
-                          className={`text-[11px] px-2.5 py-0.5 rounded-full flex items-center gap-1 shadow-xs ${
+                          className={`text-xs font-semibold px-2.5 py-0.5 rounded-full flex items-center gap-1 shadow-xs ${
                             itemIsOk
                               ? 'bg-emerald-500/90 text-white'
                               : itemIsBad
@@ -370,12 +338,12 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
                       {/* Item No / Code Badges floating at bottom of Cover banner */}
                       <div className="absolute bottom-2 left-2.5 flex items-center gap-1.5 flex-wrap">
                         {item.no && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-md bg-[#1877F2] text-white font-semibold shadow-xs">
+                          <span className="text-xs px-2 py-0.5 rounded-md bg-blue-600 text-white font-semibold shadow-xs tabular-nums">
                             #{item.no}
                           </span>
                         )}
                         {item.code && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-md bg-white/90 text-[#050505] font-mono shadow-xs">
+                          <span className="text-xs px-2 py-0.5 rounded-md bg-white/90 text-[#050505] font-mono shadow-xs">
                             {item.code}
                           </span>
                         )}
@@ -406,20 +374,11 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
                           )}
 
                           <div className="flex-1 min-w-0">
-                            <h4
-                              style={{
-                                fontFamily: "'Sarabun', sans-serif !important",
-                                fontWeight: 600,
-                              }}
-                              className="text-sm sm:text-base text-[#050505] line-clamp-2 leading-snug"
-                            >
+                            <h4 className="text-[15px] sm:text-base font-semibold text-[#050505] line-clamp-2 leading-snug">
                               {item.name}
                             </h4>
                             {item.spec && (
-                              <p
-                                style={{ fontFamily: "'Sarabun', sans-serif !important", fontWeight: 400 }}
-                                className="text-xs text-[#65676B] line-clamp-1 mt-0.5"
-                              >
+                              <p className="text-xs sm:text-[13px] font-normal text-[#4b5563] line-clamp-1 mt-0.5">
                                 {item.spec}
                               </p>
                             )}
@@ -429,23 +388,18 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
                         {/* Location and Expiration meta tags */}
                         <div className="space-y-1 mb-3 pt-1">
                           {item.location && (
-                            <div className="flex items-center gap-1.5 text-xs text-[#1877F2]">
+                            <div className="flex items-center gap-1.5 text-xs sm:text-[13px] font-medium text-blue-600">
                               <span className="shrink-0">📍</span>
-                              <span
-                                style={{ fontFamily: "'Sarabun', sans-serif !important", fontWeight: 500 }}
-                                className="truncate"
-                              >
+                              <span className="truncate">
                                 {item.location}
                               </span>
                             </div>
                           )}
 
                           {item.exp && (
-                            <div className="flex items-center gap-1.5 text-xs text-[#FA383E]">
+                            <div className="flex items-center gap-1.5 text-xs sm:text-[13px] font-medium text-[#FA383E]">
                               <span className="shrink-0">⏳</span>
-                              <span
-                                style={{ fontFamily: "'Sarabun', sans-serif !important", fontWeight: 500 }}
-                              >
+                              <span>
                                 หมดอายุ: {formatAnyExpDisplayBE(item.exp) || item.exp}
                               </span>
                             </div>
@@ -488,14 +442,10 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
                             <button
                               type="button"
                               onClick={() => onToggleCheck(item.itemKey, 'ปกติ', item.name)}
-                              style={{
-                                fontFamily: "'Sarabun', sans-serif !important",
-                                fontWeight: 600,
-                              }}
-                              className={`flex-1 py-2.5 px-3 rounded-xl text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 ${
+                              className={`flex-1 py-2.5 px-3 rounded-xl text-[13px] font-semibold flex items-center justify-center gap-1.5 transition-[transform,background-color,border-color,color] duration-150 cursor-pointer active:scale-95 ${
                                 itemIsOk
-                                  ? 'bg-[#00A400] text-white shadow-md shadow-[#00A400]/30 border border-[#00A400]'
-                                  : 'bg-[#F0F2F5] text-[#050505] hover:bg-emerald-50 hover:text-emerald-700 border border-[#E4E6EB]'
+                                  ? 'bg-[#00A400] text-white shadow-sm border border-[#00A400]'
+                                  : 'bg-slate-100 text-[#050505] hover:bg-emerald-50 hover:text-emerald-700 border border-[#E4E6EB]'
                               }`}
                             >
                               <Check size={16} strokeWidth={2.5} />
@@ -505,14 +455,10 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
                             <button
                               type="button"
                               onClick={() => onToggleCheck(item.itemKey, 'ผิดปกติ', item.name)}
-                              style={{
-                                fontFamily: "'Sarabun', sans-serif !important",
-                                fontWeight: 600,
-                              }}
-                              className={`flex-1 py-2.5 px-3 rounded-xl text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 ${
+                              className={`flex-1 py-2.5 px-3 rounded-xl text-[13px] font-semibold flex items-center justify-center gap-1.5 transition-[transform,background-color,border-color,color] duration-150 cursor-pointer active:scale-95 ${
                                 itemIsBad
-                                  ? 'bg-[#FA383E] text-white shadow-md shadow-[#FA383E]/30 border border-[#FA383E]'
-                                  : 'bg-[#F0F2F5] text-[#050505] hover:bg-rose-50 hover:text-rose-700 border border-[#E4E6EB]'
+                                  ? 'bg-[#FA383E] text-white shadow-sm border border-[#FA383E]'
+                                  : 'bg-slate-100 text-[#050505] hover:bg-rose-50 hover:text-rose-700 border border-[#E4E6EB]'
                               }`}
                             >
                               <X size={16} strokeWidth={2.5} />
@@ -523,7 +469,7 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
                               <button
                                 type="button"
                                 onClick={() => onOpenDetail(item.rawItem, check)}
-                                className="p-2.5 rounded-xl bg-[#F0F2F5] text-[#65676B] hover:text-[#050505] hover:bg-[#E4E6EB] transition shrink-0 cursor-pointer"
+                                className="p-2.5 rounded-xl bg-slate-100 text-[#65676B] hover:text-[#050505] hover:bg-[#E4E6EB] transition shrink-0 cursor-pointer"
                                 title="ดูรายละเอียดเพิ่มเติม"
                               >
                                 <MoreVertical size={16} />
@@ -540,8 +486,7 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
                               value={check?.note || ''}
                               onChange={(e) => onUpdateNote(item.itemKey, e.target.value)}
                               placeholder="ระบุอาการเสีย หรือปัญหาที่พบ..."
-                              style={{ fontFamily: "'Sarabun', sans-serif !important" }}
-                              className="w-full px-3 py-1.5 text-xs rounded-xl bg-rose-50 border border-rose-300 outline-none text-rose-900 placeholder:text-rose-400 focus:ring-1 focus:ring-rose-500"
+                              className="w-full px-3 py-1.5 text-[13px] rounded-xl bg-rose-50 border border-rose-300 outline-none text-rose-900 placeholder:text-rose-400 focus:ring-1 focus:ring-rose-500"
                             />
                           </div>
                         )}
@@ -557,7 +502,7 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
           <div className="flex items-center justify-between mt-3 px-2">
             <button
               type="button"
-              className="swiper-button-prev-custom w-9 h-9 rounded-full bg-white border border-[#E4E6EB] text-[#050505] hover:bg-[#F0F2F5] flex items-center justify-center shadow-xs cursor-pointer active:scale-90 transition"
+              className="swiper-button-prev-custom w-9 h-9 rounded-full bg-white border border-[#E4E6EB] text-[#050505] hover:bg-slate-100 flex items-center justify-center shadow-xs cursor-pointer active:scale-90 transition"
               title="ก่อนหน้า"
             >
               <ChevronLeft size={18} />
@@ -567,7 +512,7 @@ export const SwiperInspectionCarousel: React.FC<SwiperInspectionCarouselProps> =
 
             <button
               type="button"
-              className="swiper-button-next-custom w-9 h-9 rounded-full bg-white border border-[#E4E6EB] text-[#050505] hover:bg-[#F0F2F5] flex items-center justify-center shadow-xs cursor-pointer active:scale-90 transition"
+              className="swiper-button-next-custom w-9 h-9 rounded-full bg-white border border-[#E4E6EB] text-[#050505] hover:bg-slate-100 flex items-center justify-center shadow-xs cursor-pointer active:scale-90 transition"
               title="ถัดไป"
             >
               <ChevronRight size={18} />

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   AlertTriangle,
   ChevronRight,
@@ -20,6 +20,8 @@ import {
   Menu,
   Megaphone,
   Shield,
+  MapPin,
+  Clock,
 } from 'lucide-react';
 import { CheckItemState, DrugItem, EquipmentItem, ExpiryAlertItem, ListConfig, User } from '../types';
 import { formatAnyExpDisplayBE } from '../utils/dateUtils';
@@ -38,14 +40,7 @@ import {
   isValidInventoryItem,
 } from '../utils/inventoryStats';
 import { ROOMS } from '../constants/initialData';
-import { Swiper, SwiperSlide } from 'swiper/react';
-import { EffectCoverflow, Pagination } from 'swiper/modules';
 import { useDataContext } from '../context/DataContext';
-
-// Import Swiper styles
-import 'swiper/css';
-import 'swiper/css/effect-coverflow';
-import 'swiper/css/pagination';
 
 interface ModernDashboardProps {
   currentUser: User | null;
@@ -96,7 +91,7 @@ const CATEGORY_ORDER: Array<'medicine' | 'equipment' | 'bag' | 'cart'> = [
 ];
 const CATEGORY_COUNT = CATEGORY_ORDER.length;
 
-export const ModernDashboard: React.FC<ModernDashboardProps> = ({
+export const ModernDashboard: React.FC<ModernDashboardProps> = React.memo(({
   currentUser,
   drugs,
   equipment,
@@ -104,8 +99,9 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
   globalChecks,
   expiryAlerts,
   theme,
+  onToggleTheme,
   onNavigate,
-  activeCategory = 'bag',
+  activeCategory = 'medicine',
   activeCategoryIndex,
   onSelectCategory,
   onSelectRoom,
@@ -123,14 +119,29 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
   unreadBadgeCount,
   canAccessAdmin = false,
   onOpenAdminCenter,
-  isTopHeaderVisible = true,
 }) => {
   const { activeChannel, wardAppRules } = useDataContext();
   const isDarkMode = theme ? theme === 'dark' : true;
-  const swiperRef = React.useRef<any>(null);
   const [dashSearchTerm, setDashSearchTerm] = useState('');
   const [showAlerts, setShowAlerts] = useState(false);
+  const [showAllAlerts, setShowAllAlerts] = useState(false);
   const [coverFallbackMap, setCoverFallbackMap] = useState<Record<string, boolean>>({});
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Press "/" outside inputs to jump straight to dashboard search
+  useEffect(() => {
+    const handleSlashShortcut = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return;
+      if (!searchInputRef.current) return;
+      e.preventDefault();
+      searchInputRef.current.focus();
+    };
+    window.addEventListener('keydown', handleSlashShortcut);
+    return () => window.removeEventListener('keydown', handleSlashShortcut);
+  }, []);
 
   // Listen for user profile updates in real-time
   const [, setProfileTrigger] = useState(0);
@@ -147,7 +158,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
   const effectiveDisplayName =
     (currentUser?.displayName || currentUser?.name || '').trim() || 'ผู้ใช้งาน';
 
-  // Helper to map category ID / index to Swiper slide index (center cycle of 15-item loopedCategories)
+  // Helper to map category ID / index to active focus card (0..3)
   const resolvedCategoryIndex = useMemo(() => {
     if (typeof activeCategoryIndex === 'number' && activeCategoryIndex >= 0 && activeCategoryIndex < CATEGORY_COUNT) {
       return activeCategoryIndex;
@@ -156,94 +167,248 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
     return found >= 0 ? found : 2;
   }, [activeCategory, activeCategoryIndex]);
 
-  const initialSlideIndex = useMemo(() => CATEGORY_COUNT + resolvedCategoryIndex, [resolvedCategoryIndex]);
-  const lastSlideModRef = React.useRef<number>(resolvedCategoryIndex);
+  // 3x cloned track ([cycle0, cycle1, cycle2] = 12 slides) guarantees full viewport buffers on both sides at all times
+  const [focusedIndex, setFocusedIndex] = useState<number>(resolvedCategoryIndex);
+  const [virtualIndex, setVirtualIndex] = useState<number>(CATEGORY_COUNT + resolvedCategoryIndex);
+  const [isTransitionEnabled, setIsTransitionEnabled] = useState<boolean>(true);
+  const wrapFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  React.useEffect(() => {
-    if (!swiperRef.current) return;
-    if (lastSlideModRef.current === resolvedCategoryIndex) return;
-    const currentRealMod = ((swiperRef.current.realIndex ?? 0) % CATEGORY_COUNT + CATEGORY_COUNT) % CATEGORY_COUNT;
-    if (currentRealMod !== resolvedCategoryIndex) {
-      try {
-        lastSlideModRef.current = resolvedCategoryIndex;
-        swiperRef.current.slideTo(CATEGORY_COUNT + resolvedCategoryIndex, 300);
-      } catch {
-        // ignore
-      }
-    }
+  useEffect(() => {
+    setFocusedIndex(resolvedCategoryIndex);
+    setVirtualIndex((prev) => {
+      const currentNormalized = ((prev % CATEGORY_COUNT) + CATEGORY_COUNT) % CATEGORY_COUNT;
+      if (currentNormalized === resolvedCategoryIndex) return prev;
+      setIsTransitionEnabled(true);
+      return CATEGORY_COUNT + resolvedCategoryIndex;
+    });
   }, [resolvedCategoryIndex]);
 
-  // Window Resize & Viewport Breakpoint Listener to re-calculate Swiper dimensions & reset layout
-  useLayoutEffect(() => {
-    const handleResize = () => {
-      if (swiperRef.current) {
-        try {
-          swiperRef.current.update();
-          swiperRef.current.updateSize();
-          swiperRef.current.updateSlides();
-          swiperRef.current.updateProgress();
-        } catch {
-          // ignore
-        }
+  const notifyCategory = useCallback(
+    (normalized: number) => {
+      setFocusedIndex(normalized);
+      const catId = CATEGORY_ORDER[normalized];
+      if (catId && onSelectCategory) {
+        onSelectCategory(catId, normalized);
       }
-    };
+    },
+    [onSelectCategory]
+  );
 
-    window.addEventListener('resize', handleResize, { passive: true });
-    window.addEventListener('orientationchange', handleResize, { passive: true });
+  const normalizeWrapIfNeeded = useCallback((idx: number) => {
+    if (idx < CATEGORY_COUNT) {
+      setIsTransitionEnabled(false);
+      setVirtualIndex(idx + CATEGORY_COUNT);
+    } else if (idx >= CATEGORY_COUNT * 2) {
+      setIsTransitionEnabled(false);
+      setVirtualIndex(idx - CATEGORY_COUNT);
+    }
+  }, []);
 
-    const timer = setTimeout(handleResize, 120);
+  const stepCarouselBy = useCallback(
+    (delta: number) => {
+      if (wrapFallbackTimerRef.current) {
+        clearTimeout(wrapFallbackTimerRef.current);
+        wrapFallbackTimerRef.current = null;
+      }
+      setIsTransitionEnabled(true);
+      setVirtualIndex((prev) => {
+        const clampedPrev =
+          prev < CATEGORY_COUNT
+            ? prev + CATEGORY_COUNT
+            : prev >= CATEGORY_COUNT * 2
+            ? prev - CATEGORY_COUNT
+            : prev;
+        const nextVirtual = prev === clampedPrev ? prev + delta : clampedPrev + delta;
+        const normalized = ((nextVirtual % CATEGORY_COUNT) + CATEGORY_COUNT) % CATEGORY_COUNT;
+        // Defer external callback slightly outside state updater
+        queueMicrotask(() => notifyCategory(normalized));
+        wrapFallbackTimerRef.current = setTimeout(() => {
+          normalizeWrapIfNeeded(nextVirtual);
+        }, 360);
+        return nextVirtual;
+      });
+    },
+    [notifyCategory, normalizeWrapIfNeeded]
+  );
 
+  const goToCategoryIndex = useCallback(
+    (nextIdx: number) => {
+      const currentNorm = ((virtualIndex % CATEGORY_COUNT) + CATEGORY_COUNT) % CATEGORY_COUNT;
+      const delta = nextIdx - currentNorm;
+      if (delta === 0) return;
+      stepCarouselBy(delta);
+    },
+    [virtualIndex, stepCarouselBy]
+  );
+
+  const handleTrackTransitionEnd = useCallback(() => {
+    if (wrapFallbackTimerRef.current) {
+      clearTimeout(wrapFallbackTimerRef.current);
+      wrapFallbackTimerRef.current = null;
+    }
+    normalizeWrapIfNeeded(virtualIndex);
+  }, [virtualIndex, normalizeWrapIfNeeded]);
+
+  useEffect(() => {
+    if (!isTransitionEnabled) {
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setIsTransitionEnabled(true));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
+    }
+  }, [isTransitionEnabled]);
+
+  useEffect(() => {
     return () => {
-      clearTimeout(timer);
-      window.removeEventListener('resize', handleResize);
-      window.removeEventListener('orientationchange', handleResize);
+      if (wrapFallbackTimerRef.current) clearTimeout(wrapFallbackTimerRef.current);
     };
   }, []);
 
-  // Smooth Gesture vs Click separation using Swiper sliderMove + pointer delta
-  const pointerStartRef = React.useRef<{ x: number; y: number } | null>(null);
-  const isDragActionRef = React.useRef<boolean>(false);
-  const dragSuppressionUntilRef = React.useRef<number>(0);
-  const lastNavTimeRef = React.useRef<number>(0);
+  // Smooth pointer-captured carousel drag tracking with velocity flick support
+  const [dragOffsetPx, setDragOffsetPx] = useState<number>(0);
+  const [isDraggingCarousel, setIsDraggingCarousel] = useState<boolean>(false);
+  const carouselViewportRef = useRef<HTMLDivElement | null>(null);
+  const wheelLockRef = useRef<number>(0);
+  const dragSessionRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startTime: number;
+    lastDx: number;
+    hasDragged: boolean;
+  } | null>(null);
+  const didSwipeDragRef = useRef<boolean>(false);
+  const dragResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const handlePointerDown = (e: React.PointerEvent) => {
-    pointerStartRef.current = { x: e.clientX, y: e.clientY };
-    isDragActionRef.current = false;
+  const finishDragSession = useCallback(
+    (commitSwipe: boolean, pointerId?: number) => {
+      const session = dragSessionRef.current;
+      dragSessionRef.current = null;
+      setIsDraggingCarousel(false);
+      setDragOffsetPx(0);
+
+      if (pointerId !== undefined && carouselViewportRef.current) {
+        try {
+          if (carouselViewportRef.current.hasPointerCapture(pointerId)) {
+            carouselViewportRef.current.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // ignore release errors
+        }
+      }
+
+      if (!session) return;
+
+      if (session.hasDragged) {
+        didSwipeDragRef.current = true;
+        if (dragResetTimerRef.current) clearTimeout(dragResetTimerRef.current);
+        dragResetTimerRef.current = setTimeout(() => {
+          didSwipeDragRef.current = false;
+        }, 80);
+
+        if (commitSwipe) {
+          const elapsed = Math.max(1, Date.now() - session.startTime);
+          const velocity = session.lastDx / elapsed; // px per ms
+          const shouldAdvanceNext = session.lastDx <= -36 || velocity <= -0.35;
+          const shouldAdvancePrev = session.lastDx >= 36 || velocity >= 0.35;
+          if (shouldAdvanceNext) {
+            goToCategoryIndex(focusedIndex + 1);
+          } else if (shouldAdvancePrev) {
+            goToCategoryIndex(focusedIndex - 1);
+          }
+        }
+      }
+    },
+    [focusedIndex, goToCategoryIndex]
+  );
+
+  useEffect(() => {
+    if (!isDraggingCarousel) return;
+    const handleWindowEnd = () => finishDragSession(true);
+    window.addEventListener('pointerup', handleWindowEnd);
+    window.addEventListener('pointercancel', handleWindowEnd);
+    return () => {
+      window.removeEventListener('pointerup', handleWindowEnd);
+      window.removeEventListener('pointercancel', handleWindowEnd);
+    };
+  }, [isDraggingCarousel, finishDragSession]);
+
+  useEffect(() => {
+    return () => {
+      if (dragResetTimerRef.current) clearTimeout(dragResetTimerRef.current);
+    };
+  }, []);
+
+  const handleCarouselPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    // Never hijack clicks starting on prev/next arrow or pagination dot controls
+    if ((e.target as HTMLElement | null)?.closest('[data-carousel-control="true"]')) return;
+    didSwipeDragRef.current = false;
+    dragSessionRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startTime: Date.now(),
+      lastDx: 0,
+      hasDragged: false,
+    };
   };
 
-  const handlePointerMove = (e: React.PointerEvent) => {
-    if (!pointerStartRef.current) return;
-    const dx = Math.abs(e.clientX - pointerStartRef.current.x);
-    const dy = Math.abs(e.clientY - pointerStartRef.current.y);
-    if (dx > 8 || dy > 8) {
-      isDragActionRef.current = true;
+  const handleCarouselPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    const dx = e.clientX - session.startX;
+    const dy = e.clientY - session.startY;
+
+    if (!session.hasDragged) {
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 0.9) {
+        session.hasDragged = true;
+        session.lastDx = dx;
+        setIsDraggingCarousel(true);
+        setDragOffsetPx(dx);
+        // Capture pointer only once an actual horizontal drag begins so normal taps still click the card
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore pointer capture unsupported errors
+        }
+      } else if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        // User is scrolling vertically; cancel horizontal drag tracking
+        dragSessionRef.current = null;
+      }
+    } else {
+      session.lastDx = dx;
+      setDragOffsetPx(dx);
     }
   };
 
-  const handlePointerUp = () => {
-    pointerStartRef.current = null;
-    if (isDragActionRef.current) {
-      dragSuppressionUntilRef.current = Date.now() + 240;
-      isDragActionRef.current = false;
-    }
+  const handleCarouselPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    finishDragSession(true, e.pointerId);
   };
 
-  const handlePointerCancel = () => {
-    pointerStartRef.current = null;
-    isDragActionRef.current = false;
+  const handleCarouselPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    finishDragSession(false, e.pointerId);
+  };
+
+  const handleCarouselWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const absX = Math.abs(e.deltaX);
+    const absY = Math.abs(e.deltaY);
+    const horizontalDelta = absX > absY ? e.deltaX : e.shiftKey ? e.deltaY : 0;
+    if (Math.abs(horizontalDelta) < 20) return;
+    const now = Date.now();
+    if (now - wheelLockRef.current < 320) return;
+    wheelLockRef.current = now;
+    if (horizontalDelta > 0) goToCategoryIndex(focusedIndex + 1);
+    else goToCategoryIndex(focusedIndex - 1);
   };
 
   const handleCategorySelect = (
     targetView: 'home' | 'eq_overview' | 'room_check' | 'bag_check' | 'cart_check' | 'users' | 'drug_check'
   ) => {
-    if (Date.now() < dragSuppressionUntilRef.current || isDragActionRef.current) {
-      return;
-    }
-
-    const now = Date.now();
-    if (now - lastNavTimeRef.current < 220) return;
-    lastNavTimeRef.current = now;
-
     if (onSelectCategory) {
       if (targetView === 'drug_check') onSelectCategory('medicine', 0);
       else if (targetView === 'room_check' || targetView === 'eq_overview') onSelectCategory('equipment', 1);
@@ -254,53 +419,56 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
     onNavigate(targetView);
   };
 
-  // Weather State
+  // Weather State (never prompts browser geolocation automatically on mount)
   const [weatherData, setWeatherData] = useState<{
     temp: number;
     humidity: number;
     condition: string;
     locationName: string;
+    isEstimated: boolean;
   }>({
     temp: 26,
     humidity: 82,
     condition: 'ปลอดโปร่ง',
     locationName: 'กรุงเทพฯ',
+    isEstimated: true,
   });
 
-  useEffect(() => {
-    let isMounted = true;
-    const fetchWeather = async (lat = 13.7563, lon = 100.5018) => {
-      try {
-        const res = await fetch(`/api/weather?latitude=${lat}&longitude=${lon}`);
-        if (res.ok) {
-          const data = await res.json();
-          if (isMounted && data.current) {
-            setWeatherData({
-              temp: Math.round(data.current.temperature_2m || 26),
-              humidity: data.current.relative_humidity_2m || 82,
-              condition: data.current.is_day ? 'ท้องฟ้าโปร่ง' : 'ปลอดโปร่ง',
-              locationName: 'กรุงเทพฯ',
-            });
-          }
+  const fetchWeatherByCoords = useCallback(async (lat = 13.7563, lon = 100.5018, label = 'กรุงเทพฯ') => {
+    try {
+      const res = await fetch(`/api/weather?latitude=${lat}&longitude=${lon}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.current) {
+          setWeatherData({
+            temp: Math.round(data.current.temperature_2m || 26),
+            humidity: Math.round(data.current.relative_humidity_2m || 80),
+            condition: data.current.is_day ? 'ท้องฟ้าโปร่ง' : 'ปลอดโปร่ง',
+            locationName: label,
+            isEstimated: false,
+          });
         }
-      } catch (e) {
-        // Fallback
       }
-    };
-
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => fetchWeather(pos.coords.latitude, pos.coords.longitude),
-        () => fetchWeather()
-      );
-    } else {
-      fetchWeather();
+    } catch {
+      // Keep quiet default fallback
     }
-
-    return () => {
-      isMounted = false;
-    };
   }, []);
+
+  useEffect(() => {
+    void fetchWeatherByCoords();
+  }, [fetchWeatherByCoords]);
+
+  const handleRequestWeatherLocation = () => {
+    if (!('geolocation' in navigator)) return;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        void fetchWeatherByCoords(pos.coords.latitude, pos.coords.longitude, 'ตำแหน่งปัจจุบัน');
+      },
+      () => {
+        // Keep current fallback if denied
+      }
+    );
+  };
 
   const computedStats = useMemo(
     () =>
@@ -568,15 +736,6 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
     },
   ], [drugsCount, equipmentCount, bagCount, cartCount]);
 
-  // Looped categories (12 items total: 3 cycles of the 4 categories)
-  const loopedCategories = useMemo(() => {
-    return [
-      ...categories.map((c) => ({ ...c, uniqueId: `${c.id}-c1` })),
-      ...categories.map((c) => ({ ...c, uniqueId: `${c.id}-c2` })),
-      ...categories.map((c) => ({ ...c, uniqueId: `${c.id}-c3` })),
-    ];
-  }, [categories]);
-
   const [dismissedAlertKeys, setDismissedAlertKeys] = useState<string[]>(() =>
     getDismissedAlertKeys()
   );
@@ -625,78 +784,35 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
   const totalAlertCount = defectiveItems.length + expiryWarningCount;
 
   return (
-    <div className="w-full max-w-full overflow-x-clip relative select-none">
+    <div className="w-full max-w-full overflow-x-clip relative">
       <style>{`
-        .swiper-pagination-bullet-active {
-          background: #3B82F6 !important;
-          width: 22px !important;
-          border-radius: 6px !important;
+        .home-focus-carousel {
+          --carousel-card-w: 84%;
         }
-        .card-grab-cursor,
-        .swiper,
-        .swiper-slide {
-          cursor: grab !important;
-          user-select: none !important;
-          -webkit-user-select: none !important;
+        @media (min-width: 640px) {
+          .home-focus-carousel {
+            --carousel-card-w: 56%;
+          }
         }
-        .card-grab-cursor:active,
-        .swiper:active,
-        .swiper.swiper-grabbing,
-        .swiper.swiper-grabbing *,
-        .swiper-slide:active {
-          cursor: grabbing !important;
+        @media (min-width: 1024px) {
+          .home-focus-carousel {
+            --carousel-card-w: 40%;
+          }
         }
-        .carousel-action-btn {
-          cursor: pointer !important;
-          pointer-events: auto !important;
+        @media (min-width: 1280px) {
+          .home-focus-carousel {
+            --carousel-card-w: 35%;
+          }
         }
-        .swiper-slide {
-          pointer-events: auto !important;
+        .home-focus-card {
+          user-select: none;
+          -webkit-user-select: none;
+          transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease, box-shadow 0.2s ease;
         }
-        .swiper-slide img {
+        .home-focus-card img {
           -webkit-user-drag: none;
           user-drag: none;
           pointer-events: none;
-        }
-
-        /* Focus Carousel: Smooth horizontal touch swipe + GPU transform & opacity */
-        .focus-carousel-swiper {
-          overflow: hidden !important;
-          width: 100% !important;
-          max-width: 100% !important;
-          padding-top: 16px !important;
-          padding-bottom: 30px !important;
-          touch-action: pan-y !important;
-        }
-        .focus-carousel-swiper .swiper-wrapper {
-          align-items: center !important;
-        }
-        .focus-carousel-swiper .swiper-slide {
-          overflow: visible !important;
-          min-width: 0 !important;
-          flex-shrink: 0 !important;
-        }
-        .focus-carousel-card {
-          transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease, box-shadow 0.3s ease !important;
-          will-change: transform, opacity;
-        }
-        .focus-carousel-swiper .swiper-slide-active {
-          z-index: 30 !important;
-        }
-        .focus-carousel-swiper .swiper-slide-active .focus-carousel-card {
-          transform: scale(1.04) translateZ(0) !important;
-          opacity: 1 !important;
-          box-shadow: 0 16px 36px -4px rgba(0, 0, 0, 0.45) !important;
-          z-index: 30 !important;
-        }
-        .focus-carousel-swiper .swiper-slide:not(.swiper-slide-active) .focus-carousel-card {
-          transform: scale(0.91) translateZ(0) !important;
-          opacity: 0.55 !important;
-          box-shadow: none !important;
-          z-index: 10 !important;
-        }
-        .focus-carousel-swiper .swiper-slide:not(.swiper-slide-active):hover .focus-carousel-card {
-          opacity: 0.82 !important;
         }
       `}</style>
 
@@ -720,25 +836,35 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
           </div>
         )}
         
-        {/* 0. Sticky Top Navigation Header (sticky top-0 z-40) */}
+        {/* 0. Sticky Top Navigation Header */}
         <header
-          className={`sticky top-0 z-40 lg:col-span-2 w-full min-w-0 px-4 sm:px-5 py-2.5 rounded-2xl border shadow-xs transition-colors duration-150 lg:transition-all lg:duration-300 lg:ease-out ${
-            isTopHeaderVisible
-              ? 'lg:translate-y-0 lg:opacity-100'
-              : 'lg:-translate-y-4 lg:opacity-0 lg:pointer-events-none'
-          } ${
-            isDarkMode
-              ? 'bg-[#1E1F20] border-white/10 text-[#E3E3E3]'
-              : 'bg-white border-slate-200 text-slate-900'
+          className={`sticky top-0 z-40 lg:col-span-2 w-full min-w-0 px-4 sm:px-5 py-2.5 rounded-2xl panel-surface-minimal transition-colors duration-150 ${
+            isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-900'
           }`}
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 sm:gap-2 font-valorant text-xl sm:text-2xl xl:text-3xl font-bold tracking-wider whitespace-nowrap shrink-0">
-              <span className={isDarkMode ? 'text-[#A8C7FA]' : 'text-blue-600'}>ANESTHESIA</span>
-              <span className={isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-900'}>CARE</span>
+            <div className="flex items-center gap-1.5 text-lg sm:text-xl font-extrabold tracking-tight whitespace-nowrap shrink-0">
+              <span className={isDarkMode ? 'text-[#A8C7FA]' : 'text-blue-600'}>Anesthesia</span>
+              <span className={isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-900'}>Care</span>
             </div>
 
             <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0">
+              {/* Theme Toggle Button */}
+              {onToggleTheme && (
+                <button
+                  type="button"
+                  onClick={onToggleTheme}
+                  className={`w-9 h-9 rounded-full border transition-colors active:scale-[0.98] cursor-pointer shrink-0 flex items-center justify-center ${
+                    isDarkMode
+                      ? 'bg-[#282A2C] hover:bg-[#333537] border-white/10 text-amber-300'
+                      : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                  }`}
+                  title={isDarkMode ? 'สลับเป็นโหมดสว่าง' : 'สลับเป็นโหมดมืด'}
+                  aria-label={isDarkMode ? 'สลับเป็นโหมดสว่าง' : 'สลับเป็นโหมดมืด'}
+                >
+                  {isDarkMode ? <Sun size={17} className="pointer-events-none" /> : <Moon size={17} className="pointer-events-none" />}
+                </button>
+              )}
 
 
               {/* Notification Bell */}
@@ -746,7 +872,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                 <button
                   type="button"
                   onClick={onOpenNotifications}
-                  className={`relative w-9 h-9 rounded-full border transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 flex items-center justify-center ${
+                  className={`relative w-9 h-9 rounded-full border transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] cursor-pointer shrink-0 flex items-center justify-center ${
                     isDarkMode
                       ? 'bg-[#282A2C] hover:bg-[#333537] border-white/10 text-[#E3E3E3]'
                       : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
@@ -767,7 +893,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                 <button
                   type="button"
                   onClick={onOpenAdminCenter}
-                  className={`h-9 px-2.5 sm:px-3 rounded-full border font-bold text-xs transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                  className={`h-9 px-2.5 sm:px-3 rounded-full border font-bold text-xs transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] cursor-pointer shrink-0 flex items-center justify-center gap-1.5 whitespace-nowrap ${
                     isDarkMode
                       ? 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-100'
                       : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-900 text-white'
@@ -785,7 +911,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                 <button
                   type="button"
                   onClick={onOpenProfile}
-                  className={`w-9 h-9 xl:w-auto xl:h-9 p-0.5 xl:pl-1.5 xl:pr-3 rounded-full border transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 flex items-center justify-center xl:gap-2 ${
+                  className={`w-9 h-9 xl:w-auto xl:h-9 p-0.5 xl:pl-1.5 xl:pr-3 rounded-full border transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] cursor-pointer shrink-0 flex items-center justify-center xl:gap-2 ${
                     isDarkMode
                       ? 'bg-[#282A2C] hover:bg-[#333537] border-white/10 text-[#E3E3E3]'
                       : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
@@ -794,7 +920,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                 >
                   <div className="w-7 h-7 xl:w-6 xl:h-6 rounded-full bg-blue-600 text-white font-black flex items-center justify-center text-[11px] overflow-hidden shrink-0 pointer-events-none">
                     {currentUser.avatar ? (
-                      <img src={currentUser.avatar} alt={effectiveDisplayName} className="w-full h-full object-cover" />
+                      <img src={currentUser.avatar} alt={effectiveDisplayName} decoding="async" className="w-full h-full object-cover" />
                     ) : (
                       effectiveDisplayName ? effectiveDisplayName.charAt(0) : 'U'
                     )}
@@ -810,7 +936,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                 <button
                   type="button"
                   onClick={onOpenMenu || onOpenDrawer}
-                  className={`hidden md:flex w-9 h-9 rounded-full border items-center justify-center transition-all duration-200 active:scale-[0.98] cursor-pointer shrink-0 ${
+                  className={`hidden md:flex w-9 h-9 rounded-full border items-center justify-center transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] cursor-pointer shrink-0 ${
                     isDarkMode
                       ? 'bg-[#282A2C] hover:bg-[#333537] border-white/10 text-[#E3E3E3]'
                       : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
@@ -827,20 +953,18 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
 
         {/* 1. Unified Ward Selector & Live Ward Weather Card */}
         <div
-          className={`w-full min-w-0 p-3.5 sm:p-5 rounded-3xl border shadow-xs lg:col-span-2 relative overflow-hidden transition-colors ${
-            isDarkMode
-              ? 'bg-[#1E1F20] border-white/10 text-[#E3E3E3]'
-              : 'bg-white border-slate-200 text-slate-900'
+          className={`w-full min-w-0 p-3.5 sm:p-5 rounded-3xl panel-surface-minimal lg:col-span-2 relative overflow-hidden transition-colors ${
+            isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-900'
           }`}
         >
           {/* Ward / Channel Selector & Live Weather */}
           <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-2.5 sm:gap-4">
-            <div className={`flex items-center justify-between gap-3 w-full md:w-auto px-3.5 lg:px-4 py-2 rounded-2xl border min-w-0 ${
-              isDarkMode ? 'bg-[#282A2C] border-white/10' : 'bg-slate-50 border-slate-200'
+            <div className={`flex items-center justify-between gap-3 w-full md:w-auto px-3.5 lg:px-4 py-2 rounded-2xl min-w-0 ${
+              isDarkMode ? 'bg-[#26282B]' : 'bg-slate-100/80'
             }`}>
               <div className="flex items-center gap-2 min-w-0">
                 <span className={`text-[11px] sm:text-xs font-bold shrink-0 ${isDarkMode ? 'text-[#8E918F]' : 'text-slate-500'}`}>
-                  ห้อง:
+                  วอร์ด:
                 </span>
                 <span className={`text-xs sm:text-sm lg:text-base font-bold truncate ${isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-900'}`}>
                   {activeChannel?.name || 'ห้องวิสัญญี (ANES-MASTER)'}
@@ -851,51 +975,72 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                 <button
                   type="button"
                   onClick={onOpenChannelSelector}
-                  className={`px-3 py-1 rounded-lg text-[11px] lg:text-xs font-bold transition-colors shrink-0 active:opacity-80 cursor-pointer whitespace-nowrap border ${
+                  className={`px-3 py-1.5 rounded-lg text-[11px] lg:text-xs font-bold transition-colors shrink-0 active:opacity-80 cursor-pointer whitespace-nowrap ${
                     isDarkMode
-                      ? 'bg-[#1E1F20] hover:bg-[#333537] border-white/10 text-[#A8C7FA]'
-                      : 'bg-white hover:bg-blue-50 border-slate-200 text-blue-600'
+                      ? 'bg-[#1A1B1E] hover:bg-[#323438] text-[#E3E3E3]'
+                      : 'bg-white hover:bg-slate-50 text-slate-800 shadow-2xs'
                   }`}
                 >
-                  สลับห้อง
+                  สลับวอร์ด
                 </button>
               )}
             </div>
 
-            <div className={`flex items-center justify-between sm:justify-start gap-2.5 px-3.5 lg:px-4 py-2 rounded-2xl border text-xs lg:text-sm shrink-0 ${
-              isDarkMode ? 'bg-[#282A2C] border-white/10 text-[#C4C7C5]' : 'bg-slate-50 border-slate-200 text-slate-600'
-            }`}>
+            <button
+              type="button"
+              onClick={handleRequestWeatherLocation}
+              title="แตะเพื่ออัปเดตสภาพอากาศตามตำแหน่งปัจจุบัน"
+              className={`flex items-center justify-between sm:justify-start gap-2.5 px-3.5 lg:px-4 py-2 rounded-2xl text-xs lg:text-sm shrink-0 cursor-pointer transition-colors ${
+                isDarkMode
+                  ? 'bg-[#26282B] hover:bg-[#303236] text-[#C4C7C5]'
+                  : 'bg-slate-100/80 hover:bg-slate-200/70 text-slate-600'
+              }`}
+            >
               <div className="flex items-center gap-2">
                 <Sun className="w-4 h-4 text-amber-500 shrink-0" />
                 <span className={`font-bold tabular-nums lg:text-base ${isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-900'}`}>{weatherData.temp}°C</span>
                 <span className="truncate lg:text-sm">
-                  {weatherData.locationName} ({weatherData.condition})
+                  {weatherData.locationName} ({weatherData.condition} · ความชื้น {weatherData.humidity}%)
                 </span>
               </div>
-            </div>
+            </button>
           </div>
         </div>
 
-        {/* 2. Search Bar (Gemini Minimalist Charcoal Dark Mode) */}
+        {/* 2. Search Bar (Minimalist Borderless Surface) */}
         <div className="lg:col-span-2 w-full min-w-0 space-y-2">
-          <div className={`w-full rounded-2xl p-3 sm:p-3.5 lg:px-5 lg:h-14 border shadow-xs flex items-center justify-between gap-3 transition-colors ${
-            isDarkMode
-              ? 'bg-[#1E1F20] border-white/10 text-[#E3E3E3]'
-              : 'bg-white border-slate-200 text-slate-800'
+          <div className={`w-full rounded-2xl p-3 sm:p-3.5 lg:px-5 lg:h-14 panel-surface-minimal flex items-center justify-between gap-3 transition-colors ${
+            isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-800'
           }`}>
             <div className="flex items-center gap-3 flex-1 min-w-0">
               <Search size={19} className={isDarkMode ? 'text-[#A8C7FA] shrink-0' : 'text-blue-500 shrink-0'} />
               <input
+                ref={searchInputRef}
                 type="text"
+                aria-label="ค้นหาอุปกรณ์ ยา กระเป๋าฉุกเฉิน รถฉุกเฉิน"
                 value={dashSearchTerm}
                 onChange={(e) => setDashSearchTerm(e.target.value)}
-                placeholder="ค้นหาอุปกรณ์, ยา, กระเป๋าฉุกเฉิน, รถฉุกเฉิน..."
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setDashSearchTerm('');
+                  } else if (e.key === 'Enter' && dashSearchResults.length > 0) {
+                    const first = dashSearchResults[0];
+                    if (first.roomId && onSelectRoom) {
+                      onSelectRoom(first.roomId);
+                    } else {
+                      onNavigate(first.targetView);
+                    }
+                    setDashSearchTerm('');
+                  }
+                }}
+                placeholder="ค้นหาอุปกรณ์, ยา, กระเป๋าฉุกเฉิน, รถฉุกเฉิน... (กด /)"
                 className="search-transparent w-full bg-transparent border-0 outline-none text-xs sm:text-sm lg:text-base font-medium placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
               />
               {dashSearchTerm && (
                 <button
                   type="button"
                   onClick={() => setDashSearchTerm('')}
+                  aria-label="ล้างคำค้นหา"
                   className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer p-1 shrink-0"
                 >
                   <X size={16} />
@@ -903,10 +1048,10 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
               )}
             </div>
             <div className="shrink-0">
-              <span className={`text-xs lg:text-sm font-bold px-3 lg:px-4 py-1.5 rounded-full border tabular-nums whitespace-nowrap ${
+              <span className={`text-xs lg:text-sm font-bold px-3 lg:px-4 py-1.5 rounded-full tabular-nums whitespace-nowrap ${
                 isDarkMode
-                  ? 'bg-[#282A2C] border-white/10 text-[#A8C7FA]'
-                  : 'bg-blue-50 border-blue-200 text-blue-700'
+                  ? 'bg-[#282A2C] text-[#E3E3E3]'
+                  : 'bg-slate-100 text-slate-700'
               }`}>
                 {totalInventoryCount} รายการ
               </span>
@@ -914,11 +1059,13 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
           </div>
 
           {dashSearchTerm.trim() !== '' && (
-            <div className={`p-3.5 rounded-2xl border shadow-sm space-y-2 max-h-64 overflow-y-auto overscroll-contain ${
+            <div className={`view-enter p-3.5 rounded-2xl border shadow-sm space-y-2 max-h-64 overflow-y-auto overscroll-contain ${
               isDarkMode ? 'bg-[#1E1F20] border-white/10 text-[#E3E3E3]' : 'bg-white border-slate-200 text-slate-800'
             }`}>
               <div className="flex justify-between items-center text-xs font-bold text-slate-400 px-1 pb-1 border-b border-slate-700/20">
-                <span className="tabular-nums">ผลการค้นหา ({dashSearchResults.length} รายการ)</span>
+                <span className="tabular-nums">
+                  ผลการค้นหา ({dashSearchResults.length} รายการ{dashSearchResults.length >= 20 ? ' · แสดงสูงสุด 20 รายการแรก' : ''})
+                </span>
                 <button type="button" onClick={() => setDashSearchTerm('')} className="text-xs text-blue-400 hover:underline cursor-pointer">
                   ปิด
                 </button>
@@ -930,7 +1077,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                   {dashSearchResults.map((resItem, i) => (
                     <button
                       type="button"
-                      key={`sr_${i}`}
+                      key={`sr_${resItem.targetView}_${resItem.name}_${i}`}
                       onClick={() => {
                         if (resItem.roomId && onSelectRoom) {
                           onSelectRoom(resItem.roomId);
@@ -944,10 +1091,13 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                       }`}
                     >
                       <div className="min-w-0 pr-2">
-                        <p className="font-bold truncate text-xs">{resItem.name}</p>
-                        <p className="text-[10px] text-slate-400 truncate">
-                          📍 {resItem.location}
-                          {resItem.subtitle ? ` • ${resItem.subtitle}` : ''}
+                        <p className="font-bold truncate text-sm">{resItem.name}</p>
+                        <p className="text-xs text-slate-500 dark:text-[#A3A8AE] truncate flex items-center gap-1 mt-0.5">
+                          <MapPin size={12} className="shrink-0" />
+                          <span className="truncate">
+                            {resItem.location}
+                            {resItem.subtitle ? ` · ${resItem.subtitle}` : ''}
+                          </span>
                         </p>
                       </div>
                       <ChevronRight size={14} className="text-blue-500 shrink-0" />
@@ -959,119 +1109,84 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
           )}
         </div>
 
-        {/* 3. Main Category Cards: Restored Interactive Card Mode across Desktop & Mobile */}
+        {/* 3. Main Category Cards: Direct 1-Tap Borderless 3D-Tactile Gradient Cards */}
         <div className="space-y-4 lg:col-span-2 relative w-full min-w-0 max-w-full overflow-hidden">
-          <div className="flex justify-between items-end px-1 sm:px-2">
-            <div className="min-w-0">
-              <h2 className={`text-lg sm:text-2xl lg:text-[26px] font-extrabold tracking-tight ${isDarkMode ? 'text-slate-100' : 'text-slate-900'}`}>
-                หมวดหมู่ตรวจเช็กหลัก
-              </h2>
-              <p className={`text-xs lg:text-sm mt-0.5 font-medium ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                เลือกหมวดหมู่ที่ต้องการเริ่มทำการตรวจเช็กประเมินความพร้อม
-              </p>
-            </div>
-            <span className={`text-xs font-bold px-3 py-1 rounded-full border shrink-0 ${isDarkMode ? 'bg-slate-800/80 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-600'}`}>
+          <div className="flex justify-between items-center px-1 sm:px-2">
+            <h2 className={`text-lg sm:text-2xl lg:text-[26px] font-extrabold tracking-tight ${isDarkMode ? 'text-slate-100' : 'text-slate-900'}`}>
+              หมวดหมู่ตรวจเช็กหลัก
+            </h2>
+            <span className={`text-xs font-semibold px-3 py-1 rounded-full shrink-0 ${isDarkMode ? 'bg-[#26282B] text-[#C4C7C5]' : 'bg-slate-100 text-slate-600'}`}>
               4 หมวดหลัก
             </span>
           </div>
 
-          {/* Interactive Focus Card Carousel (Desktop & Mobile) */}
-          <div className="relative w-full max-w-full overflow-hidden group" style={{ touchAction: 'pan-y' }}>
-
-            <Swiper
-              onSwiper={(swiper) => {
-                swiperRef.current = swiper;
+          {/* Smooth Pointer-Captured Swipe Carousel */}
+          <div
+            ref={carouselViewportRef}
+            className={`home-focus-carousel relative w-full max-w-full overflow-hidden py-3 sm:py-4 outline-none select-none ${
+              isDraggingCarousel ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
+            style={{ touchAction: 'pan-y' }}
+            tabIndex={0}
+            aria-label="หมวดหมู่ตรวจเช็กหลัก ลากหรือกดลูกศรเพื่อเลื่อนซ้ายขวา"
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                goToCategoryIndex(focusedIndex - 1);
+              } else if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                goToCategoryIndex(focusedIndex + 1);
+              }
+            }}
+            onWheel={handleCarouselWheel}
+            onPointerDown={handleCarouselPointerDown}
+            onPointerMove={handleCarouselPointerMove}
+            onPointerUp={handleCarouselPointerUp}
+            onPointerCancel={handleCarouselPointerCancel}
+          >
+            <div
+              className="flex items-center will-change-transform"
+              onTransitionEnd={handleTrackTransitionEnd}
+              style={{
+                transform: `translate3d(calc(50% - var(--carousel-card-w) * ${virtualIndex + 0.5} + ${dragOffsetPx}px), 0, 0)`,
+                transition:
+                  isDraggingCarousel || !isTransitionEnabled
+                    ? 'none'
+                    : 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)',
               }}
-              onAfterInit={(swiper) => {
-                setTimeout(() => {
-                  try {
-                    swiper.update();
-                  } catch {
-                    // ignore
-                  }
-                }, 40);
-              }}
-              onSlideChange={(swiper) => {
-                const modIdx = ((swiper.realIndex ?? 0) % CATEGORY_COUNT + CATEGORY_COUNT) % CATEGORY_COUNT;
-                lastSlideModRef.current = modIdx;
-                const catId = CATEGORY_ORDER[modIdx];
-                if (catId && onSelectCategory) {
-                  onSelectCategory(catId, modIdx);
-                }
-              }}
-              onSliderMove={() => {
-                isDragActionRef.current = true;
-              }}
-              onTouchEnd={() => {
-                if (isDragActionRef.current) {
-                  dragSuppressionUntilRef.current = Date.now() + 240;
-                  isDragActionRef.current = false;
-                }
-              }}
-              modules={[EffectCoverflow, Pagination]}
-              effect={'coverflow'}
-              grabCursor={true}
-              simulateTouch={true}
-              allowTouchMove={true}
-              touchStartPreventDefault={false}
-              slideToClickedSlide={true}
-              loop={true}
-              loopPreventsSliding={false}
-              loopAdditionalSlides={4}
-              initialSlide={initialSlideIndex}
-              speed={350}
-              resistance={true}
-              resistanceRatio={0.7}
-              touchRatio={1}
-              touchAngle={45}
-              longSwipes={true}
-              longSwipesRatio={0.2}
-              longSwipesMs={220}
-              shortSwipes={true}
-              followFinger={true}
-              preventClicks={false}
-              preventClicksPropagation={false}
-              observer={true}
-              observeParents={true}
-              resizeObserver={true}
-              threshold={6}
-              breakpoints={{
-                320: { slidesPerView: 1.15, spaceBetween: 14, centeredSlides: true },
-                640: { slidesPerView: 1.75, spaceBetween: 22, centeredSlides: true },
-                1024: { slidesPerView: 2.35, spaceBetween: 30, centeredSlides: true },
-                1280: { slidesPerView: 2.75, spaceBetween: 36, centeredSlides: true },
-              }}
-              coverflowEffect={{
-                rotate: 0,
-                stretch: -16,
-                depth: 130,
-                modifier: 1,
-                slideShadows: false,
-              }}
-              pagination={{ clickable: true, dynamicBullets: true }}
-              className="focus-carousel-swiper w-full max-w-full px-2 sm:px-6 card-grab-cursor select-none overflow-hidden"
             >
-              {loopedCategories.map((item) => (
-                <SwiperSlide key={item.uniqueId} className="select-none pointer-events-auto min-w-0 flex-shrink-0">
-                  {({ isActive }) => (
-                    <div
-                      onPointerDown={handlePointerDown}
-                      onPointerMove={handlePointerMove}
-                      onPointerUp={handlePointerUp}
-                      onPointerCancel={handlePointerCancel}
+              {[0, 1, 2].flatMap((cycle) =>
+                categories.map((item, realIdx) => ({
+                  item,
+                  realIdx,
+                  slideIdx: cycle * CATEGORY_COUNT + realIdx,
+                  cloneKey: `c${cycle}-${item.id}`,
+                }))
+              ).map(({ item, slideIdx, cloneKey }) => {
+                const isActive = slideIdx === virtualIndex;
+                return (
+                  <div
+                    key={cloneKey}
+                    style={{ width: 'var(--carousel-card-w)' }}
+                    className={`shrink-0 px-2 sm:px-3 lg:px-3.5 ${isActive ? 'relative z-20' : 'relative z-10'}`}
+                  >
+                    <button
+                      type="button"
                       onClick={() => {
-                        if (!isDragActionRef.current && Date.now() >= dragSuppressionUntilRef.current) {
-                          handleCategorySelect(item.targetView);
-                        }
+                        if (didSwipeDragRef.current) return;
+                        handleCategorySelect(item.targetView);
                       }}
-                      className={`w-full focus-carousel-card card-grab-cursor relative h-72 sm:h-80 md:h-[22rem] lg:h-[23rem] rounded-[2rem] overflow-hidden select-none pointer-events-auto cursor-grab active:cursor-grabbing bg-slate-900 border border-white/10 ${
-                        isActive ? 'ring-2 ring-white/50 shadow-2xl' : ''
+                      className={`home-focus-card block text-left w-full relative h-72 sm:h-80 md:h-[22rem] lg:h-[23rem] rounded-[2rem] overflow-hidden cursor-pointer active:scale-[0.985] bg-gradient-to-b from-[#27292E] to-[#131417] outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${
+                        isActive
+                          ? 'scale-100 opacity-100 shadow-[0_22px_45px_-14px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.22)]'
+                          : 'scale-[0.91] opacity-70 hover:opacity-95 hover:scale-[0.94] shadow-[0_12px_28px_-12px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.12)]'
                       }`}
                     >
                       {!coverFallbackMap[item.id] ? (
                         <img
                           src={item.bg}
                           alt={item.title}
+                          referrerPolicy="no-referrer"
                           loading="eager"
                           decoding="async"
                           draggable={false}
@@ -1080,60 +1195,117 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                               prev[item.id] ? prev : { ...prev, [item.id]: true }
                             )
                           }
-                          className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none transition-transform duration-500 hover:scale-105"
+                          className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
                         />
                       ) : (
                         <img
                           src={categoryCovers.operatingRoom}
                           alt={item.title}
+                          referrerPolicy="no-referrer"
                           loading="eager"
                           decoding="async"
                           draggable={false}
                           className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none opacity-85"
                         />
                       )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/50 to-transparent pointer-events-none" />
+                      {/* Multi-stop 3D tactile scrim + subtle top specular bevel (zero grey border) */}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-white/[0.06] pointer-events-none" />
+                      <div className="absolute inset-0 rounded-[2rem] shadow-[inset_0_1px_0_rgba(255,255,255,0.22),inset_0_-1px_0_rgba(0,0,0,0.45)] pointer-events-none" />
 
                       <div className="absolute inset-0 p-5 sm:p-7 lg:p-8 flex flex-col justify-between z-10 pointer-events-none">
-                        <span className="self-start bg-black/75 text-white text-xs sm:text-sm px-3.5 py-1.5 rounded-full font-bold border border-white/20 shadow-xs flex items-center gap-2 tabular-nums">
+                        <span className="self-start bg-black/55 backdrop-blur-md text-white text-xs sm:text-sm px-3.5 py-1.5 rounded-full font-bold shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] flex items-center gap-2 tabular-nums">
                           {item.icon} {item.count}
                         </span>
 
-                        <div className="space-y-3 sm:space-y-4">
-                          <h3 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold text-white leading-tight drop-shadow-sm">
+                        <div className="flex items-end justify-between gap-3">
+                          <h3 className="text-2xl sm:text-3xl lg:text-[32px] font-extrabold text-white leading-tight drop-shadow-sm">
                             {item.title}
                           </h3>
-                          <button
-                            type="button"
-                            className="w-full bg-[#3B82F6] hover:bg-blue-500 active:scale-98 text-white font-bold text-sm sm:text-base py-3 sm:py-3.5 px-6 rounded-2xl shadow-md transition-colors duration-150 flex items-center justify-center gap-2 pointer-events-auto cursor-pointer"
-                          >
-                            <span>เข้าตรวจเช็ก &rarr;</span>
-                          </button>
+                          <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-white/15 backdrop-blur-md text-white flex items-center justify-center shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]">
+                            <ChevronRight size={20} />
+                          </span>
                         </div>
                       </div>
-                    </div>
-                  )}
-                </SwiperSlide>
-              ))}
-            </Swiper>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Prev / Next Controls visible on both Mobile & Desktop */}
+            <button
+              type="button"
+              data-carousel-control="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                goToCategoryIndex(focusedIndex - 1);
+              }}
+              aria-label="หมวดหมู่ก่อนหน้า"
+              className={`flex absolute left-1.5 sm:left-2 top-1/2 -translate-y-1/2 z-30 w-9 h-9 sm:w-10 sm:h-10 rounded-full items-center justify-center shadow-lg transition-colors cursor-pointer active:scale-95 ${
+                isDarkMode
+                  ? 'bg-[#1E1F20]/90 hover:bg-[#282A2C] text-white'
+                  : 'bg-white/95 hover:bg-white text-slate-800'
+              }`}
+            >
+              <ChevronLeft size={19} className="pointer-events-none" />
+            </button>
+            <button
+              type="button"
+              data-carousel-control="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                goToCategoryIndex(focusedIndex + 1);
+              }}
+              aria-label="หมวดหมู่ถัดไป"
+              className={`flex absolute right-1.5 sm:right-2 top-1/2 -translate-y-1/2 z-30 w-9 h-9 sm:w-10 sm:h-10 rounded-full items-center justify-center shadow-lg transition-colors cursor-pointer active:scale-95 ${
+                isDarkMode
+                  ? 'bg-[#1E1F20]/90 hover:bg-[#282A2C] text-white'
+                  : 'bg-white/95 hover:bg-white text-slate-800'
+              }`}
+            >
+              <ChevronRight size={19} className="pointer-events-none" />
+            </button>
+
+            {/* Pagination Dots */}
+            <div className="flex items-center justify-center gap-2 pt-4">
+              {categories.map((cat, idx) => {
+                const isActive = idx === focusedIndex;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    data-carousel-control="true"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      goToCategoryIndex(idx);
+                    }}
+                    aria-label={`เลือก ${cat.title}`}
+                    className={`h-2 rounded-full transition-[width,background-color] duration-200 cursor-pointer ${
+                      isActive
+                        ? isDarkMode
+                          ? 'w-6 bg-white'
+                          : 'w-6 bg-slate-900'
+                        : isDarkMode
+                        ? 'w-2 bg-white/25 hover:bg-white/45'
+                        : 'w-2 bg-slate-300 hover:bg-slate-400'
+                    }`}
+                  />
+                );
+              })}
+            </div>
           </div>
         </div>
 
         {/* 4. Readiness Statistics */}
         <div
-          className={`w-full min-w-0 max-w-full rounded-[2rem] p-5 sm:p-7 border shadow-xs space-y-5 lg:col-span-2 overflow-hidden ${
-            isDarkMode
-              ? 'bg-[#1E1F20] border-white/10 text-[#E3E3E3]'
-              : 'bg-white border-slate-200 text-slate-900'
+          className={`w-full min-w-0 max-w-full rounded-[2rem] p-5 sm:p-7 panel-surface-minimal space-y-5 lg:col-span-2 overflow-hidden ${
+            isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-900'
           }`}
         >
-          <div className="flex flex-col space-y-0.5">
+          <div>
             <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 dark:text-[#E3E3E3]">
               สถิติความพร้อมประจำวัน
             </h2>
-            <p className="text-[11px] sm:text-xs text-slate-500 dark:text-[#8E918F] font-medium">
-              สรุปสถานะความพร้อมอุปกรณ์และคลังยาภาพรวมประจำรอบ
-            </p>
           </div>
 
           <div className="flex flex-row items-center justify-start gap-4 sm:gap-8 pt-1 overflow-x-clip">
@@ -1148,7 +1320,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                 />
                 <circle
                   cx="18" cy="18" r="15.9155"
-                  className="text-blue-600 dark:text-[#A8C7FA]"
+                  className="text-[#2B6E4E] dark:text-[#66C296]"
                   strokeWidth="3.2"
                   strokeDasharray={`${stats.completionPct}, 100`}
                   strokeLinecap="round"
@@ -1169,41 +1341,61 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
                 )}
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center">
-                <span className="text-xl sm:text-2xl font-black text-blue-600 dark:text-[#A8C7FA] leading-none tabular-nums">
+                <span className="text-xl sm:text-2xl font-black text-slate-900 dark:text-[#E3E3E3] leading-none tabular-nums">
                   {stats.completionPct}%
                 </span>
-                <span className="text-[9px] sm:text-[10px] font-bold text-slate-400 dark:text-[#8E918F] uppercase tracking-tighter">Ready</span>
+                <span className="text-[11px] font-bold text-slate-500 dark:text-[#A3A8AE] uppercase tracking-tight mt-0.5">Ready</span>
               </div>
             </div>
 
             <div className="flex-1 space-y-2 min-w-0">
-              <div className={`flex justify-between items-center px-3.5 py-2.5 rounded-2xl border transition-colors ${
-                isDarkMode ? 'bg-[#131314] border-white/10' : 'bg-slate-50 border-slate-200'
+              <div className={`flex justify-between items-center px-3.5 py-2.5 rounded-2xl transition-colors ${
+                isDarkMode
+                  ? 'bg-gradient-to-b from-[#232528] to-[#191B1E] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                  : 'bg-gradient-to-b from-[#F5F6F8] to-[#ECEEF2] shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]'
               }`}>
-                <span className={`text-[11px] font-bold uppercase tracking-wider shrink-0 ${isDarkMode ? 'text-[#8E918F]' : 'text-slate-500'}`}>ทั้งหมด</span>
-                <div className="flex items-baseline gap-1 shrink-0 tabular-nums">
+                <span className={`text-xs sm:text-[13px] font-bold shrink-0 ${isDarkMode ? 'text-[#A3A8AE]' : 'text-slate-600'}`}>ทั้งหมด</span>
+                <div className="flex items-baseline gap-1.5 shrink-0 tabular-nums">
                   <span className={`text-base sm:text-lg font-black ${isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-900'}`}>{stats.grandTotal}</span>
-                  <span className="text-[10px] text-slate-400 dark:text-[#8E918F] font-bold">รายการ</span>
+                  <span className="text-xs text-slate-500 dark:text-[#A3A8AE] font-semibold">รายการ</span>
                 </div>
               </div>
 
-              <div className={`flex justify-between items-center px-3.5 py-2.5 rounded-2xl border transition-colors ${
-                isDarkMode ? 'bg-[#131314] border-white/10' : 'bg-slate-50 border-slate-200'
+              <div className={`flex justify-between items-center px-3.5 py-2.5 rounded-2xl transition-colors ${
+                isDarkMode
+                  ? 'bg-gradient-to-b from-[#232528] to-[#191B1E] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                  : 'bg-gradient-to-b from-[#F5F6F8] to-[#ECEEF2] shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]'
               }`}>
-                <span className={`text-[11px] font-bold uppercase tracking-wider shrink-0 ${isDarkMode ? 'text-[#A8C7FA]' : 'text-blue-600'}`}>พร้อมใช้</span>
-                <div className="flex items-baseline gap-1 shrink-0 tabular-nums">
-                  <span className="text-base sm:text-lg font-black text-blue-600 dark:text-[#A8C7FA]">{stats.grandNormal}</span>
-                  <span className="text-[10px] text-blue-500 dark:text-[#A8C7FA] font-bold">รายการ</span>
+                <span className={`text-xs sm:text-[13px] font-bold shrink-0 ${isDarkMode ? 'text-[#81C995]' : 'text-[#2B6E4E]'}`}>พร้อมใช้</span>
+                <div className="flex items-baseline gap-1.5 shrink-0 tabular-nums">
+                  <span className="text-base sm:text-lg font-black text-[#2B6E4E] dark:text-[#81C995]">{stats.grandNormal}</span>
+                  <span className="text-xs text-[#2B6E4E]/80 dark:text-[#81C995]/90 font-semibold">รายการ</span>
                 </div>
               </div>
 
-              <div className={`flex justify-between items-center px-3.5 py-2.5 rounded-2xl border transition-colors ${
-                isDarkMode ? 'bg-[#131314] border-white/10' : 'bg-slate-50 border-slate-200'
+              <div className={`flex justify-between items-center px-3.5 py-2.5 rounded-2xl transition-colors ${
+                isDarkMode
+                  ? 'bg-gradient-to-b from-[#232528] to-[#191B1E] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                  : 'bg-gradient-to-b from-[#F5F6F8] to-[#ECEEF2] shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]'
               }`}>
-                <span className={`text-[11px] font-bold uppercase tracking-wider shrink-0 ${isDarkMode ? 'text-[#F28B82]' : 'text-rose-600'}`}>ชำรุด</span>
-                <div className="flex items-baseline gap-1 shrink-0 tabular-nums">
+                <span className={`text-xs sm:text-[13px] font-bold shrink-0 ${isDarkMode ? 'text-[#F28B82]' : 'text-rose-600'}`}>ชำรุด</span>
+                <div className="flex items-baseline gap-1.5 shrink-0 tabular-nums">
                   <span className="text-base sm:text-lg font-black text-rose-600 dark:text-[#F28B82]">{syncedDefectiveCount}</span>
-                  <span className="text-[10px] text-rose-500 dark:text-[#F28B82] font-bold">รายการ</span>
+                  <span className="text-xs text-rose-500 dark:text-[#F28B82] font-semibold">รายการ</span>
+                </div>
+              </div>
+
+              <div className={`flex justify-between items-center px-3.5 py-2.5 rounded-2xl transition-colors ${
+                isDarkMode
+                  ? 'bg-gradient-to-b from-[#232528] to-[#191B1E] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                  : 'bg-gradient-to-b from-[#F5F6F8] to-[#ECEEF2] shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]'
+              }`}>
+                <span className={`text-xs sm:text-[13px] font-bold shrink-0 ${isDarkMode ? 'text-amber-300' : 'text-amber-600'}`}>รอตรวจ</span>
+                <div className="flex items-baseline gap-1.5 shrink-0 tabular-nums">
+                  <span className="text-base sm:text-lg font-black text-amber-600 dark:text-amber-300">
+                    {Math.max(0, stats.grandTotal - stats.grandNormal - syncedDefectiveCount)}
+                  </span>
+                  <span className="text-xs text-amber-600 dark:text-amber-300 font-semibold">รายการ</span>
                 </div>
               </div>
             </div>
@@ -1213,10 +1405,8 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
         {/* 5. Collapsible Urgent Alerts & Expiry Banner (Collapsed by default for clean viewport) */}
         {totalAlertCount > 0 && (
           <div
-            className={`w-full min-w-0 max-w-full rounded-3xl p-4 sm:p-5 border shadow-xs lg:col-span-2 overflow-hidden ${
-              isDarkMode
-                ? 'bg-[#1E1F20] border-white/10 text-[#E3E3E3]'
-                : 'bg-white border-rose-200 text-slate-900'
+            className={`w-full min-w-0 max-w-full rounded-3xl p-4 sm:p-5 panel-surface-minimal lg:col-span-2 overflow-hidden ${
+              isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-900'
             }`}
           >
             <button
@@ -1227,10 +1417,10 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
               <div className="flex items-center gap-2 min-w-0">
                 <AlertTriangle size={18} className="text-rose-500 dark:text-[#F28B82] shrink-0" />
                 <div className="min-w-0">
-                  <p className="text-sm font-bold text-rose-600 dark:text-[#F28B82] truncate tabular-nums">
+                  <p className="text-sm sm:text-[15px] font-bold text-rose-600 dark:text-[#F28B82] truncate tabular-nums">
                     พบ {totalAlertCount} รายการต้องเฝ้าระวัง / ชำรุด
                   </p>
-                  <p className="text-[11px] text-slate-500 dark:text-[#8E918F] truncate">
+                  <p className="text-xs text-slate-500 dark:text-[#A3A8AE] truncate mt-0.5">
                     {defectiveItems.length > 0 ? `ชำรุด/หมดสต็อก ${defectiveItems.length}` : ''}
                     {defectiveItems.length > 0 && expiryWarningCount > 0 ? ' • ' : ''}
                     {expiryWarningCount > 0 ? `ใกล้หมดอายุ/หมดอายุ ${expiryWarningCount}` : ''}
@@ -1244,65 +1434,86 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = ({
               </span>
             </button>
 
-            {showAlerts && (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-4 mt-3 border-t border-slate-200 dark:border-white/10">
-                {defectiveItems.slice(0, 6).map((item, idx) => (
-                  <button
-                    type="button"
-                    key={`def_${idx}`}
-                    onClick={() => onNavigate(item.targetView)}
-                    className={`p-3 rounded-2xl border flex items-center justify-between gap-3 text-left hover:border-rose-400 transition-colors cursor-pointer active:opacity-80 ${
-                      isDarkMode
-                        ? 'bg-[#131314] border-white/10 text-[#E3E3E3]'
-                        : 'bg-slate-50 border-rose-100 text-slate-800'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold truncate">{item.name}</p>
-                      <p className="text-[11px] text-slate-500 dark:text-[#8E918F] truncate">
-                        📍 {item.location} • {item.note || 'พบข้อบกพร่อง'}
-                      </p>
+            {showAlerts && (() => {
+              const activeExpiries = visibleExpiryAlerts.filter((a) => a.status === 'expired' || a.status === 'warning');
+              const shownDefectives = showAllAlerts ? defectiveItems : defectiveItems.slice(0, 6);
+              const shownExpiries = showAllAlerts ? activeExpiries : activeExpiries.slice(0, 3);
+              const hasMoreAlerts = defectiveItems.length > 6 || activeExpiries.length > 3;
+
+              return (
+                <div className="space-y-3 pt-4 mt-3 border-t border-slate-200 dark:border-white/10">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {shownDefectives.map((item) => (
+                      <button
+                        type="button"
+                        key={`def_${item.targetView}_${item.name}_${item.location}`}
+                        onClick={() => onNavigate(item.targetView)}
+                        className="p-3 rounded-2xl card-surface-bad flex items-center justify-between gap-3 text-left transition-transform cursor-pointer active:scale-[0.99]"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-bold truncate">{item.name}</p>
+                          <p className="text-xs text-slate-500 dark:text-[#A3A8AE] truncate flex items-center gap-1 mt-0.5">
+                            <MapPin size={12} className="shrink-0" />
+                            <span className="truncate">{item.location} · {item.note || 'พบข้อบกพร่อง'}</span>
+                          </p>
+                        </div>
+                        <ChevronRight size={16} className="text-rose-500 dark:text-[#F28B82] shrink-0" />
+                      </button>
+                    ))}
+                    {shownExpiries.map((alertItem) => (
+                      <button
+                        type="button"
+                        key={`exp_${alertItem.category}_${alertItem.item.id || alertItem.item.name}_${alertItem.subItemLabel || ''}`}
+                        onClick={() => {
+                          const cat = String(alertItem.category || '').toLowerCase();
+                          if (cat === 'bag') onNavigate('bag_check');
+                          else if (cat === 'cart') onNavigate('cart_check');
+                          else if (cat === 'drug' || cat === 'medicine') onNavigate('drug_check');
+                          else onNavigate('room_check');
+                        }}
+                        className={`p-3 rounded-2xl flex items-center justify-between gap-3 text-left transition-colors cursor-pointer active:scale-[0.99] ${
+                          isDarkMode
+                            ? 'bg-gradient-to-b from-[#26231B] to-[#1D1B16] text-[#E3E3E3] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
+                            : 'bg-gradient-to-b from-[#FFFBF0] to-[#FEF3D6] text-slate-800 shadow-[inset_0_1px_0_rgba(255,255,255,0.9)]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-bold truncate">
+                            {alertItem.item.name}
+                            {alertItem.subItemLabel ? ` (${alertItem.subItemLabel})` : ''}
+                          </p>
+                          <p className="text-xs text-amber-600 dark:text-[#FDD663] truncate tabular-nums flex items-center gap-1 mt-0.5">
+                            <Clock size={12} className="shrink-0" />
+                            <span className="truncate">
+                              EXP: {formatAnyExpDisplayBE(alertItem.expDateStr || alertItem.item.exp) || alertItem.expDateStr || alertItem.item.exp || '-'} · {alertItem.categoryTitle} ({alertItem.groupName})
+                            </span>
+                          </p>
+                        </div>
+                        <ChevronRight size={16} className="text-amber-500 shrink-0" />
+                      </button>
+                    ))}
+                  </div>
+                  {hasMoreAlerts && (
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => setShowAllAlerts((prev) => !prev)}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                          isDarkMode
+                            ? 'bg-[#26282B] text-[#E3E3E3] hover:bg-[#313337]'
+                            : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+                        }`}
+                      >
+                        {showAllAlerts ? 'ย่อรายการ' : `ดูทั้งหมด (${defectiveItems.length + activeExpiries.length} รายการ)`}
+                      </button>
                     </div>
-                    <ChevronRight size={16} className="text-rose-500 dark:text-[#F28B82] shrink-0" />
-                  </button>
-                ))}
-                {visibleExpiryAlerts
-                  .filter((a) => a.status === 'expired' || a.status === 'warning')
-                  .slice(0, 3)
-                  .map((alertItem, idx) => (
-                    <button
-                      type="button"
-                      key={`exp_${idx}`}
-                      onClick={() =>
-                        onNavigate(
-                          alertItem.category === 'bag'
-                            ? 'bag_check'
-                            : 'cart_check'
-                        )
-                      }
-                      className={`p-3 rounded-2xl border flex items-center justify-between gap-3 text-left hover:border-amber-400 transition-colors cursor-pointer active:opacity-80 ${
-                        isDarkMode
-                          ? 'bg-[#131314] border-white/10 text-[#E3E3E3]'
-                          : 'bg-amber-50/80 border-amber-200 text-slate-800'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold truncate">
-                          {alertItem.item.name}
-                          {alertItem.subItemLabel ? ` (${alertItem.subItemLabel})` : ''}
-                        </p>
-                        <p className="text-[11px] text-amber-600 dark:text-[#FDD663] truncate tabular-nums">
-                          ⏳ EXP: {formatAnyExpDisplayBE(alertItem.expDateStr || alertItem.item.exp) || alertItem.expDateStr || alertItem.item.exp || '-'} • {alertItem.categoryTitle} ({alertItem.groupName})
-                        </p>
-                      </div>
-                      <ChevronRight size={16} className="text-amber-500 shrink-0" />
-                    </button>
-                  ))}
-              </div>
-            )}
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
       </div>
     </div>
   );
-};
+});

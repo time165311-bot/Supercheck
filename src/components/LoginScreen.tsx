@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import type { User as FirebaseAuthUser } from 'firebase/auth';
 import { Loader2, Moon, Sun } from 'lucide-react';
-import { sanitizeWardCode } from '../utils/wardUtils';
+import { getKnownWardsForUid, sanitizeWardCode } from '../utils/wardUtils';
 
 interface LoginScreenProps {
   theme: 'light' | 'dark';
@@ -73,9 +73,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     firebaseUser?.displayName?.trim() ||
     firebaseUser?.email?.split('@')[0] ||
     'เจ้าหน้าที่วิสัญญี';
-  const effectivePosition =
+  const defaultPosition =
     savedProfile?.position?.trim() ||
     (isAdmin ? 'หัวหน้าพยาบาลวิสัญญี' : 'พยาบาลวิสัญญี');
+  const [customPosition, setCustomPosition] = useState(defaultPosition);
+  useEffect(() => {
+    setCustomPosition(defaultPosition);
+  }, [defaultPosition]);
+
+  const effectivePosition = customPosition.trim() || defaultPosition;
+
+  const knownWards = useMemo(() => {
+    if (!firebaseUser?.uid) return [];
+    try {
+      return getKnownWardsForUid(firebaseUser.uid).slice(0, 6);
+    } catch {
+      return [];
+    }
+  }, [firebaseUser?.uid]);
+
   const effectiveAvatar =
     savedProfile?.avatarUrl !== undefined
       ? savedProfile.avatarUrl
@@ -119,11 +135,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     ? 'bg-transparent border-white/20 text-[#E3E3E3] focus:border-white'
     : 'bg-transparent border-slate-300 text-slate-900 focus:border-slate-900';
   const primaryBtnCls =
-    'keep-white-surface bg-zinc-900 hover:bg-zinc-800 text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 font-semibold';
+    'bg-neutral-900 hover:bg-neutral-800 text-white dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 dark:text-[#E3E3E3] font-semibold';
 
   return (
     <div
-      className={`min-h-dvh w-full flex flex-col items-center justify-center p-6 font-['TH_Sarabun_New','Sarabun',sans-serif] transition-colors relative ${shellCls}`}
+      className={`min-h-dvh w-full flex flex-col items-center justify-center p-6 font-sans transition-colors relative ${shellCls}`}
     >
       {/* Top-right Theme Switcher */}
       {onToggleTheme && (
@@ -227,21 +243,64 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </button>
             </div>
 
+            {/* Editable Position */}
+            <div className="space-y-1.5">
+              <label className={`block text-xs font-semibold ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                ตำแหน่งงาน
+              </label>
+              <input
+                type="text"
+                value={customPosition}
+                onChange={(e) => setCustomPosition(e.target.value)}
+                placeholder="เช่น พยาบาลวิสัญญี"
+                className={`w-full px-4 py-2.5 rounded-xl border text-sm outline-none transition ${inputCls}`}
+              />
+            </div>
+
             {/* Flat Room Code Input */}
             <div className="space-y-2">
               <label className={`block text-xs font-semibold ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
-                รหัสห้องวอร์ด (เว้นว่างเพื่อเข้าพื้นที่ส่วนตัว)
+                รหัสวอร์ด (เว้นว่างเพื่อเข้าพื้นที่ส่วนตัว)
               </label>
               <input
                 type="text"
                 autoFocus
+                placeholder="เช่น ANES-MASTER"
                 value={wardCode}
                 onChange={(e) => {
-                  setWardCode(e.target.value.toUpperCase());
+                  setWardCode(e.target.value);
                   if (formError) setFormError('');
                 }}
-                className={`w-full px-4 py-3 rounded-xl border font-mono text-sm outline-none transition ${inputCls}`}
+                className={`w-full px-4 py-3 rounded-xl border font-mono uppercase text-sm outline-none transition placeholder:normal-case placeholder:font-sans ${inputCls}`}
               />
+              {knownWards.length > 0 && (
+                <div className="pt-1 flex flex-wrap gap-1.5 items-center">
+                  <span className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    วอร์ดที่เคยเข้า:
+                  </span>
+                  {knownWards.map((w) => (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={() => {
+                        setWardCode(w.id);
+                        if (formError) setFormError('');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border text-xs font-mono transition cursor-pointer ${
+                        wardCode.toUpperCase() === w.id.toUpperCase()
+                          ? isDark
+                            ? 'bg-blue-500/20 border-blue-400/50 text-[#A8C7FA]'
+                            : 'bg-blue-50 border-blue-300 text-blue-700'
+                          : isDark
+                          ? 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {w.id}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {(formError || authError) && (

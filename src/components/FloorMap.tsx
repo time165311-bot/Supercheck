@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   RotateCcw,
   Search,
@@ -9,6 +10,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   CheckCheck,
+  CloudUpload,
   RefreshCw,
   ArrowLeft,
   Pencil,
@@ -17,11 +19,13 @@ import {
   FileText,
   FileSpreadsheet,
   Plus,
-  ChevronDown,
   ChevronRight,
   LayoutGrid,
   List,
+  Loader2,
   HelpCircle,
+  MoreVertical,
+  Eraser,
 } from 'lucide-react';
 import { EquipmentItem, RoomDef, CheckItemState } from '../types';
 import {
@@ -30,9 +34,12 @@ import {
   buildDefaultEquipmentMasterItems,
 } from '../constants/initialData';
 import { EquipmentDetailModal } from './EquipmentDetailModal';
+import { ItemContextMenu } from './ItemContextMenu';
+import { FloatingActionMenu } from './FloatingActionMenu';
 import { isValidInventoryItem } from '../utils/inventoryStats';
 import { formatAnyExpDisplayBE } from '../utils/dateUtils';
 import { useHistoryLayer } from '../hooks/useNavigationHistory';
+import { generateSafeId } from '../utils/safeUtils';
 
 const FLOOR_ORIGIN_X = 64;
 const FLOOR_ORIGIN_Y = 465;
@@ -62,8 +69,12 @@ interface FloorMapProps {
   isDrawerOpen?: boolean;
   onDrawerOpenChange?: (open: boolean) => void;
   onEditEquipment?: (roomId: string, updatedItem: EquipmentItem) => void;
+  onSaveItemToDb?: (roomId: string, item: EquipmentItem) => Promise<boolean>;
+  onSaveAllToDb?: () => Promise<boolean>;
   onDeleteEquipment?: (roomId: string, itemId: string) => void;
   onClearAllEquipment?: () => void;
+  onPassAllEquipment?: () => void;
+  onClearAllEquipmentChecks?: () => void;
   onResetEquipmentToStandard?: () => Promise<{
     ok: boolean;
     error?: string;
@@ -74,7 +85,7 @@ interface FloorMapProps {
   canEditStructure?: boolean;
 }
 
-export const FloorMap: React.FC<FloorMapProps> = ({
+export const FloorMap: React.FC<FloorMapProps> = React.memo(({
   rooms,
   equipment,
   globalChecks,
@@ -89,8 +100,12 @@ export const FloorMap: React.FC<FloorMapProps> = ({
   isDrawerOpen: controlledDrawerOpen,
   onDrawerOpenChange,
   onEditEquipment,
+  onSaveItemToDb,
+  onSaveAllToDb,
   onDeleteEquipment,
-  onClearAllEquipment: _onClearAllEquipment,
+  onClearAllEquipment,
+  onPassAllEquipment,
+  onClearAllEquipmentChecks,
   onResetEquipmentToStandard,
   canEditStructure = true,
 }) => {
@@ -100,10 +115,18 @@ export const FloorMap: React.FC<FloorMapProps> = ({
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [isSavingAllToDb, setIsSavingAllToDb] = useState<boolean>(false);
   const [roomFilterMode, setRoomFilterMode] = useState<'pending' | 'defective' | 'all'>('all');
   const [rightStatusFilter, setRightStatusFilter] = useState<'all' | 'pending' | 'normal' | 'damaged' | 'missing'>('all');
-  const [viewMode, setViewMode] = useState<'map' | 'list'>('map');
-  const [collapsedRoomIds, setCollapsedRoomIds] = useState<Record<string, boolean>>({});
+  const [viewMode, setViewMode] = useState<'map' | 'list'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 1024 ? 'list' : 'map'
+  );
+  const [expandedRoomIds, setExpandedRoomIds] = useState<Record<string, boolean>>({});
+  const [isOverflowMenuOpen, setIsOverflowMenuOpen] = useState(false);
+  const [openEqMenuKey, setOpenEqMenuKey] = useState<string | null>(null);
+  const [eqMenuAnchorEl, setEqMenuAnchorEl] = useState<HTMLElement | null>(null);
+  const [pendingBulkAction, setPendingBulkAction] = useState<'pass_all' | 'clear_checks' | null>(null);
+  const overflowMenuRef = useRef<HTMLDivElement>(null);
   const [fitScale, setFitScale] = useState<number>(0.55);
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : false
@@ -184,6 +207,15 @@ export const FloorMap: React.FC<FloorMapProps> = ({
   // Add Missing Sequence Mode
   const [isAddingMissing, setIsAddingMissing] = useState(false);
 
+  // Right-click Context Menu for Equipment Cards
+  const [eqContextMenuState, setEqContextMenuState] = useState<{
+    x: number;
+    y: number;
+    roomId: string;
+    item: EquipmentItem;
+    itemKey: string;
+  } | null>(null);
+
   // 100% Completion alert modal state
   const [showCompletionModal, setShowCompletionModal] = useState(false);
   const [isConfirmingPreview, setIsConfirmingPreview] = useState(false);
@@ -238,6 +270,34 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     },
   });
 
+  useHistoryLayer({
+    id: 'floormap-bulk-action',
+    isOpen: Boolean(pendingBulkAction),
+    priority: 2,
+    onClose: () => setPendingBulkAction(null),
+  });
+
+  // Close 3-dot overflow menu when clicking outside
+  useEffect(() => {
+    if (!isOverflowMenuOpen) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      if (overflowMenuRef.current && !overflowMenuRef.current.contains(e.target as Node)) {
+        setIsOverflowMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsOverflowMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown, { passive: true });
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isOverflowMenuOpen]);
+
   // Notify App.tsx when any FloorMap drawer or modal is active so floating bars and header hide cleanly
   useEffect(() => {
     const anyModal = Boolean(
@@ -246,7 +306,8 @@ export const FloorMap: React.FC<FloorMapProps> = ({
         eqToDelete ||
         viewingDetailItem ||
         showCompletionModal ||
-        confirmResetEquipment
+        confirmResetEquipment ||
+        pendingBulkAction
     );
     window.dispatchEvent(new CustomEvent('modal_state_change', { detail: { open: anyModal } }));
   }, [
@@ -256,6 +317,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     viewingDetailItem,
     showCompletionModal,
     confirmResetEquipment,
+    pendingBulkAction,
   ]);
 
   // Clear lingering sub-modals and drawer search whenever the inspection drawer closes
@@ -301,7 +363,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     const defaultLoc = defaultRoomObj?.n || defaultRoom;
     setIsAddingMissing(true);
     setEditingEq({
-      id: orderStr ? `eq_reg_${orderStr.padStart(4, '0')}` : `eq_manual_${Date.now()}`,
+      id: orderStr ? `eq_reg_${orderStr.padStart(4, '0')}` : generateSafeId('eq_manual'),
       name: '',
       orderNo: orderStr,
       no: orderStr,
@@ -352,11 +414,19 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     const targetRoomId = structureLocked ? (editingEq.roomId || panelRoomId) : (editEqRoomId || panelRoomId);
     const targetRoomDef = rooms.find((r) => r.id === targetRoomId) || currentRoomDef;
     const numericOrder = parseInt(editEqNo.trim().replace(/\D/g, ''), 10);
+    const candidateRegId = !isNaN(numericOrder)
+      ? `eq_reg_${String(numericOrder).padStart(4, '0')}`
+      : '';
+    const existingIds = new Set(
+      Object.values(equipment || {}).flatMap((arr) =>
+        (Array.isArray(arr) ? arr : []).map((it) => it.id).filter(Boolean)
+      )
+    );
     const resolvedId = isAddingMissing
-      ? !isNaN(numericOrder)
-        ? `eq_reg_${String(numericOrder).padStart(4, '0')}`
-        : `eq_manual_${Date.now()}`
-      : editingEq.id || `${targetRoomId}_${editEqNo.trim() || Date.now()}`;
+      ? candidateRegId && !existingIds.has(candidateRegId)
+        ? candidateRegId
+        : generateSafeId('eq_manual')
+      : editingEq.id || (editEqNo.trim() ? `${targetRoomId}_${editEqNo.trim()}` : generateSafeId(targetRoomId));
 
     const cleanNo = editEqNo.trim();
     const cleanCode = editEqCode.trim();
@@ -1067,32 +1137,23 @@ export const FloorMap: React.FC<FloorMapProps> = ({
     const isBad = check?.result === 'ผิดปกติ';
     const isNotFound = isBad && String(check?.note || '').trim().startsWith('ไม่พบ');
     const isDamaged = isBad && !isNotFound;
-    const assetCode = (item.assetCode || item.code || '').trim();
-    const sapCode = (item.sapCode || item.sap || '').trim();
-    const brandSpec = (item.brandModel || item.spec || '').trim();
-    const priceText = item.price ? String(item.price).trim() : '';
-
-    const metaParts: string[] = [];
-    if (assetCode && assetCode !== '-') metaParts.push(`พัสดุ ${assetCode}`);
-    if (sapCode && sapCode !== '-') metaParts.push(`SAP ${sapCode}`);
-    if (brandSpec && brandSpec !== '-') metaParts.push(brandSpec);
-    if (priceText && priceText !== '-') metaParts.push(`${priceText} บ.`);
-    if (metaParts.length === 0) {
-      if (item.location && item.location !== '-') metaParts.push(item.location);
-      if (item.statusNote && item.statusNote !== '-') metaParts.push(item.statusNote);
-    }
 
     return (
       <div
         key={`${roomId}__${itemKey}__${resolvedIdx}`}
-        className={`p-3.5 rounded-xl border transition-colors duration-150 card-perf space-y-2.5 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] ${
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setEqContextMenuState({ x: e.clientX, y: e.clientY, roomId, item, itemKey });
+        }}
+        className={`p-3.5 rounded-2xl transition-[background-image,box-shadow,transform] duration-200 list-card-perf space-y-2.5 text-slate-900 dark:text-[#E3E3E3] ${
           isNotFound
-            ? 'border-amber-300/80 dark:border-amber-500/40'
+            ? 'card-surface-missing'
             : isDamaged
-            ? 'border-rose-300/80 dark:border-rose-500/40'
+            ? 'card-surface-bad'
             : isOk
-            ? 'border-emerald-300/70 dark:border-emerald-500/35'
-            : 'border-slate-200/90 dark:border-white/10 hover:border-slate-300 dark:hover:border-white/20'
+            ? 'card-surface-ok'
+            : 'card-surface-default'
         }`}
       >
         <div className="flex items-start justify-between gap-2.5">
@@ -1105,19 +1166,14 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                 note: check?.note,
               })
             }
-            className="min-w-0 flex-1 text-left cursor-pointer group space-y-1"
+            className="min-w-0 flex-1 text-left cursor-pointer group"
           >
-            <h4 className="font-bold text-[13.5px] sm:text-sm text-slate-900 dark:text-[#E3E3E3] leading-snug group-hover:text-blue-600 dark:group-hover:text-[#A8C7FA] transition-colors">
-              <span className="text-slate-400 dark:text-[#8E918F] font-mono text-xs mr-1.5 tabular-nums">
+            <h4 className="font-semibold text-sm sm:text-[15px] text-slate-900 dark:text-[#F1F3F5] leading-snug group-hover:text-slate-700 dark:group-hover:text-white transition-colors">
+              <span className="text-slate-400 dark:text-[#A3A8AE] font-mono text-[13px] mr-1.5 tabular-nums">
                 {item.orderNo || item.no ? `${item.orderNo || item.no}.` : `${resolvedIdx + 1}.`}
               </span>
               {item.name}
             </h4>
-            {metaParts.length > 0 && (
-              <p className="text-[11.5px] text-slate-500 dark:text-[#8E918F] leading-relaxed truncate">
-                {metaParts.join(' · ')}
-              </p>
-            )}
           </button>
 
           <div className="flex items-center gap-0.5 shrink-0">
@@ -1142,51 +1198,88 @@ export const FloorMap: React.FC<FloorMapProps> = ({
               </button>
             )}
 
-            {onEditEquipment && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (roomId !== panelRoomId) onSelectRoom(roomId);
-                  openEditEqModal(item);
-                }}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-[#8E918F] dark:hover:text-[#E3E3E3] dark:hover:bg-white/5 transition cursor-pointer"
-                title="แก้ไขข้อมูล"
-              >
-                <Pencil size={14} />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                const uid = `${roomId}__${itemKey}`;
+                if (openEqMenuKey === uid) {
+                  setOpenEqMenuKey(null);
+                  setEqMenuAnchorEl(null);
+                } else {
+                  setEqMenuAnchorEl(e.currentTarget);
+                  setOpenEqMenuKey(uid);
+                }
+              }}
+              aria-label={`ตัวเลือก: ${item.name}`}
+              aria-expanded={openEqMenuKey === `${roomId}__${itemKey}`}
+              className="w-8 h-8 rounded-lg hover:bg-black/5 dark:hover:bg-white/[0.08] text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-[#E3E3E3] flex items-center justify-center transition cursor-pointer touch-manipulation"
+              title="ตัวเลือก"
+            >
+              <MoreVertical size={15} />
+            </button>
 
-            {onDeleteEquipment && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (roomId !== panelRoomId) onSelectRoom(roomId);
-                  setEqToDelete({ item, key: itemKey });
-                }}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:text-[#8E918F] dark:hover:text-[#F28B82] dark:hover:bg-rose-500/10 transition cursor-pointer"
-                title="ลบรายการ"
-              >
-                <Trash2 size={14} />
-              </button>
-            )}
+            <FloatingActionMenu
+              isOpen={openEqMenuKey === `${roomId}__${itemKey}`}
+              anchorEl={openEqMenuKey === `${roomId}__${itemKey}` ? eqMenuAnchorEl : null}
+              itemName={item.name}
+              isDefective={isDamaged}
+              canDelete={Boolean(onDeleteEquipment)}
+              onClose={() => {
+                setOpenEqMenuKey(null);
+                setEqMenuAnchorEl(null);
+              }}
+              onEdit={() => {
+                if (roomId !== panelRoomId) onSelectRoom(roomId);
+                openEditEqModal(item);
+              }}
+              onSaveToDatabase={
+                onSaveItemToDb
+                  ? async () => {
+                      const ok = await onSaveItemToDb(roomId, item);
+                      setResetEquipmentFeedback({
+                        type: ok ? 'ok' : 'err',
+                        text: ok
+                          ? `✓ บันทึก "${item.name}" ลงฐานข้อมูลแล้ว`
+                          : `ไม่สามารถบันทึก "${item.name}" ได้ กรุณาลองใหม่`,
+                      });
+                      window.setTimeout(() => setResetEquipmentFeedback(null), 2600);
+                    }
+                  : undefined
+              }
+              onToggleDefect={() => {
+                if (isDamaged) {
+                  onToggleCheck?.(roomId, itemKey, '', item.name, undefined, true, '');
+                } else {
+                  onToggleCheck?.(roomId, itemKey, 'ผิดปกติ', item.name, undefined, true);
+                  onUpdateNote?.(roomId, itemKey, 'ชำรุด');
+                }
+              }}
+              onDelete={
+                onDeleteEquipment
+                  ? () => {
+                      if (roomId !== panelRoomId) onSelectRoom(roomId);
+                      setEqToDelete({ item, key: itemKey });
+                    }
+                  : undefined
+              }
+            />
           </div>
         </div>
 
         {/* Unified 3-State Segmented Action Control */}
         <div className="space-y-2">
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100/85 dark:bg-[#131314] border border-slate-200/70 dark:border-white/10">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-black/[0.045] dark:bg-black/25">
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleCheck?.(roomId, itemKey, 'ปกติ', item.name);
               }}
-              className={`py-1.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all duration-150 active:scale-[0.98] cursor-pointer select-none touch-manipulation whitespace-nowrap ${
+              className={`py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-[transform,background-color,color,box-shadow] duration-150 active:scale-[0.98] cursor-pointer select-none touch-manipulation whitespace-nowrap ${
                 isOk
-                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-[#81C995] ring-1 ring-emerald-500/35 shadow-2xs'
-                  : 'text-slate-600 dark:text-[#8E918F] hover:text-slate-900 dark:hover:text-[#E3E3E3] hover:bg-white/60 dark:hover:bg-white/5'
+                  ? 'bg-[#2B6E4E] text-white dark:bg-[#2D5440] dark:text-[#E1F5E9] shadow-xs'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
               <Check size={13} strokeWidth={2.5} className="pointer-events-none shrink-0" />
@@ -1204,10 +1297,10 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                   onUpdateNote?.(roomId, itemKey, 'ชำรุด');
                 }
               }}
-              className={`py-1.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all duration-150 active:scale-[0.98] cursor-pointer select-none touch-manipulation whitespace-nowrap ${
+              className={`py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-[transform,background-color,color,box-shadow] duration-150 active:scale-[0.98] cursor-pointer select-none touch-manipulation whitespace-nowrap ${
                 isDamaged
-                  ? 'bg-rose-500/15 text-rose-700 dark:text-[#F28B82] ring-1 ring-rose-500/35 shadow-2xs'
-                  : 'text-slate-600 dark:text-[#8E918F] hover:text-slate-900 dark:hover:text-[#E3E3E3] hover:bg-white/60 dark:hover:bg-white/5'
+                  ? 'bg-[#9E3F47] text-white dark:bg-[#612B30] dark:text-[#FADFE2] shadow-xs'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
               <X size={13} strokeWidth={2.5} className="pointer-events-none shrink-0" />
@@ -1225,10 +1318,10 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                   onUpdateNote?.(roomId, itemKey, 'ไม่พบ');
                 }
               }}
-              className={`py-1.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all duration-150 active:scale-[0.98] cursor-pointer select-none touch-manipulation whitespace-nowrap ${
+              className={`py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-[transform,background-color,color,box-shadow] duration-150 active:scale-[0.98] cursor-pointer select-none touch-manipulation whitespace-nowrap ${
                 isNotFound
-                  ? 'bg-amber-500/15 text-amber-700 dark:text-[#FDD663] ring-1 ring-amber-500/35 shadow-2xs'
-                  : 'text-slate-600 dark:text-[#8E918F] hover:text-slate-900 dark:hover:text-[#E3E3E3] hover:bg-white/60 dark:hover:bg-white/5'
+                  ? 'bg-[#9A6826] text-white dark:bg-[#5E4520] dark:text-[#F8E7CA] shadow-xs'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
               <HelpCircle size={13} strokeWidth={2.2} className="pointer-events-none shrink-0" />
@@ -1242,7 +1335,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
               value={check?.note || ''}
               onChange={(e) => onUpdateNote?.(roomId, itemKey, e.target.value)}
               placeholder="ระบุอาการเสีย หรือหมายเหตุเพิ่มเติม..."
-              className="w-full px-3 py-1.5 text-xs rounded-lg bg-rose-50/70 dark:bg-rose-500/10 border border-rose-200/80 dark:border-rose-500/30 outline-none text-rose-900 dark:text-[#F28B82] placeholder:text-rose-400 dark:placeholder:text-rose-300/60 focus:border-rose-400"
+              className="w-full px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-[#17181b] border border-slate-200 dark:border-zinc-700 outline-none text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:border-slate-500 dark:focus:border-zinc-400"
             />
           )}
         </div>
@@ -1282,26 +1375,32 @@ export const FloorMap: React.FC<FloorMapProps> = ({
       (roomFilterMode === 'defective' && !hasDefect);
 
     const toneClass = isSelected
-      ? 'border-blue-600 dark:border-sky-400 ring-2 ring-blue-500/20 dark:ring-sky-400/25 bg-blue-50/80 dark:bg-sky-500/15 z-20'
-      : hasDefect
-      ? 'border-rose-400/80 dark:border-rose-400/70 bg-rose-50/75 dark:bg-rose-950/30 hover:border-rose-500'
-      : isFullyChecked
-      ? 'border-emerald-400/80 dark:border-emerald-400/70 bg-emerald-50/70 dark:bg-emerald-950/25 hover:border-emerald-500'
-      : checked > 0
-      ? 'border-amber-400/80 dark:border-amber-400/70 bg-amber-50/70 dark:bg-amber-950/20 hover:border-amber-500'
+      ? 'border-slate-900 dark:border-white ring-1 ring-slate-900/15 dark:ring-white/25 bg-slate-50 dark:bg-[#27292d] z-20'
       : isHit
-      ? 'border-blue-500 dark:border-sky-400 ring-2 ring-blue-400/25 bg-blue-50/70 dark:bg-sky-500/15 z-10'
-      : 'border-slate-300 dark:border-slate-500/60 bg-white dark:bg-[#232527] hover:border-slate-400 dark:hover:border-slate-400';
+      ? 'border-slate-700 dark:border-zinc-300 ring-1 ring-slate-500/20 bg-slate-50 dark:bg-[#25272b] z-10'
+      : hasDefect
+      ? 'border-rose-300/90 dark:border-rose-500/45 bg-white dark:bg-[#1e1f21] hover:border-rose-400'
+      : isFullyChecked
+      ? 'border-emerald-300/80 dark:border-emerald-500/40 bg-white dark:bg-[#1e1f21] hover:border-emerald-400'
+      : 'border-slate-300/80 dark:border-zinc-700 bg-white dark:bg-[#1e1f21] hover:border-slate-400 dark:hover:border-zinc-500';
 
     const counterTone = hasDefect
-      ? 'text-rose-700 dark:text-[#F28B82]'
+      ? 'text-rose-600 dark:text-[#F28B82]'
       : isFullyChecked
-      ? 'text-emerald-700 dark:text-[#81C995]'
+      ? 'text-emerald-600 dark:text-[#81C995]'
       : checked > 0
-      ? 'text-amber-700 dark:text-[#FDD663]'
+      ? 'text-amber-600 dark:text-[#FDD663]'
       : total > 0
-      ? 'text-slate-500 dark:text-slate-300'
-      : 'text-slate-400 dark:text-[#8E918F]';
+      ? 'text-slate-500 dark:text-zinc-400'
+      : 'text-slate-400 dark:text-zinc-500';
+
+    const dotClass = hasDefect
+      ? 'bg-rose-500'
+      : isFullyChecked
+      ? 'bg-emerald-500'
+      : checked > 0
+      ? 'bg-amber-400'
+      : '';
 
     const compactHeight = r.h < 90;
 
@@ -1311,7 +1410,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
         type="button"
         onClick={() => handleRoomClick(r.id)}
         style={{ left, top, width: r.w, height: r.h }}
-        className={`absolute rounded-lg border-[1.5px] transition-[border-color,background-color,opacity] duration-150 cursor-pointer flex flex-col items-center justify-center p-1.5 text-center select-none ${toneClass} ${
+        className={`relative absolute rounded-lg border-[1.5px] transition-[border-color,background-color,opacity] duration-150 cursor-pointer flex flex-col items-center justify-center p-1.5 text-center select-none ${toneClass} ${
           isDimmedByFilter ? 'opacity-40 hover:opacity-90' : 'opacity-100'
         }`}
         title={`${r.n || r.l.replace(/\|/g, ' ')} (${checked}/${total})`}
@@ -1342,9 +1441,9 @@ export const FloorMap: React.FC<FloorMapProps> = ({
       : 0;
 
   return (
-    <div className="relative space-y-3 font-sans pb-8 text-slate-900 dark:text-[#E3E3E3]">
+    <div className="relative space-y-3 font-sans pb-8 text-slate-900 dark:text-[#E3E3E3] overflow-x-clip">
       {/* Minimal Single-Row Header Bar */}
-      <div className="px-4 py-3 rounded-2xl border border-slate-200/90 dark:border-white/10 bg-white dark:bg-[#1E1F20] flex items-center justify-between gap-3 flex-wrap">
+      <div className="px-4 py-3 rounded-2xl panel-surface-minimal flex items-center justify-between gap-3 flex-wrap">
         <div className="space-y-1.5 min-w-[200px]">
           <div className="flex items-center gap-2 text-xs sm:text-[13px] tabular-nums flex-wrap">
             <span className="font-bold text-slate-900 dark:text-[#E3E3E3]">
@@ -1389,7 +1488,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                   ? 'bg-amber-500'
                   : progressPct === 100
                   ? 'bg-emerald-500'
-                  : 'bg-blue-600 dark:bg-[#A8C7FA]'
+                  : 'bg-slate-900 dark:bg-zinc-200'
               }`}
               style={{ width: `${progressPct}%` }}
             />
@@ -1415,7 +1514,10 @@ export const FloorMap: React.FC<FloorMapProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setViewMode('list')}
+              onClick={() => {
+                setViewMode('list');
+                setExpandedRoomIds({});
+              }}
               className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
                 viewMode === 'list'
                   ? 'bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] shadow-2xs'
@@ -1427,17 +1529,127 @@ export const FloorMap: React.FC<FloorMapProps> = ({
             </button>
           </div>
 
-          {onResetEquipmentToStandard && (
+          <div className="relative" ref={overflowMenuRef}>
             <button
               type="button"
-              onClick={() => setConfirmResetEquipment(true)}
-              className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-transparent hover:bg-slate-50 dark:hover:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap"
-              title="โหลดข้อมูลครุภัณฑ์มาตรฐาน (91 รายการ)"
+              onClick={() => setIsOverflowMenuOpen((o) => !o)}
+              className="w-8 h-8 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#1E1F20] hover:bg-slate-50 dark:hover:bg-[#282A2C] text-slate-600 dark:text-[#C4C7C5] flex items-center justify-center cursor-pointer transition"
+              title="เมนูจัดการครุภัณฑ์เพิ่มเติม"
+              aria-label="เมนูจัดการครุภัณฑ์เพิ่มเติม"
+              aria-expanded={isOverflowMenuOpen}
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>ชุดมาตรฐาน (91)</span>
+              <MoreVertical className="w-4 h-4" />
             </button>
-          )}
+
+            {isOverflowMenuOpen && (
+              <div className="absolute right-0 top-10 z-50 w-56 rounded-xl bg-white dark:bg-[#23252a] border border-slate-200 dark:border-zinc-700 shadow-lg py-1 text-xs font-semibold text-slate-800 dark:text-[#E3E3E3] animate-in fade-in duration-100">
+                {onSaveAllToDb && (
+                  <button
+                    type="button"
+                    disabled={isSavingAllToDb || overallEquipmentStats.total === 0}
+                    onClick={async () => {
+                      setIsOverflowMenuOpen(false);
+                      setIsSavingAllToDb(true);
+                      try {
+                        const ok = await onSaveAllToDb();
+                        setResetEquipmentFeedback({
+                          type: ok ? 'ok' : 'err',
+                          text: ok
+                            ? `✓ บันทึกครุภัณฑ์ทั้งหมด (${overallEquipmentStats.total} รายการ) ลงฐานข้อมูลแล้ว`
+                            : 'ไม่สามารถบันทึกครุภัณฑ์ทั้งหมดได้ กรุณาลองใหม่',
+                        });
+                        window.setTimeout(() => setResetEquipmentFeedback(null), 2800);
+                      } finally {
+                        setIsSavingAllToDb(false);
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-900 dark:text-zinc-100 border-b border-slate-100 dark:border-white/10 mb-0.5 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isSavingAllToDb ? (
+                      <Loader2 size={14} className="animate-spin shrink-0 text-slate-500" />
+                    ) : (
+                      <CloudUpload size={14} className="shrink-0 text-emerald-600 dark:text-[#81C995]" />
+                    )}
+                    <span>{isSavingAllToDb ? 'กำลังบันทึกทั้งหมด...' : 'บันทึกทั้งหมดเข้าฐานข้อมูล'}</span>
+                  </button>
+                )}
+
+                {canEditStructure && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsOverflowMenuOpen(false);
+                      openAddMissingModal();
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-700 dark:text-zinc-200 cursor-pointer"
+                  >
+                    <Plus size={14} className="text-slate-400" />
+                    <span>เพิ่มรายการครุภัณฑ์</span>
+                  </button>
+                )}
+
+                {onPassAllEquipment && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsOverflowMenuOpen(false);
+                      setPendingBulkAction('pass_all');
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-700 dark:text-zinc-200 cursor-pointer"
+                  >
+                    <CheckCheck size={14} className="text-slate-400" />
+                    <span>ตรวจผ่านทั้งเดือนนี้</span>
+                  </button>
+                )}
+
+                {onClearAllEquipmentChecks && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsOverflowMenuOpen(false);
+                      setPendingBulkAction('clear_checks');
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-700 dark:text-zinc-200 cursor-pointer"
+                  >
+                    <Eraser size={14} className="text-slate-400" />
+                    <span>ล้างค่าการตรวจ</span>
+                  </button>
+                )}
+
+                {onResetEquipmentToStandard && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsOverflowMenuOpen(false);
+                      setConfirmResetEquipment(true);
+                    }}
+                    className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-700 dark:text-zinc-200 cursor-pointer"
+                  >
+                    <RefreshCw size={14} className="text-slate-400" />
+                    <span>โหลดชุดมาตรฐาน (91 รายการ)</span>
+                  </button>
+                )}
+
+                {onClearAllEquipment && (
+                  <>
+                    <div className="my-1 border-t border-slate-100 dark:border-white/10" />
+                    <button
+                      type="button"
+                      disabled={overallEquipmentStats.total === 0}
+                      onClick={() => {
+                        setIsOverflowMenuOpen(false);
+                        onClearAllEquipment();
+                      }}
+                      className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-500/10 text-rose-600 dark:text-[#F28B82] disabled:opacity-40 cursor-pointer"
+                    >
+                      <Trash2 size={14} />
+                      <span>ลบรายการทั้งหมด</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1471,7 +1683,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="ค้นหาชื่อเครื่อง, เลขพัสดุ, SAP, หรือห้อง..."
-                className="w-full h-9 pl-8 pr-7 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200 dark:border-white/10 focus:border-blue-500 dark:focus:border-[#A8C7FA] text-xs outline-none transition placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
+                className="w-full h-9 pl-8 pr-7 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200 dark:border-white/10 focus:border-slate-500 dark:focus:border-zinc-400 text-xs outline-none transition placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
               />
               {searchTerm && (
                 <button
@@ -1489,7 +1701,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
               <button
                 type="button"
                 onClick={() => setRoomFilterMode('all')}
-                className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer whitespace-nowrap tabular-nums ${
                   roomFilterMode === 'all'
                     ? 'bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] shadow-2xs'
                     : 'text-slate-500 dark:text-[#8E918F] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
@@ -1500,9 +1712,9 @@ export const FloorMap: React.FC<FloorMapProps> = ({
               <button
                 type="button"
                 onClick={() => setRoomFilterMode('pending')}
-                className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer whitespace-nowrap tabular-nums ${
                   roomFilterMode === 'pending'
-                    ? 'bg-white dark:bg-[#282A2C] text-blue-700 dark:text-[#A8C7FA] shadow-2xs'
+                    ? 'bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] shadow-2xs'
                     : 'text-slate-500 dark:text-[#8E918F] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
                 }`}
               >
@@ -1511,9 +1723,9 @@ export const FloorMap: React.FC<FloorMapProps> = ({
               <button
                 type="button"
                 onClick={() => setRoomFilterMode('defective')}
-                className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer whitespace-nowrap tabular-nums ${
                   roomFilterMode === 'defective'
-                    ? 'bg-rose-500/15 text-rose-700 dark:text-[#F28B82]'
+                    ? 'bg-white dark:bg-[#282A2C] text-rose-600 dark:text-[#F28B82] shadow-2xs'
                     : 'text-slate-500 dark:text-[#8E918F] hover:text-slate-900 dark:hover:text-[#E3E3E3]'
                 }`}
               >
@@ -1537,20 +1749,21 @@ export const FloorMap: React.FC<FloorMapProps> = ({
             ) : (
               <div className="space-y-3">
                 {roomGroupedSections.map(({ room, stat, items: roomItems }) => {
-                  const isCollapsed = Boolean(collapsedRoomIds[room.id]);
+                  const isExpanded = searchTerm.trim().length > 0 || Boolean(expandedRoomIds[room.id]);
                   const isRoomAllNormal = stat.total > 0 && stat.normal === stat.total;
 
                   return (
                     <div
                       key={room.id}
-                      className="bg-white dark:bg-[#1E1F20] rounded-2xl border border-slate-200/90 dark:border-white/10 overflow-hidden"
+                      className="panel-surface-minimal rounded-2xl overflow-hidden"
                     >
                       {/* Room Accordion Header */}
                       <div
                         role="button"
                         tabIndex={0}
+                        aria-expanded={isExpanded}
                         onClick={() =>
-                          setCollapsedRoomIds((prev) => ({
+                          setExpandedRoomIds((prev) => ({
                             ...prev,
                             [room.id]: !prev[room.id],
                           }))
@@ -1558,20 +1771,20 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
-                            setCollapsedRoomIds((prev) => ({
+                            setExpandedRoomIds((prev) => ({
                               ...prev,
                               [room.id]: !prev[room.id],
                             }));
                           }
                         }}
-                        className="px-4 py-3 bg-slate-50/70 dark:bg-[#18191B] border-b border-slate-200/80 dark:border-white/10 flex items-center justify-between gap-2 flex-wrap cursor-pointer select-none hover:bg-slate-100/70 dark:hover:bg-[#222426] transition-colors"
+                        className="px-4 py-3 bg-slate-50/70 dark:bg-[#18191B] flex items-center justify-between gap-2 flex-wrap cursor-pointer select-none hover:bg-slate-100/70 dark:hover:bg-[#222426] transition-colors"
                       >
                         <div className="flex items-center gap-2 min-w-0">
-                          {isCollapsed ? (
-                            <ChevronRight className="w-4 h-4 text-slate-400 dark:text-[#8E918F] shrink-0" />
-                          ) : (
-                            <ChevronDown className="w-4 h-4 text-slate-400 dark:text-[#8E918F] shrink-0" />
-                          )}
+                          <ChevronRight
+                            className={`w-4 h-4 text-slate-400 dark:text-[#8E918F] shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+                              isExpanded ? 'rotate-90' : 'rotate-0'
+                            }`}
+                          />
                           <span className="font-bold text-sm text-slate-900 dark:text-[#E3E3E3] truncate">
                             {room.n}
                           </span>
@@ -1601,14 +1814,20 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                         </div>
                       </div>
 
-                      {/* Room Items Grid */}
-                      {!isCollapsed && (
-                        <div className="p-3.5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 bg-slate-50/40 dark:bg-[#131314]/50">
-                          {roomItems.map(({ item, itemKey, check, idx }) =>
-                            renderMinimalEquipmentCard(room.id, item, itemKey, idx, check)
-                          )}
+                      {/* Room Items Grid (Smooth CSS Grid-Row Accordion Transition) */}
+                      <div
+                        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+                          isExpanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+                        }`}
+                      >
+                        <div className="overflow-hidden">
+                          <div className="p-3.5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 bg-slate-50/50 dark:bg-[#131416]/60">
+                            {roomItems.map(({ item, itemKey, check, idx }) =>
+                              renderMinimalEquipmentCard(room.id, item, itemKey, idx, check)
+                            )}
+                          </div>
                         </div>
-                      )}
+                      </div>
                     </div>
                   );
                 })}
@@ -1630,7 +1849,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                     placeholder="ค้นหาชื่อเครื่อง, เลขพัสดุ, หรือห้อง..."
-                    className="w-full h-9 pl-8 pr-7 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200 dark:border-white/10 focus:border-blue-500 dark:focus:border-[#A8C7FA] text-xs outline-none transition placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
+                    className="w-full h-9 pl-8 pr-7 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200 dark:border-white/10 focus:border-slate-500 dark:focus:border-zinc-400 text-xs outline-none transition placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
                   />
                   {searchTerm && (
                     <button
@@ -1672,7 +1891,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                       type="button"
                       onClick={handleResetZoom}
                       title="รีเซ็ตผัง"
-                      className="p-1.5 rounded-lg text-blue-600 dark:text-[#A8C7FA] hover:bg-blue-50 dark:hover:bg-[#282A2C] transition cursor-pointer"
+                      className="p-1.5 rounded-lg text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-[#282A2C] transition cursor-pointer"
                     >
                       <RotateCcw className="w-3 h-3" />
                     </button>
@@ -1712,7 +1931,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                           )}
                           {m.item.name}
                         </div>
-                        <span className="text-xs font-semibold text-blue-600 dark:text-[#A8C7FA] shrink-0">
+                        <span className="text-xs font-semibold text-slate-600 dark:text-zinc-300 shrink-0">
                           {m.room.n}
                         </span>
                       </button>
@@ -1780,7 +1999,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
               </div>
 
               {/* Quiet Unboxed Legend Below Map */}
-              <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-slate-500 dark:text-[#8E918F] flex-wrap">
+              <div className="flex items-center justify-between gap-2 px-1 text-xs text-slate-500 dark:text-[#A3A8AE] flex-wrap">
                 <div className="flex items-center gap-3 flex-wrap">
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-xs bg-slate-300 dark:bg-slate-500" />
@@ -1799,7 +2018,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                     พบปัญหา
                   </span>
                 </div>
-                <span className="hidden lg:inline text-slate-400 dark:text-[#8E918F]">
+                <span className="hidden lg:inline text-slate-400 dark:text-[#A3A8AE]">
                   คลิกห้องบนผังเพื่อตรวจรายการทางขวา
                 </span>
               </div>
@@ -1810,10 +2029,10 @@ export const FloorMap: React.FC<FloorMapProps> = ({
               {/* Right Pane Sticky Room Header */}
               <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-white/10 bg-white dark:bg-[#1E1F20] flex items-center justify-between gap-3 shrink-0">
                 <div className="min-w-0">
-                  <h3 className="text-base font-bold text-slate-900 dark:text-[#E3E3E3] truncate">
+                  <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-[#F1F3F5] truncate">
                     {currentRoomDef?.n || panelRoomId}
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-[#8E918F] truncate tabular-nums mt-0.5">
+                  <p className="text-xs sm:text-[13px] text-slate-500 dark:text-[#A3A8AE] truncate tabular-nums mt-0.5">
                     ตรวจแล้ว {currentRoomStat?.checked || 0}/{currentRoomItems.length} รายการ
                     {currentRoomStat?.hasDefect && (
                       <span className="text-rose-600 dark:text-[#F28B82] font-semibold ml-1.5">
@@ -1827,10 +2046,10 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                   type="button"
                   onClick={handleToggleMarkAllRoom}
                   disabled={currentRoomItems.length === 0}
-                  className={`px-3.5 py-2 rounded-xl font-bold text-xs transition-all duration-150 active:scale-[0.98] cursor-pointer inline-flex items-center gap-1.5 border shrink-0 whitespace-nowrap disabled:opacity-50 ${
+                  className={`px-3.5 py-2 rounded-xl font-semibold text-xs transition-[transform,background-color,color] duration-150 active:scale-[0.98] cursor-pointer inline-flex items-center gap-1.5 border shrink-0 whitespace-nowrap disabled:opacity-50 ${
                     isRoomAllPassed
-                      ? 'bg-amber-500/12 hover:bg-amber-500/20 text-amber-700 dark:text-[#FDD663] border-amber-500/30'
-                      : 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:text-[#81C995] border-emerald-500/30'
+                      ? 'border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-[#F28B82] hover:bg-rose-50 dark:hover:bg-rose-500/10'
+                      : 'border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:border-emerald-400 hover:text-emerald-700 dark:hover:text-[#81C995]'
                   }`}
                 >
                   {isRoomAllPassed ? <RotateCcw size={14} /> : <CheckCheck size={14} />}
@@ -1856,33 +2075,29 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                         key={tab.id}
                         type="button"
                         onClick={() => setRightStatusFilter(tab.id)}
-                        className={`py-2 text-xs font-bold transition-colors cursor-pointer tabular-nums whitespace-nowrap border-b-2 -mb-px ${
+                        className={`py-2 text-[13px] font-semibold transition-colors cursor-pointer tabular-nums whitespace-nowrap border-b-2 -mb-px ${
                           isActive
-                            ? tab.id === 'damaged'
-                              ? 'border-rose-500 text-rose-600 dark:text-[#F28B82]'
-                              : tab.id === 'missing'
-                              ? 'border-amber-500 text-amber-600 dark:text-[#FDD663]'
-                              : tab.id === 'normal'
-                              ? 'border-emerald-500 text-emerald-600 dark:text-[#81C995]'
-                              : 'border-blue-600 dark:border-[#A8C7FA] text-slate-900 dark:text-[#E3E3E3]'
-                            : 'border-transparent text-slate-500 dark:text-[#8E918F] hover:text-slate-800 dark:hover:text-[#E3E3E3]'
+                            ? 'border-slate-900 text-slate-900 dark:border-white dark:text-white'
+                            : 'border-transparent text-slate-500 dark:text-[#A3A8AE] hover:text-slate-900 dark:hover:text-[#F1F3F5]'
                         }`}
                       >
                         {tab.label}{' '}
-                        <span className="font-mono text-[11px] opacity-75">{tab.count}</span>
+                        <span className={`font-mono text-xs ${isActive ? 'text-slate-500 dark:text-zinc-300' : 'text-slate-400 dark:text-zinc-400'}`}>
+                          {tab.count}
+                        </span>
                       </button>
                     );
                   })}
                 </div>
 
                 <div className="relative">
-                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#8E918F]" />
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#A3A8AE]" />
                   <input
                     type="text"
                     value={drawerSearchTerm}
                     onChange={(e) => setDrawerSearchTerm(e.target.value)}
                     placeholder="กรองรายการในห้องนี้..."
-                    className="w-full h-8.5 pl-8 pr-7 bg-slate-50 dark:bg-[#131314] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200/80 dark:border-white/10 text-xs outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
+                    className="w-full h-9 pl-8.5 pr-7 bg-slate-50 dark:bg-[#131314] text-slate-900 dark:text-[#F1F3F5] rounded-xl border border-slate-200/80 dark:border-white/10 text-[13px] outline-none focus:border-slate-500 dark:focus:border-zinc-400 placeholder:text-slate-400 dark:placeholder:text-[#A3A8AE]"
                   />
                   {drawerSearchTerm && (
                     <button
@@ -1902,7 +2117,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                 className="flex-1 overflow-y-auto p-3.5 space-y-2.5 bg-slate-50/70 dark:bg-[#131314]"
               >
                 {displayedRightItems.length === 0 ? (
-                  <div className="p-10 text-center text-slate-400 dark:text-[#8E918F] text-xs">
+                  <div className="p-10 text-center text-slate-400 dark:text-[#A3A8AE] text-sm">
                     {drawerSearchTerm.trim()
                       ? `ไม่พบรายการครุภัณฑ์ที่ตรงกับ "${drawerSearchTerm}"`
                       : rightStatusFilter !== 'all'
@@ -1935,7 +2150,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                       }
                     }}
                     disabled={isSubmitting}
-                    className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] text-white dark:text-[#131314] font-bold text-xs transition cursor-pointer active:scale-[0.99] flex items-center justify-center gap-2 disabled:opacity-60"
+                    className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-semibold text-xs transition cursor-pointer active:scale-[0.99] flex items-center justify-center gap-2 disabled:opacity-60"
                   >
                     {isSubmitting ? (
                       <>
@@ -1958,15 +2173,19 @@ export const FloorMap: React.FC<FloorMapProps> = ({
 
       {/* MOBILE SLIDE-OVER INSPECTION PANEL (< lg only) */}
       <div
-        className={`lg:hidden fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs transition-opacity duration-300 ${
-          isInspectionDrawerOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        aria-hidden={!isInspectionDrawerOpen}
+        className={`lg:hidden fixed inset-0 z-[70] bg-black/60 transition-opacity duration-200 ${
+          isInspectionDrawerOpen ? 'opacity-100 pointer-events-auto visible' : 'opacity-0 pointer-events-none invisible'
         }`}
         onClick={handleCloseRoomDrawer}
       />
 
       <div
-        className={`lg:hidden fixed inset-y-0 right-0 z-[70] w-full sm:max-w-xl md:max-w-2xl bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] shadow-2xl flex flex-col transition-transform duration-300 ease-out transform ${
-          isInspectionDrawerOpen ? 'translate-x-0' : 'translate-x-full'
+        aria-hidden={!isInspectionDrawerOpen}
+        className={`lg:hidden fixed inset-y-0 right-0 z-[70] w-full sm:max-w-xl md:max-w-2xl bg-white dark:bg-[#141416] text-slate-900 dark:text-[#E3E3E3] flex flex-col transition-[transform,visibility] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] transform-gpu ${
+          isInspectionDrawerOpen
+            ? 'translate-x-0 shadow-2xl pointer-events-auto visible'
+            : 'translate-x-full shadow-none pointer-events-none invisible'
         }`}
       >
         {/* Mobile Drawer Header */}
@@ -1982,10 +2201,10 @@ export const FloorMap: React.FC<FloorMapProps> = ({
             </button>
 
             <div className="min-w-0">
-              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-[#E3E3E3] truncate">
+              <h3 className="text-base font-bold text-slate-900 dark:text-[#F1F3F5] truncate">
                 {currentRoomDef?.n || panelRoomId}
               </h3>
-              <p className="text-[11px] text-slate-500 dark:text-[#8E918F] truncate tabular-nums">
+              <p className="text-xs text-slate-500 dark:text-[#A3A8AE] truncate tabular-nums">
                 ตรวจแล้ว {currentRoomStat?.checked || 0}/{currentRoomItems.length} รายการ
                 {currentRoomStat?.hasDefect && (
                   <span className="text-rose-600 dark:text-[#F28B82] font-semibold ml-1.5">
@@ -2000,10 +2219,10 @@ export const FloorMap: React.FC<FloorMapProps> = ({
             type="button"
             onClick={handleToggleMarkAllRoom}
             disabled={currentRoomItems.length === 0}
-            className={`px-3 py-2 rounded-xl font-bold text-xs transition cursor-pointer active:scale-95 flex items-center gap-1.5 border shrink-0 whitespace-nowrap disabled:opacity-50 ${
+            className={`px-3 py-2 rounded-xl font-semibold text-xs transition cursor-pointer active:scale-95 flex items-center gap-1.5 border shrink-0 whitespace-nowrap disabled:opacity-50 ${
               isRoomAllPassed
-                ? 'bg-amber-500/12 text-amber-700 dark:text-[#FDD663] border-amber-500/30'
-                : 'bg-emerald-500/12 text-emerald-700 dark:text-[#81C995] border-emerald-500/30'
+                ? 'border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-[#F28B82]'
+                : 'border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:border-emerald-400 hover:text-emerald-700 dark:hover:text-[#81C995]'
             }`}
           >
             {isRoomAllPassed ? <RotateCcw size={14} /> : <CheckCheck size={14} />}
@@ -2029,33 +2248,27 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setRightStatusFilter(tab.id)}
-                  className={`py-2 text-xs font-bold transition-colors cursor-pointer tabular-nums whitespace-nowrap border-b-2 -mb-px ${
+                  className={`py-2 text-[13px] font-semibold transition-colors cursor-pointer tabular-nums whitespace-nowrap border-b-2 -mb-px ${
                     isActive
-                      ? tab.id === 'damaged'
-                        ? 'border-rose-500 text-rose-600 dark:text-[#F28B82]'
-                        : tab.id === 'missing'
-                        ? 'border-amber-500 text-amber-600 dark:text-[#FDD663]'
-                        : tab.id === 'normal'
-                        ? 'border-emerald-500 text-emerald-600 dark:text-[#81C995]'
-                        : 'border-blue-600 dark:border-[#A8C7FA] text-slate-900 dark:text-[#E3E3E3]'
-                      : 'border-transparent text-slate-500 dark:text-[#8E918F]'
+                      ? 'border-slate-900 text-slate-900 dark:border-white dark:text-white'
+                      : 'border-transparent text-slate-500 dark:text-[#A3A8AE]'
                   }`}
                 >
                   {tab.label}{' '}
-                  <span className="font-mono text-[11px] opacity-75">{tab.count}</span>
+                  <span className="font-mono text-xs opacity-80">{tab.count}</span>
                 </button>
               );
             })}
           </div>
 
           <div className="relative">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#8E918F]" />
+            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#A3A8AE]" />
             <input
               type="text"
               value={drawerSearchTerm}
               onChange={(e) => setDrawerSearchTerm(e.target.value)}
               placeholder="กรองรายการในห้องนี้..."
-              className="w-full h-8.5 pl-8 pr-7 bg-slate-50 dark:bg-[#131314] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200/80 dark:border-white/10 text-xs outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
+              className="w-full h-9 pl-8.5 pr-7 bg-slate-50 dark:bg-[#131314] text-slate-900 dark:text-[#F1F3F5] rounded-xl border border-slate-200/80 dark:border-white/10 text-[13px] outline-none focus:border-slate-500 dark:focus:border-zinc-400 placeholder:text-slate-400 dark:placeholder:text-[#A3A8AE]"
             />
             {drawerSearchTerm && (
               <button
@@ -2072,7 +2285,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
         {/* Drawer Body */}
         <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5 pb-24 bg-slate-50/70 dark:bg-[#131314]">
           {displayedRightItems.length === 0 ? (
-            <div className="p-8 text-center text-slate-400 dark:text-[#8E918F] text-xs">
+            <div className="p-8 text-center text-slate-400 dark:text-[#A3A8AE] text-sm">
               {drawerSearchTerm.trim()
                 ? `ไม่พบรายการครุภัณฑ์ที่ตรงกับ "${drawerSearchTerm}"`
                 : rightStatusFilter !== 'all'
@@ -2105,7 +2318,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                 }
               }}
               disabled={isSubmitting}
-              className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] text-white dark:text-[#131314] font-bold text-xs transition cursor-pointer active:scale-95 flex items-center justify-center gap-2 disabled:opacity-60"
+              className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-semibold text-xs transition cursor-pointer active:scale-95 flex items-center justify-center gap-2 disabled:opacity-60"
             >
               {isSubmitting ? (
                 <>
@@ -2124,28 +2337,30 @@ export const FloorMap: React.FC<FloorMapProps> = ({
       </div>
 
       {/* Edit / Add 12-Field Room Equipment Modal */}
-      {editingEq && (
+      {editingEq && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
+          className="fixed inset-0 z-[1050] bg-black/65 flex items-center justify-center p-4 animate-in fade-in"
           onClick={() => {
             setEditingEq(null);
             setIsAddingMissing(false);
           }}
         >
           <div
-            className="w-full max-w-lg max-h-[88vh] flex flex-col bg-white dark:bg-[#1E1F20] rounded-3xl shadow-2xl border border-slate-200 dark:border-white/10 font-sans text-xs overflow-hidden"
+            className="w-full max-w-lg max-h-[90dvh] flex flex-col bg-white dark:bg-[#1E1F20] rounded-3xl shadow-2xl border border-slate-200 dark:border-white/10 font-sans text-xs overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-100 dark:border-white/10 shrink-0">
               <h3 className="text-base font-bold text-slate-900 dark:text-[#E3E3E3] flex items-center gap-2">
                 {isAddingMissing ? (
-                  <Plus className="w-4 h-4 text-amber-600 dark:text-[#FDD663]" />
+                  <Plus className="w-4 h-4 text-slate-500 dark:text-zinc-400" />
                 ) : (
-                  <Pencil className="w-4 h-4 text-blue-600 dark:text-[#A8C7FA]" />
+                  <Pencil className="w-4 h-4 text-slate-500 dark:text-zinc-400" />
                 )}
                 <span>
                   {isAddingMissing
-                    ? `เพิ่มครุภัณฑ์แทรกตามลำดับ ${editEqNo ? `(#${editEqNo})` : ''}`
+                    ? editEqNo
+                      ? `เพิ่มครุภัณฑ์แทรกตามลำดับ (#${editEqNo})`
+                      : 'เพิ่มรายการครุภัณฑ์ใหม่'
                     : `แก้ไขครุภัณฑ์ (${currentRoomDef?.n || panelRoomId})`}
                 </span>
               </h3>
@@ -2396,7 +2611,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] text-white dark:text-[#131314] font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  className="px-5 py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5" />
                   <span>{isAddingMissing ? 'เพิ่มรายการ' : 'บันทึก'}</span>
@@ -2404,13 +2619,14 @@ export const FloorMap: React.FC<FloorMapProps> = ({
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Delete Room Equipment Confirmation Modal */}
-      {eqToDelete && (
+      {eqToDelete && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
+          className="fixed inset-0 z-[1050] bg-black/65 flex items-center justify-center p-4 animate-in fade-in"
           onClick={() => setEqToDelete(null)}
         >
           <div
@@ -2441,7 +2657,8 @@ export const FloorMap: React.FC<FloorMapProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* 12-Field Equipment Detail Modal */}
@@ -2456,9 +2673,9 @@ export const FloorMap: React.FC<FloorMapProps> = ({
       />
 
       {/* 🎉 100% Inspection Complete Centered Popup (Preview Only, No Auto GAS Submit) */}
-      {showCompletionModal && (
+      {showCompletionModal && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-[80] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
+          className="fixed inset-0 z-[1050] bg-black/65 flex items-center justify-center p-4 animate-in fade-in"
           onClick={() => !isConfirmingPreview && setShowCompletionModal(false)}
         >
           <div
@@ -2511,15 +2728,16 @@ export const FloorMap: React.FC<FloorMapProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Load Standard 91 Equipment Confirmation Modal */}
-      {confirmResetEquipment && onResetEquipmentToStandard && (() => {
+      {confirmResetEquipment && onResetEquipmentToStandard && typeof document !== 'undefined' && createPortal((() => {
         const masterCount = buildDefaultEquipmentMasterItems().length;
         return (
           <div
-            className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
+            className="fixed inset-0 z-[1050] bg-black/65 flex items-center justify-center p-4 animate-in fade-in"
             onClick={() => !isResettingEquipment && setConfirmResetEquipment(false)}
           >
             <div
@@ -2531,7 +2749,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                   โหลดข้อมูลครุภัณฑ์มาตรฐาน ({masterCount} รายการ)
                 </h3>
                 <p className="text-slate-600 dark:text-[#C4C7C5] leading-relaxed">
-                  ระบบจะสำรองข้อมูลเดิมอัตโนมัติก่อนนำเข้าชุดมาตรฐาน <b>{masterCount}</b> รายการลงห้องนี้
+                  ระบบจะสำรองข้อมูลเดิมอัตโนมัติก่อนนำเข้าชุดมาตรฐาน <b>{masterCount}</b> รายการลงระบบ
                 </p>
               </div>
               {masterCount < 91 && (
@@ -2561,7 +2779,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                         type: res.ok ? 'ok' : 'err',
                         text: res.ok
                           ? res.offlineFallback
-                            ? `โหลดครุภัณฑ์มาตรฐาน ${res.writtenCount ?? masterCount} รายการลง Offline Cache ในเครื่องเรียบร้อยแล้ว`
+                            ? `โหลดครุภัณฑ์มาตรฐาน ${res.writtenCount ?? masterCount} รายการลง Offline Cache ในเครื่องเรียบร้อยแล้ว${res.error ? ` (${res.error})` : ''}`
                             : `โหลดครุภัณฑ์มาตรฐาน ${res.writtenCount ?? masterCount} รายการลงฐานข้อมูลเรียบร้อยแล้ว`
                           : res.error || 'ไม่สามารถโหลดข้อมูลครุภัณฑ์มาตรฐานได้',
                       });
@@ -2575,7 +2793,7 @@ export const FloorMap: React.FC<FloorMapProps> = ({
                       setIsResettingEquipment(false);
                     }
                   }}
-                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#A8C7FA] dark:hover:bg-[#8FB8F8] disabled:opacity-60 text-white dark:text-[#131314] font-bold cursor-pointer inline-flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 disabled:opacity-60 text-white dark:text-[#E3E3E3] font-semibold cursor-pointer inline-flex items-center gap-1.5"
                 >
                   {isResettingEquipment && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
                   <span>{isResettingEquipment ? 'กำลังโหลด...' : 'ยืนยันโหลดข้อมูล'}</span>
@@ -2584,7 +2802,93 @@ export const FloorMap: React.FC<FloorMapProps> = ({
             </div>
           </div>
         );
-      })()}
+      })(), document.body)}
+      {/* Bulk Equipment Action Confirmation Modal (Pass All Month / Clear Checks) */}
+      {pendingBulkAction && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[1050] bg-black/65 flex items-center justify-center p-4 animate-in fade-in"
+          onClick={() => setPendingBulkAction(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-[#1E1F20] rounded-2xl p-5 shadow-2xl border border-slate-200 dark:border-white/10 space-y-4 font-sans text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-slate-900 dark:text-[#E3E3E3]">
+                {pendingBulkAction === 'pass_all'
+                  ? 'ยืนยันตรวจผ่านครุภัณฑ์ทั้งเดือนนี้?'
+                  : 'ยืนยันล้างค่าผลการตรวจครุภัณฑ์?'}
+              </h3>
+              <p className="text-slate-600 dark:text-[#C4C7C5] leading-relaxed">
+                {pendingBulkAction === 'pass_all'
+                  ? `ระบบจะติ๊ก "ใช้งานได้ (ปกติ)" ให้ครุภัณฑ์ทุกห้องรวม ${overallEquipmentStats.total} รายการทันที`
+                  : 'ระบบจะล้างเฉพาะผลการติ๊กตรวจเช็กทุกห้องกลับเป็นสถานะ "รอตรวจ" โดยยังคงรายการครุภัณฑ์ไว้ครบถ้วน'}
+              </p>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-white/10">
+              <button
+                type="button"
+                onClick={() => setPendingBulkAction(null)}
+                className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#282A2C] text-slate-700 dark:text-[#E3E3E3] font-semibold cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = pendingBulkAction;
+                  setPendingBulkAction(null);
+                  if (action === 'pass_all') {
+                    onPassAllEquipment?.();
+                  } else if (action === 'clear_checks') {
+                    onClearAllEquipmentChecks?.();
+                  }
+                }}
+                className={`px-4 py-2 rounded-xl font-bold cursor-pointer ${
+                  pendingBulkAction === 'pass_all'
+                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                    : 'bg-amber-600 hover:bg-amber-500 text-white'
+                }`}
+              >
+                {pendingBulkAction === 'pass_all' ? 'ยืนยันตรวจผ่านทั้งหมด' : 'ยืนยันล้างค่า'}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      <ItemContextMenu
+        isOpen={Boolean(eqContextMenuState)}
+        x={eqContextMenuState?.x ?? 0}
+        y={eqContextMenuState?.y ?? 0}
+        itemName={eqContextMenuState?.item?.name || ''}
+        onClose={() => setEqContextMenuState(null)}
+        onEdit={
+          eqContextMenuState && onEditEquipment
+            ? () => {
+                if (eqContextMenuState.roomId !== panelRoomId) {
+                  onSelectRoom(eqContextMenuState.roomId);
+                }
+                openEditEqModal(eqContextMenuState.item);
+              }
+            : undefined
+        }
+        onDelete={
+          eqContextMenuState && onDeleteEquipment
+            ? () => {
+                if (eqContextMenuState.roomId !== panelRoomId) {
+                  onSelectRoom(eqContextMenuState.roomId);
+                }
+                setEqToDelete({
+                  item: eqContextMenuState.item,
+                  key: eqContextMenuState.itemKey,
+                });
+              }
+            : undefined
+        }
+        canDelete={Boolean(onDeleteEquipment)}
+      />
     </div>
   );
-};
+});

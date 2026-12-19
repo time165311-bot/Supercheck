@@ -236,7 +236,9 @@ service cloud.firestore {
         (
           data.joinedWards is list &&
           data.joinedWards.size() <= 50 &&
-          (data.joinedWards.size() == 0 || isValidJoinedWardEntry(data.joinedWards[0]))
+          (data.joinedWards.size() < 1 || isValidJoinedWardEntry(data.joinedWards[0])) &&
+          (data.joinedWards.size() < 2 || isValidJoinedWardEntry(data.joinedWards[1])) &&
+          (data.joinedWards.size() < 3 || isValidJoinedWardEntry(data.joinedWards[2]))
         );
     }
 

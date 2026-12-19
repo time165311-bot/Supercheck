@@ -134,12 +134,14 @@ export const ChannelSelectorModal: React.FC<ChannelSelectorModalProps> = ({
         {/* Minimal Header */}
         <div className="px-5 py-4 border-b border-slate-100 dark:border-white/10 flex items-center justify-between">
           <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-            ห้องวอร์ด (Shared Ward)
+            เลือกวอร์ด / พื้นที่ทำงาน
           </h2>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 transition cursor-pointer"
+            aria-label="ปิดหน้าต่างสลับวอร์ด"
+            title="ปิดหน้าต่าง"
+            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 transition cursor-pointer"
           >
             <X size={16} />
           </button>

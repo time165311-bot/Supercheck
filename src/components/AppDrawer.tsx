@@ -63,7 +63,7 @@ interface AppDrawerProps {
 }
 
 
-export const AppDrawer: React.FC<AppDrawerProps> = ({
+export const AppDrawer: React.FC<AppDrawerProps> = React.memo(({
   isOpen,
   onClose,
   currentUser,
@@ -108,8 +108,8 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
   void onRestoreBackup;
   const [menuView, setMenuView] = useState<'main' | 'friends' | 'security' | 'firebase'>('main');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [dragOffset, setDragOffset] = useState<number>(0);
-  const [isDraggingSheet, setIsDraggingSheet] = useState<boolean>(false);
+  const asideRef = useRef<HTMLElement | null>(null);
+  const isDraggingSheetRef = useRef<boolean>(false);
   const dragStartYRef = useRef<number>(0);
   const dragStartTimeRef = useRef<number>(0);
   const dragOffsetRef = useRef<number>(0);
@@ -126,54 +126,65 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
   const [isTestingFirebase, setIsTestingFirebase] = useState(false);
   const [firebaseStatus, setFirebaseStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
+  const resetDrawerTransform = React.useCallback(() => {
+    dragOffsetRef.current = 0;
+    if (asideRef.current) {
+      asideRef.current.style.transition = '';
+      asideRef.current.style.transform = '';
+    }
+  }, []);
+
   // Reset drawer sub-view & snap height when closing drawer; tick presence every 30s while open
   useEffect(() => {
     if (!isOpen) {
-      setIsDraggingSheet(false);
+      isDraggingSheetRef.current = false;
       const t = window.setTimeout(() => {
         setMenuView('main');
-        setDragOffset(0);
-        dragOffsetRef.current = 0;
+        resetDrawerTransform();
       }, 210);
       return () => window.clearTimeout(t);
     }
-    setDragOffset(0);
-    dragOffsetRef.current = 0;
+    resetDrawerTransform();
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => window.clearInterval(timer);
-  }, [isOpen]);
+  }, [isOpen, resetDrawerTransform]);
+
+  const applyDrawerDragTransform = React.useCallback((diff: number) => {
+    if (asideRef.current) {
+      asideRef.current.style.transition = 'none';
+      asideRef.current.style.transform = `translate3d(0, ${Math.max(0, Math.round(diff))}px, 0)`;
+    }
+  }, []);
 
   const finishSheetDrag = React.useCallback((diff: number, elapsedMs: number) => {
     const velocity = diff / Math.max(1, elapsedMs);
     lastDragEndRef.current = performance.now();
-    setIsDraggingSheet(false);
+    isDraggingSheetRef.current = false;
+    resetDrawerTransform();
     if (diff > 80 || velocity > 0.45) {
       onClose();
-    } else {
-      setDragOffset(0);
-      dragOffsetRef.current = 0;
     }
-  }, [onClose]);
+  }, [onClose, resetDrawerTransform]);
 
   const handleTouchStartSheet = (e: React.TouchEvent) => {
     if ((e.target as HTMLElement)?.closest('button, a, input, select, textarea, label')) return;
     dragStartYRef.current = e.touches[0].clientY;
     dragStartTimeRef.current = performance.now();
     dragOffsetRef.current = 0;
-    setIsDraggingSheet(true);
+    isDraggingSheetRef.current = true;
   };
 
   const handleTouchMoveSheet = (e: React.TouchEvent) => {
-    if (!isDraggingSheet) return;
+    if (!isDraggingSheetRef.current) return;
     const rawDiff = e.touches[0].clientY - dragStartYRef.current;
     const diff = rawDiff > 0 ? rawDiff : 0;
     dragOffsetRef.current = diff;
-    setDragOffset(diff);
+    applyDrawerDragTransform(diff);
   };
 
   const handleTouchEndSheet = () => {
-    if (!isDraggingSheet) return;
+    if (!isDraggingSheetRef.current) return;
     finishSheetDrag(dragOffsetRef.current, performance.now() - dragStartTimeRef.current);
   };
 
@@ -183,27 +194,23 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
     dragStartYRef.current = e.clientY;
     dragStartTimeRef.current = performance.now();
     dragOffsetRef.current = 0;
-    setIsDraggingSheet(true);
-  };
-
-  useEffect(() => {
-    if (!isDraggingSheet) return;
-    const onMove = (e: MouseEvent) => {
-      const rawDiff = e.clientY - dragStartYRef.current;
+    isDraggingSheetRef.current = true;
+    const onMove = (moveEvt: MouseEvent) => {
+      if (!isDraggingSheetRef.current) return;
+      const rawDiff = moveEvt.clientY - dragStartYRef.current;
       const diff = rawDiff > 0 ? rawDiff : 0;
       dragOffsetRef.current = diff;
-      setDragOffset(diff);
+      applyDrawerDragTransform(diff);
     };
     const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (!isDraggingSheetRef.current) return;
       finishSheetDrag(dragOffsetRef.current, performance.now() - dragStartTimeRef.current);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-  }, [isDraggingSheet, finishSheetDrag]);
+  };
 
   // Layered Back Gesture (popstate): Back once returns from sub-view to main; back twice closes drawer
   useHistoryLayer({
@@ -244,15 +251,6 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
     (m) => formatWardMemberPresence(m, currentUid, nowMs).isOnline
   ).length;
 
-  const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 768;
-  const mobileDragStyle: React.CSSProperties | undefined =
-    isOpen && isMobileViewport && (isDraggingSheet || dragOffset > 0)
-      ? {
-          transform: `translate3d(0, ${Math.max(0, Math.round(dragOffset))}px, 0)`,
-          ...(isDraggingSheet ? { transition: 'none' } : {}),
-        }
-      : undefined;
-
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center md:items-stretch md:justify-end pointer-events-none">
       {/* Separate Dimming Backdrop */}
@@ -269,9 +267,9 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
       />
       {/* Interactive Bottom Sheet on Mobile (< md), Slide-over Right Side Drawer on Tablet & Desktop (md:+) */}
       <aside
+        ref={asideRef}
         onClick={(e) => e.stopPropagation()}
-        style={mobileDragStyle}
-        className={`relative z-10 pointer-events-auto w-full max-w-lg md:max-w-[380px] md:w-[360px] max-h-[88dvh] md:max-h-full md:h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-3xl bg-white dark:bg-slate-900 border-t border-x md:border-t-0 md:border-y-0 md:border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden transition-transform duration-200 ease-out will-change-transform select-none ${
+        className={`relative z-10 pointer-events-auto w-full max-w-lg md:max-w-[380px] md:w-[360px] h-[88dvh] max-h-[88dvh] md:max-h-full md:h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-2xl bg-white dark:bg-[#141416] border-t border-x md:border-t-0 md:border-y-0 md:border-l border-slate-200 dark:border-white/[0.08] shadow-2xl flex flex-col overflow-hidden transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
           isOpen
             ? 'translate-y-0 md:translate-x-0'
             : 'translate-y-full md:translate-y-0 md:translate-x-full'
@@ -279,21 +277,21 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
       >
         {/* Mobile Drag Handle Area (Interactive Swipe Down) */}
         <div
-          className="md:hidden w-full pt-3 pb-1 flex justify-center shrink-0 cursor-grab active:cursor-grabbing touch-none bg-white dark:bg-slate-900"
+          className="md:hidden w-full pt-3 pb-1 flex justify-center shrink-0 cursor-grab active:cursor-grabbing touch-none bg-white dark:bg-[#141416]"
           onTouchStart={handleTouchStartSheet}
           onTouchMove={handleTouchMoveSheet}
           onTouchEnd={handleTouchEndSheet}
           onMouseDown={handleMouseDownSheet}
         >
-          <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
+          <div className="w-11 h-1 rounded-full bg-slate-300 dark:bg-white/20" />
         </div>
 
         {/* VIEW 1: MAIN MENU */}
         {menuView === 'main' && (
-          <div className="flex flex-col h-full min-h-0 bg-white dark:bg-slate-900">
+          <div key="drawer-main" className="tab-content-enter flex flex-col flex-1 min-h-0 bg-white dark:bg-[#141416]">
             {/* Drawer Header */}
             <div
-              className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-white dark:bg-slate-900 md:cursor-default cursor-grab active:cursor-grabbing flex-none"
+              className="px-5 py-3.5 border-b border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between bg-white dark:bg-[#141416] md:cursor-default cursor-grab active:cursor-grabbing flex-none"
               onTouchStart={handleTouchStartSheet}
               onTouchMove={handleTouchMoveSheet}
               onTouchEnd={handleTouchEndSheet}
@@ -309,15 +307,16 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                   e.stopPropagation();
                   onClose();
                 }}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
+                className="hidden md:flex w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-slate-600 dark:text-zinc-300 items-center justify-center cursor-pointer transition-colors"
                 title="ปิดเมนู"
+                aria-label="ปิดเมนู"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
           {/* Drawer Content */}
-          <div className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-2.5 bg-white dark:bg-slate-900">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y p-4 space-y-2 bg-white dark:bg-[#141416]">
             {/* 1) Profile Card */}
             {currentUser && (
               <div
@@ -325,20 +324,20 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                   e.stopPropagation();
                   if (onOpenProfile) onOpenProfile();
                 }}
-                className="p-3 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700/80 rounded-2xl border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3 cursor-pointer transition-colors"
+                className="p-3 bg-slate-50 hover:bg-slate-100 dark:bg-[#1C1D1F] dark:hover:bg-[#232427] rounded-2xl border border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-3 cursor-pointer transition-colors tap-press"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <UserAvatarBadge user={currentUser} size="md" />
                   <div className="min-w-0">
-                    <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
+                    <div className="font-semibold text-[13px] sm:text-sm text-slate-900 dark:text-[#E3E3E3] truncate">
                       {currentUser.name}
                     </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                      @{currentUser.username} ({currentUser.role === 'admin' ? 'Admin' : 'Staff'})
+                    <p className="text-xs text-slate-500 dark:text-zinc-300 truncate mt-0.5">
+                      {currentUser.position || (currentUser.role === 'admin' ? 'ผู้ดูแลระบบ' : 'เจ้าหน้าที่')}
                     </p>
                   </div>
                 </div>
-                <span className="keep-white-surface px-2.5 py-1 rounded-xl bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 font-semibold text-[11px] shrink-0">
+                <span className="px-2.5 py-1 rounded-lg bg-neutral-900 text-white dark:bg-[#282A2C] dark:border dark:border-white/15 dark:text-[#E3E3E3] font-semibold text-xs shrink-0">
                   แก้ไขโปรไฟล์
                 </span>
               </div>
@@ -351,82 +350,61 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                 e.stopPropagation();
                 setMenuView('friends');
               }}
-              className="w-full px-3.5 py-3 rounded-2xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer active:scale-[0.98]"
+              className="w-full px-3.5 py-3 rounded-2xl bg-slate-50 hover:bg-slate-100 dark:bg-[#1C1D1F] dark:hover:bg-[#232427] border border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer tap-press"
             >
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.06] text-slate-700 dark:text-zinc-200 flex items-center justify-center shrink-0">
-                    <Users className="w-5 h-5" />
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-white dark:bg-white/[0.05] border border-slate-200/80 dark:border-white/[0.06] text-slate-700 dark:text-zinc-300 flex items-center justify-center shrink-0">
+                    <Users className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100 block truncate">
+                    <span className="font-semibold text-sm text-slate-900 dark:text-[#E3E3E3] block truncate">
                       เพื่อนในวอร์ด
                     </span>
-                    <span className="text-[11px] text-slate-500 dark:text-zinc-400 block truncate">
+                    <span className="text-xs text-slate-500 dark:text-zinc-300 block truncate">
                       ดูผู้ใช้ออนไลน์และสมาชิกห้องวอร์ด
                     </span>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 dark:text-zinc-300 whitespace-nowrap shrink-0 tabular-nums">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                    <span>ออนไลน์ {onlineCount}</span>
+                  <span className="text-xs font-medium text-slate-500 dark:text-zinc-300 whitespace-nowrap shrink-0 tabular-nums">
+                    ออนไลน์ {onlineCount}
                   </span>
-                  <ChevronRight className="w-4 h-4 text-slate-400 dark:text-zinc-500" />
+                  <ChevronRight className="w-4 h-4 text-slate-400 dark:text-zinc-400" />
                 </div>
               </button>
 
-              {/* 5) ความปลอดภัย & รหัสผ่าน (Security Trigger) */}
-              <button
-                type="button"
-                onClick={() => setMenuView('security')}
-                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-colors duration-150 cursor-pointer group active:scale-[0.98]"
-              >
-                <div className="flex items-center gap-3.5">
-                  <div className="w-9 h-9 rounded-full bg-[#e4e6eb] dark:bg-[#3a3b3c] text-[#050505] dark:text-white flex items-center justify-center transition-colors group-hover:bg-[#d8dadf] dark:group-hover:bg-[#4e4f50]">
-                    <Lock className="w-5 h-5" />
+              {/* สถานะการเชื่อมต่อระบบ (แสดงเฉพาะผู้ดูแลระบบ) */}
+              {currentUser?.role === 'admin' && (
+                <button
+                  type="button"
+                  onClick={() => setMenuView('firebase')}
+                  className="w-full px-3.5 py-3 rounded-2xl bg-slate-50 hover:bg-slate-100 dark:bg-[#1C1D1F] dark:hover:bg-[#232427] border border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer tap-press"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-white dark:bg-white/[0.05] border border-slate-200/80 dark:border-white/[0.06] text-slate-700 dark:text-zinc-300 flex items-center justify-center shrink-0">
+                      <RefreshCw className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="font-semibold text-sm text-slate-900 dark:text-[#E3E3E3] block truncate">
+                        สถานะการซิงค์ข้อมูล (ผู้ดูแล)
+                      </span>
+                      <span className="text-xs text-slate-500 dark:text-zinc-300 block truncate">
+                        ตรวจสอบการเชื่อมต่อฐานข้อมูล
+                      </span>
+                    </div>
                   </div>
-                  <div>
-                    <span className="font-bold text-sm text-[#050505] dark:text-[#e4e6eb] group-hover:text-[#1877f2] transition-colors block">
-                      ความปลอดภัย & รหัสผ่าน
-                    </span>
-                    <span className="text-[11px] text-[#65676b] dark:text-[#b0b3b8]">
-                      เปลี่ยนรหัสผ่านส่วนตัว
-                    </span>
-                  </div>
-                </div>
-                <ChevronRight className="w-4 h-4 text-[#65676b] dark:text-[#b0b3b8] group-hover:translate-x-1 transition-transform" />
-              </button>
-
-              {/* 5.5) การเชื่อมต่อ Firebase (Firebase Connection Trigger) */}
-              <button
-                type="button"
-                onClick={() => setMenuView('firebase')}
-                className="w-full px-3 py-3 rounded-2xl hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c] flex items-center justify-between gap-3 text-left transition-colors duration-150 cursor-pointer group active:scale-[0.98]"
-              >
-                <div className="flex items-center gap-3.5">
-                  <div className="w-9 h-9 rounded-full bg-blue-50 dark:bg-blue-500/10 text-blue-500 flex items-center justify-center">
-                    <RefreshCw className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <span className="font-bold text-sm text-[#050505] dark:text-[#e4e6eb] group-hover:text-blue-500 transition-colors block">
-                      Firebase Cloud Sync
-                    </span>
-                    <span className="text-[11px] text-[#65676b] dark:text-[#b0b3b8]">
-                      ตรวจสอบการเชื่อมต่อ และจัดการฐานข้อมูล
-                    </span>
-                  </div>
-                </div>
-                <ChevronRight className="w-4 h-4 text-[#65676b] dark:text-[#b0b3b8] group-hover:translate-x-1 transition-transform" />
-              </button>
+                  <ChevronRight className="w-4 h-4 text-slate-400 dark:text-zinc-400 shrink-0" />
+                </button>
+              )}
 
 
               {/* 6) สลับโหมดกลางวัน/กลางคืน */}
-              <div className="px-3 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3">
+              <div className="px-3.5 py-2.5 rounded-2xl bg-slate-50 dark:bg-[#1C1D1F] border border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-full bg-white dark:bg-slate-700 flex items-center justify-center text-[#050505] dark:text-white shadow-2xs">
-                    {theme === 'dark' ? <Moon className="w-4 h-4 text-sky-400" /> : <Sun className="w-4 h-4 text-amber-500" />}
+                  <div className="w-9 h-9 rounded-xl bg-white dark:bg-white/[0.05] border border-slate-200/80 dark:border-white/[0.06] flex items-center justify-center text-slate-700 dark:text-zinc-200">
+                    {theme === 'dark' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
                   </div>
-                  <span className="text-xs font-bold text-[#050505] dark:text-[#e4e6eb]">
+                  <span className="text-[13px] font-semibold text-slate-900 dark:text-[#E3E3E3]">
                     {theme === 'dark' ? 'โหมดกลางคืน (Dark)' : 'โหมดสว่าง (Light)'}
                   </span>
                 </div>
@@ -437,7 +415,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                     e.stopPropagation();
                     onToggleTheme?.();
                   }}
-                  className="px-3 py-1 rounded-xl bg-white dark:bg-slate-700 text-[11px] font-bold text-[#050505] dark:text-white shadow-2xs hover:bg-slate-100 dark:hover:bg-slate-600 transition cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-white dark:bg-white/[0.08] border border-slate-200/80 dark:border-white/[0.1] text-xs font-semibold text-slate-800 dark:text-zinc-100 hover:bg-slate-100 dark:hover:bg-white/[0.14] transition-colors cursor-pointer tap-press"
                 >
                   สลับ
                 </button>
@@ -445,14 +423,14 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
               {/* 7) ปุ่มออกจากระบบ */}
               {onLogout && (
-                <div className="pt-2">
+                <div className="pt-2 mt-2 border-t border-slate-200/70 dark:border-white/[0.06]">
                   <button
                     type="button"
                     onClick={() => {
                       onLogout();
                       onClose();
                     }}
-                    className="w-full px-3 py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 font-bold text-xs flex items-center justify-center gap-2 hover:bg-rose-100 dark:hover:bg-rose-900/40 transition active:scale-95 cursor-pointer"
+                    className="w-full px-3 py-2.5 rounded-xl bg-transparent hover:bg-rose-50 dark:hover:bg-rose-500/10 text-rose-600 dark:text-[#F28B82] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer tap-press border border-slate-200/80 dark:border-white/[0.08] hover:border-rose-200 dark:hover:border-rose-500/25"
                   >
                     <LogOut className="w-4 h-4" />
                     <span>ออกจากระบบ</span>
@@ -465,9 +443,9 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
         {/* VIEW 2: FRIENDS SUB-PANEL */}
         {menuView === 'friends' && (
-          <div className="flex flex-col h-full min-h-0 bg-white dark:bg-slate-900">
+          <div key="drawer-friends" className="tab-content-enter flex flex-col flex-1 min-h-0 bg-white dark:bg-[#141416]">
             <div
-              className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-white dark:bg-slate-900 md:cursor-default cursor-grab active:cursor-grabbing flex-none"
+              className="px-5 py-3 border-b border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between bg-white dark:bg-[#141416] md:cursor-default cursor-grab active:cursor-grabbing flex-none"
               onTouchStart={handleTouchStartSheet}
               onTouchMove={handleTouchMoveSheet}
               onTouchEnd={handleTouchEndSheet}
@@ -479,12 +457,12 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                   e.stopPropagation();
                   setMenuView('main');
                 }}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-zinc-200 text-xs font-semibold transition-colors cursor-pointer"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-zinc-200 text-xs font-semibold transition-colors cursor-pointer tap-press"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>ย้อนกลับ</span>
               </button>
-              <span className="font-bold text-sm text-slate-900 dark:text-white">
+              <span className="font-bold text-sm text-slate-900 dark:text-[#E3E3E3]">
                 เพื่อนในวอร์ด ({resolvedMembers.length})
               </span>
               <button
@@ -493,7 +471,8 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                   e.stopPropagation();
                   onClose();
                 }}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-zinc-300 flex items-center justify-center cursor-pointer transition-colors"
+                aria-label="ปิดเมนู"
+                className="hidden md:flex w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-slate-700 dark:text-zinc-300 items-center justify-center cursor-pointer transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -511,19 +490,19 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
         {/* VIEW 4: SECURITY SUB-PANEL */}
         {menuView === 'security' && (
-          <div className="flex flex-col h-full bg-white dark:bg-slate-900">
-            <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-900">
+          <div key="drawer-security" className="tab-content-enter flex flex-col flex-1 min-h-0 bg-white dark:bg-[#141416]">
+            <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between bg-white dark:bg-[#141416]">
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   setMenuView('main');
                 }}
-                className="w-8 h-8 rounded-full bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 text-[#050505] dark:text-white flex items-center justify-center cursor-pointer transition"
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-slate-700 dark:text-zinc-200 flex items-center justify-center cursor-pointer transition-colors"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
-              <span className="font-extrabold text-sm text-[#050505] dark:text-white">
+              <span className="font-bold text-sm text-slate-900 dark:text-[#E3E3E3]">
                 ความปลอดภัย & รหัสผ่าน
               </span>
               <button
@@ -532,19 +511,20 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                   e.stopPropagation();
                   onClose();
                 }}
-                className="w-8 h-8 rounded-full bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 text-[#050505] dark:text-white flex items-center justify-center cursor-pointer transition"
+                aria-label="ปิดเมนู"
+                className="hidden md:flex w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-slate-700 dark:text-zinc-200 items-center justify-center cursor-pointer transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y p-4 space-y-3.5">
               {passwordStatus && (
                 <div
                   className={`p-3 rounded-xl text-xs font-semibold ${
                     passwordStatus.ok
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-rose-100 text-rose-800'
+                      ? 'bg-emerald-500/12 text-emerald-700 dark:text-[#81C995]'
+                      : 'bg-rose-500/12 text-rose-700 dark:text-[#F28B82]'
                   }`}
                 >
                   {passwordStatus.msg}
@@ -552,7 +532,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
               )}
 
               <div>
-                <label className="text-xs font-bold text-[#050505] dark:text-white block mb-1">
+                <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
                   รหัสผ่านเดิม
                 </label>
                 <input
@@ -560,12 +540,12 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                   value={oldPassword}
                   onChange={(e) => setOldPassword(e.target.value)}
                   placeholder="รหัสผ่านปัจจุบัน"
-                  className="w-full px-3 py-2 bg-[#f0f2f5] dark:bg-[#242526] text-xs rounded-xl border border-[#e4e6eb] dark:border-[#3a3b3c] outline-none focus:border-[#1877f2]"
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-[#1C1D1F] text-xs rounded-xl border border-slate-200 dark:border-white/[0.09] outline-none focus:border-slate-500 dark:focus:border-white/30"
                 />
               </div>
 
               <div>
-                <label className="text-xs font-bold text-[#050505] dark:text-white block mb-1">
+                <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
                   รหัสผ่านใหม่
                 </label>
                 <input
@@ -573,12 +553,12 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="รหัสผ่านใหม่ (อย่างน้อย 4 ตัว)"
-                  className="w-full px-3 py-2 bg-[#f0f2f5] dark:bg-[#242526] text-xs rounded-xl border border-[#e4e6eb] dark:border-[#3a3b3c] outline-none focus:border-[#1877f2]"
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-[#1C1D1F] text-xs rounded-xl border border-slate-200 dark:border-white/[0.09] outline-none focus:border-slate-500 dark:focus:border-white/30"
                 />
               </div>
 
               <div>
-                <label className="text-xs font-bold text-[#050505] dark:text-white block mb-1">
+                <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
                   ยืนยันรหัสผ่านใหม่
                 </label>
                 <input
@@ -586,7 +566,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="กรอกรหัสผ่านใหม่อีกครั้ง"
-                  className="w-full px-3 py-2 bg-[#f0f2f5] dark:bg-[#242526] text-xs rounded-xl border border-[#e4e6eb] dark:border-[#3a3b3c] outline-none focus:border-[#1877f2]"
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-[#1C1D1F] text-xs rounded-xl border border-slate-200 dark:border-white/[0.09] outline-none focus:border-slate-500 dark:focus:border-white/30"
                 />
               </div>
 
@@ -612,7 +592,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                     setIsPasswordChanging(false);
                   }
                 }}
-                className="w-full py-2.5 rounded-xl bg-[#1877f2] hover:bg-[#166fe5] text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50"
+                className="w-full py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-semibold text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5 tap-press disabled:opacity-50"
               >
                 <ShieldCheck className="w-4 h-4" />
                 <span>{isPasswordChanging ? 'กำลังตรวจสอบ...' : 'เปลี่ยนรหัสผ่าน'}</span>
@@ -623,20 +603,20 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
 
         {/* VIEW 5: FIREBASE SUB-PANEL */}
         {menuView === 'firebase' && (
-          <div className="flex flex-col h-full bg-white dark:bg-slate-900">
-            <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-900">
+          <div key="drawer-firebase" className="tab-content-enter flex flex-col flex-1 min-h-0 bg-white dark:bg-[#141416]">
+            <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between bg-white dark:bg-[#141416]">
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   setMenuView('main');
                 }}
-                className="w-8 h-8 rounded-full bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 text-[#050505] dark:text-white flex items-center justify-center cursor-pointer transition"
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-slate-700 dark:text-zinc-200 flex items-center justify-center cursor-pointer transition-colors"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
-              <span className="font-extrabold text-sm text-[#050505] dark:text-white">
-                Firebase Cloud Sync
+              <span className="font-bold text-sm text-slate-900 dark:text-[#E3E3E3]">
+                สถานะการซิงค์ข้อมูล
               </span>
               <button
                 type="button"
@@ -644,45 +624,46 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                   e.stopPropagation();
                   onClose();
                 }}
-                className="w-8 h-8 rounded-full bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 text-[#050505] dark:text-white flex items-center justify-center cursor-pointer transition"
+                aria-label="ปิดเมนู"
+                className="hidden md:flex w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-slate-700 dark:text-zinc-200 items-center justify-center cursor-pointer transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-              <div className="p-4 bg-blue-50 dark:bg-blue-500/10 rounded-2xl border border-blue-100 dark:border-blue-500/20 text-center space-y-3">
-                <div className="w-12 h-12 bg-white dark:bg-[#3a3b3c] rounded-full mx-auto flex items-center justify-center shadow-sm">
-                  <RefreshCw className={`w-6 h-6 text-blue-500 ${isTestingFirebase ? 'animate-spin' : ''}`} />
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y p-4 space-y-4 text-xs">
+              <div className="p-4 bg-slate-50 dark:bg-[#1C1D1F] rounded-2xl border border-slate-200/80 dark:border-white/[0.07] text-center space-y-2.5">
+                <div className="w-11 h-11 bg-white dark:bg-white/[0.06] border border-slate-200/80 dark:border-white/[0.08] rounded-xl mx-auto flex items-center justify-center">
+                  <RefreshCw className={`w-5 h-5 text-slate-700 dark:text-zinc-200 ${isTestingFirebase ? 'animate-spin' : ''}`} />
                 </div>
-                <div className="space-y-1">
-                  <p className="font-bold text-[#050505] dark:text-white">สถานะการเชื่อมต่อ</p>
-                  <p className="text-[10px] text-slate-500">Firebase Firestore Real-time Database</p>
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-slate-900 dark:text-[#E3E3E3]">สถานะการเชื่อมต่อฐานข้อมูล</p>
+                  <p className="text-xs text-slate-500 dark:text-zinc-300">ซิงค์ข้อมูลแบบเรียลไทม์อัตโนมัติ</p>
                 </div>
               </div>
 
               {firebaseStatus && (
-                <div className={`p-3 rounded-xl font-bold flex items-center gap-2 ${firebaseStatus.ok ? 'bg-emerald-50 text-emerald-600 border border-emerald-100' : 'bg-rose-50 text-rose-600 border border-rose-100'}`}>
+                <div className={`p-3 rounded-xl font-semibold flex items-center gap-2 ${firebaseStatus.ok ? 'bg-emerald-500/12 text-emerald-700 dark:text-[#81C995]' : 'bg-rose-500/12 text-rose-700 dark:text-[#F28B82]'}`}>
                   {firebaseStatus.ok ? <Check className="w-4 h-4" /> : <X className="w-4 h-4" />}
                   <span>{firebaseStatus.msg}</span>
                 </div>
               )}
 
               <div className="space-y-2">
-                <p className="font-bold text-slate-400 uppercase tracking-widest text-[9px]">ข้อมูลโครงการ</p>
-                <div className="p-3 bg-slate-50 dark:bg-[#242526] rounded-xl border border-slate-200 dark:border-[#3a3b3c] space-y-2">
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Project ID:</span>
-                    <span className="font-bold dark:text-white">{firebaseProjectId || 'N/A'}</span>
+                <p className="font-semibold text-slate-500 dark:text-zinc-300 text-xs">ข้อมูลโครงการ</p>
+                <div className="p-3 bg-slate-50 dark:bg-[#1C1D1F] rounded-xl border border-slate-200/80 dark:border-white/[0.07] space-y-2">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500 dark:text-zinc-400">Project ID</span>
+                    <span className="font-semibold text-slate-900 dark:text-[#E3E3E3] truncate">{firebaseProjectId || 'N/A'}</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Database:</span>
-                    <span className="font-bold dark:text-white truncate max-w-[150px]">{firebaseDatabaseId || '(default)'}</span>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500 dark:text-zinc-400">Database</span>
+                    <span className="font-semibold text-slate-900 dark:text-[#E3E3E3] truncate max-w-[160px]">{firebaseDatabaseId || '(default)'}</span>
                   </div>
                 </div>
               </div>
 
-              <div className="space-y-3 pt-2">
+              <div className="space-y-2.5 pt-1">
                 <button
                   type="button"
                   disabled={isTestingFirebase}
@@ -699,7 +680,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                       setIsTestingFirebase(false);
                     }
                   }}
-                  className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold transition flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20 active:scale-95 disabled:opacity-50"
+                  className="w-full py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-semibold transition-colors flex items-center justify-center gap-2 tap-press disabled:opacity-50 cursor-pointer"
                 >
                   <RefreshCw className={`w-4 h-4 ${isTestingFirebase ? 'animate-spin' : ''}`} />
                   <span>{isTestingFirebase ? 'กำลังทดสอบ...' : 'ทดสอบการเชื่อมต่อใหม่'}</span>
@@ -710,7 +691,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                     href={`https://console.firebase.google.com/project/${firebaseProjectId}/firestore/databases/${firebaseDatabaseId || '(default)'}/data`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="w-full py-3 rounded-xl bg-slate-100 dark:bg-[#3a3b3c] hover:bg-slate-200 dark:hover:bg-[#4e4f50] text-[#050505] dark:text-white font-bold transition flex items-center justify-center gap-2 border border-slate-200 dark:border-transparent"
+                    className="w-full py-2.5 rounded-xl bg-slate-100 dark:bg-white/[0.06] hover:bg-slate-200 dark:hover:bg-white/[0.11] text-slate-800 dark:text-zinc-200 font-semibold transition-colors flex items-center justify-center gap-2 border border-slate-200/80 dark:border-white/[0.08]"
                   >
                     <ExternalLink className="w-4 h-4" />
                     <span>เปิด Firebase Console</span>
@@ -718,12 +699,9 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
                 )}
               </div>
 
-              <div className="p-3 bg-amber-50 dark:bg-amber-500/10 rounded-xl border border-amber-100 dark:border-amber-500/20">
-                <p className="text-amber-700 dark:text-amber-400 font-bold mb-1">หมายเหตุ:</p>
-                <p className="text-[10px] text-amber-600/80 dark:text-amber-400/80 leading-relaxed">
-                  ระบบจะซิงค์ข้อมูลกับระบบคลาวด์โดยอัตโนมัติเมื่อมีการเปลี่ยนแปลง หากสถานะขึ้นว่าผิดปกติ กรุณาตรวจสอบอินเทอร์เน็ตหรือการตั้งค่าสิทธิ์เข้าถึง
-                </p>
-              </div>
+              <p className="text-xs text-slate-500 dark:text-zinc-300 leading-relaxed pt-1">
+                ระบบจะซิงค์ข้อมูลอัตโนมัติเมื่อมีการเปลี่ยนแปลง หากพบสถานะผิดปกติ กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ต
+              </p>
             </div>
           </div>
         )}
@@ -731,4 +709,4 @@ export const AppDrawer: React.FC<AppDrawerProps> = ({
       </aside>
     </div>
   );
-};
+});

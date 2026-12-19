@@ -28,6 +28,7 @@ import { exportHaAuditExcel } from '../utils/exportExcel';
 import { exportHaAuditPdf } from '../utils/exportPdf';
 import { authorizedFetch } from '../services/api';
 import { getBangkokTodayIso } from '../utils/dateUtils';
+import { escapeHtml } from '../utils/safeUtils';
 import { getActiveWardIdFromStorage, resolveWardId } from '../utils/wardUtils';
 
 export interface HaAuditReportModalProps {
@@ -312,7 +313,7 @@ export const HaAuditReportModal: React.FC<HaAuditReportModalProps> = ({
         setIsExporting(false);
       }, 500);
     } catch (err: any) {
-      alert('เกิดข้อผิดพลาดในการเตรียมพิมพ์ PDF: ' + err.message);
+      setNotificationMsg('เกิดข้อผิดพลาดในการเตรียมพิมพ์ PDF: ' + (err?.message || err));
       setIsExporting(false);
     }
   };
@@ -384,13 +385,13 @@ export const HaAuditReportModal: React.FC<HaAuditReportModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/60 backdrop-blur-md animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/65 animate-in fade-in duration-150">
       <div className="relative w-full max-w-5xl max-h-[92vh] flex flex-col rounded-3xl bg-white dark:bg-[#1C1E24] shadow-2xl border border-slate-200 dark:border-white/10 overflow-hidden text-slate-900 dark:text-slate-100">
         
         {/* Header Bar */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-blue-700 via-indigo-700 to-cyan-600 text-white shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center border border-white/30 text-white shadow-inner">
+            <div className="w-10 h-10 rounded-2xl bg-white/20 flex items-center justify-center border border-white/30 text-white shadow-inner">
               <ShieldCheck className="w-6 h-6" />
             </div>
             <div>
@@ -1063,7 +1064,7 @@ function generateHaPrintHtml(params: {
 
   if (tab === 'daily_cart') {
     reportTitle = 'รายงานการตรวจสอบรถฉุกเฉินและตู้ยาฉุกเฉินประจำวัน (Daily Emergency Crash Cart Check Sheet)';
-    subTitle = `หน่วยงาน/หอผู้ป่วย: ${wardName} • ประจำวันที่: ${selectedDate} • ผลัดเวร: ${shiftLabel} • หมายเลขซีล: ${cartSealNo}`;
+    subTitle = `หน่วยงาน/หอผู้ป่วย: ${escapeHtml(wardName)} • ประจำวันที่: ${escapeHtml(selectedDate)} • ผลัดเวร: ${escapeHtml(shiftLabel)} • หมายเลขซีล: ${escapeHtml(cartSealNo)}`;
     tableContent = `
       <table class="report-table">
         <thead>
@@ -1080,11 +1081,11 @@ function generateHaPrintHtml(params: {
           ${cartItems.map((item, idx) => `
             <tr>
               <td style="text-align: center;">${idx + 1}</td>
-              <td style="font-weight: bold;">${item.cat}</td>
-              <td>${item.name}</td>
-              <td style="color: #4b5563;">${item.std}</td>
-              <td style="text-align: center; font-weight: bold; color: #047857;">✓ ${item.result}</td>
-              <td style="font-family: monospace;">${item.note}</td>
+              <td style="font-weight: bold;">${escapeHtml(item.cat)}</td>
+              <td>${escapeHtml(item.name)}</td>
+              <td style="color: #4b5563;">${escapeHtml(item.std)}</td>
+              <td style="text-align: center; font-weight: bold; color: #047857;">✓ ${escapeHtml(item.result)}</td>
+              <td style="font-family: monospace;">${escapeHtml(item.note)}</td>
             </tr>
           `).join('')}
         </tbody>
@@ -1092,7 +1093,7 @@ function generateHaPrintHtml(params: {
     `;
   } else if (tab === 'controlled_drugs') {
     reportTitle = 'รายงานการตรวจสอบยาเสพติดให้โทษ ยาควบคุมพิเศษ และยาใกล้หมดอายุประจำเดือน (Controlled Drugs & Expiry Log)';
-    subTitle = `หน่วยงาน: กลุ่มงานวิสัญญีวิทยา / ${wardName} • ประจำเดือน: ${selectedDate}`;
+    subTitle = `หน่วยงาน: กลุ่มงานวิสัญญีวิทยา / ${escapeHtml(wardName)} • ประจำเดือน: ${escapeHtml(selectedDate)}`;
     tableContent = `
       <table class="report-table">
         <thead>
@@ -1112,15 +1113,15 @@ function generateHaPrintHtml(params: {
           ${drugItems.map((item, idx) => `
             <tr>
               <td style="text-align: center;">${idx + 1}</td>
-              <td style="font-family: monospace;">${item.code}</td>
-              <td style="font-weight: bold;">${item.name}</td>
-              <td>${item.category}</td>
-              <td style="font-family: monospace;">${item.lot}</td>
-              <td style="font-family: monospace; font-weight: bold;">${item.exp}</td>
-              <td style="text-align: center; font-weight: bold;">${item.stock} ${item.unit}</td>
-              <td style="text-align: center;">${item.par}</td>
-              <td style="font-weight: bold; color: ${item.status.includes('ใกล้หมดอายุ') ? '#b91c1c' : '#047857'};">
-                ${item.status}
+              <td style="font-family: monospace;">${escapeHtml(item.code)}</td>
+              <td style="font-weight: bold;">${escapeHtml(item.name)}</td>
+              <td>${escapeHtml(item.category)}</td>
+              <td style="font-family: monospace;">${escapeHtml(item.lot)}</td>
+              <td style="font-family: monospace; font-weight: bold;">${escapeHtml(item.exp)}</td>
+              <td style="text-align: center; font-weight: bold;">${escapeHtml(item.stock)} ${escapeHtml(item.unit)}</td>
+              <td style="text-align: center;">${escapeHtml(item.par)}</td>
+              <td style="font-weight: bold; color: ${String(item.status || '').includes('ใกล้หมดอายุ') ? '#b91c1c' : '#047857'};">
+                ${escapeHtml(item.status)}
               </td>
             </tr>
           `).join('')}
@@ -1149,14 +1150,14 @@ function generateHaPrintHtml(params: {
           ${equipmentItems.map((item, idx) => `
             <tr>
               <td style="text-align: center;">${idx + 1}</td>
-              <td style="font-family: monospace; font-weight: bold;">${item.code}</td>
-              <td style="font-weight: bold;">${item.name}</td>
-              <td>${item.model}</td>
-              <td>${item.loc}</td>
-              <td style="font-family: monospace;">${item.lastCal}</td>
-              <td style="font-family: monospace; font-weight: bold; color: #1d4ed8;">${item.nextCal}</td>
-              <td style="font-weight: bold; color: #047857;">${item.status}</td>
-              <td>${item.engineer}</td>
+              <td style="font-family: monospace; font-weight: bold;">${escapeHtml(item.code)}</td>
+              <td style="font-weight: bold;">${escapeHtml(item.name)}</td>
+              <td>${escapeHtml(item.model)}</td>
+              <td>${escapeHtml(item.loc)}</td>
+              <td style="font-family: monospace;">${escapeHtml(item.lastCal)}</td>
+              <td style="font-family: monospace; font-weight: bold; color: #1d4ed8;">${escapeHtml(item.nextCal)}</td>
+              <td style="font-weight: bold; color: #047857;">${escapeHtml(item.status)}</td>
+              <td>${escapeHtml(item.engineer)}</td>
             </tr>
           `).join('')}
         </tbody>
@@ -1169,14 +1170,14 @@ function generateHaPrintHtml(params: {
     <html lang="th">
     <head>
       <meta charset="utf-8">
-      <title>${reportTitle}</title>
+      <title>${escapeHtml(reportTitle)}</title>
       <style>
         @page {
           size: A4 portrait;
           margin: 12mm 15mm;
         }
         body {
-          font-family: 'Sarabun', 'TH Sarabun New', -apple-system, sans-serif;
+          font-family: 'TH Sarabun PSK', 'TH Sarabun New', 'Sarabun', -apple-system, sans-serif;
           color: #111827;
           background: #ffffff;
           margin: 0;
@@ -1223,6 +1224,13 @@ function generateHaPrintHtml(params: {
           padding: 5px 7px;
           vertical-align: middle;
         }
+        .report-table thead {
+          display: table-header-group;
+        }
+        .report-table tr {
+          break-inside: avoid;
+          page-break-inside: avoid;
+        }
         .report-table th {
           background-color: #f3f4f6;
           font-weight: bold;
@@ -1263,7 +1271,7 @@ function generateHaPrintHtml(params: {
           <circle cx="50" cy="50" r="14" fill="#2563EB"/>
         </svg>
         <div class="org-name">โรงพยาบาลศูนย์การแพทย์วิสัญญีวิทยา (Ministry of Public Health)</div>
-        <div class="doc-title">${reportTitle}</div>
+        <div class="doc-title">${escapeHtml(reportTitle)}</div>
         <div class="doc-sub">${subTitle}</div>
       </div>
 
@@ -1272,21 +1280,22 @@ function generateHaPrintHtml(params: {
       <div class="sign-container">
         <div class="sign-box">
           <div>ลงชื่อ ................................................................</div>
-          <div style="font-weight: bold; margin-top: 4px;">(${inspectorName})</div>
+          <div style="font-weight: bold; margin-top: 4px;">(${escapeHtml(inspectorName)})</div>
           <div>ผู้ตรวจสอบประจำเวร / พยาบาลวิสัญญี</div>
           <div style="color: #6b7280; font-size: 10px; margin-top: 2px;">วันที่ ......../......../............ เวลา ........:........ น.</div>
         </div>
 
         <div class="sign-box">
           <div>ลงชื่อ ................................................................</div>
-          <div style="font-weight: bold; margin-top: 4px;">(${wardHeadName})</div>
+          <div style="font-weight: bold; margin-top: 4px;">(${escapeHtml(wardHeadName)})</div>
           <div>หัวหน้ากลุ่มงานวิสัญญีวิทยา / ผู้รับรองผล</div>
           <div style="color: #6b7280; font-size: 10px; margin-top: 2px;">วันที่ ......../......../............ เวลา ........:........ น.</div>
         </div>
       </div>
 
       <div class="footer-note">
-        เอกสารนี้จัดพิมพ์ขึ้นจากระบบอัตโนมัติ Anesthesia Care ผ่านการตรวจสอบและบันทึกรหัสตรวจสอบความถูกต้อง (SHA-256 Audit Ledger) ตามมาตรฐาน HA / JCI MMU.
+        เอกสารนี้จัดพิมพ์ขึ้นจากระบบอัตโนมัติ Anesthesia Care ผ่านการตรวจสอบและบันทึกรหัสตรวจสอบความถูกต้อง (SHA-256 Audit Ledger) ตามมาตรฐาน HA / JCI MMU.<br />
+        พิมพ์เอกสารเมื่อ: ${escapeHtml(new Date().toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }))} น. • ผู้พิมพ์/ผู้ตรวจ: ${escapeHtml(inspectorName || '-')}
       </div>
     </body>
     </html>

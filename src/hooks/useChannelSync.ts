@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import {
   InventoryStateFlags,
   ensureWardWorkspaceInitialized,
+  getIsQuotaExceeded,
   loadSettingsFromFirebase,
   saveInventoryFlagsToFirebase,
   subscribeWardDrugs,
   subscribeWardEquipment,
   subscribeWardInspectionHistory,
+  subscribeWardWorkspace,
 } from '../services/firebase';
 import {
   filterDrugsByTombstones,
@@ -51,10 +53,18 @@ export function getLocalClearedFlags(channelId?: string): InventoryStateFlags {
   }
 }
 
-export async function persistClearedFlags(
+function getOfflineOverrideTs(wardId: string): number {
+  try {
+    return Number(localStorage.getItem(`anesthesia_offline_override_ts_${wardId}`) || '0') || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setLocalClearedFlags(
   patch: Partial<InventoryStateFlags>,
   channelId?: string
-) {
+): InventoryStateFlags {
   const resolved = resolveWardId(channelId);
   const storageKey = getChannelFlagsStorageKey(resolved);
   const merged: InventoryStateFlags = {
@@ -67,6 +77,15 @@ export async function persistClearedFlags(
   } catch {
     // Ignore storage quota errors
   }
+  return merged;
+}
+
+export async function persistClearedFlags(
+  patch: Partial<InventoryStateFlags>,
+  channelId?: string
+) {
+  const resolved = resolveWardId(channelId);
+  const merged = setLocalClearedFlags(patch, resolved);
   await saveInventoryFlagsToFirebase(merged, resolved).catch(() => {});
   return merged;
 }
@@ -124,13 +143,27 @@ function normalizeDrugsList(arr: DrugItem[]): DrugItem[] {
     }));
 }
 
+function extractWardFlags(docData: Record<string, any> | null): InventoryStateFlags | null {
+  if (!docData) return null;
+  return {
+    drugsCleared: docData.drugsCleared,
+    equipmentCleared: docData.equipmentCleared,
+    bagCleared: docData.bagCleared,
+    cartCleared: docData.cartCleared,
+    equipmentSeeded: docData.equipmentSeeded,
+    drugsSeeded: docData.drugsSeeded,
+    updatedAt: docData.updatedAt,
+  };
+}
+
 /**
  * 100% Real-Time Shared Ward Inventory Sync (`wards/{wardId}/...`).
- * Automatically connects Desktop (including Incognito) and Mobile without requiring Google Login.
  */
 export function useChannelSync(params: UseChannelSyncParams) {
   const {
     activeChannelId,
+    authReady = true,
+    isAuthenticated = false,
     setSheetUrl,
     setApiUrl,
     setTheme,
@@ -153,44 +186,96 @@ export function useChannelSync(params: UseChannelSyncParams) {
     const isMaster = isDefaultWard(wardId);
     const chKeys = getChannelStorageKeys(wardId);
 
+    // 1. Instant local cache hydration for zero-flicker paint
+    const localFlags = getLocalClearedFlags(wardId);
+    const localTombstoneSet = new Set(getDeletedItemIds(wardId));
+    const rawStoredEq =
+      getStored<Record<string, EquipmentItem[]> | null>(chKeys.EQ, null) ||
+      (isMaster ? getStored<Record<string, EquipmentItem[]> | null>(STORAGE_KEYS.EQ, null) : null);
+    const hasStoredEqItems =
+      rawStoredEq &&
+      typeof rawStoredEq === 'object' &&
+      Object.values(rawStoredEq).some((arr) => Array.isArray(arr) && arr.length > 0);
+    const cachedEq = localFlags.equipmentCleared
+      ? {}
+      : normalizeEquipmentMap(
+          filterEquipmentMapByTombstones(
+            hasStoredEqItems && rawStoredEq ? rawStoredEq : isMaster ? getInitialEquipment() : {},
+            localTombstoneSet
+          ),
+          ROOMS
+        );
+    setEquipment(cachedEq);
+
+    const rawStoredDrugs =
+      getStored<DrugItem[] | null>(chKeys.DRUGS, null) ||
+      (isMaster ? getStored<DrugItem[] | null>(STORAGE_KEYS.DRUGS, null) : null);
+    const cachedDrugs = localFlags.drugsCleared
+      ? []
+      : normalizeDrugsList(
+          filterDrugsByTombstones(
+            Array.isArray(rawStoredDrugs) ? rawStoredDrugs : [],
+            localTombstoneSet
+          )
+        );
+    setDrugs(cachedDrugs);
+
+    // Wait for Firebase Auth initialization before attaching Firestore listeners
+    if (!authReady) {
+      setIsLoadingData(true);
+      return;
+    }
+    if (!isAuthenticated) {
+      setIsLoadingData(false);
+      return;
+    }
+
+    let unsubWorkspace: (() => void) | undefined;
     let unsubEquipment: (() => void) | undefined;
     let unsubDrugs: (() => void) | undefined;
     let unsubHistory: (() => void) | undefined;
 
+    // Live mutable refs so Equipment/Drug snapshot listeners never read stale mount-time flags
+    const remoteFlagsRef: { current: InventoryStateFlags | null } = { current: null };
+    const remoteTsRef: { current: number } = { current: 0 };
+    const mergedFlagsRef: { current: InventoryStateFlags } = { current: { ...localFlags } };
+
+    const applyRemoteWardSnapshot = (wardDoc: Record<string, any> | null, fromCache = false) => {
+      if (!wardDoc) return;
+      const nextFlags = extractWardFlags(wardDoc);
+      if (!nextFlags) return;
+
+      const remoteTs = Date.parse(String(nextFlags.updatedAt || '')) || 0;
+      const offlineTs = getOfflineOverrideTs(wardId);
+      const isQuotaOrCache = getIsQuotaExceeded() || fromCache;
+      if (offlineTs > 0 && (offlineTs > remoteTs || isQuotaOrCache)) {
+        return;
+      }
+
+      remoteFlagsRef.current = nextFlags;
+      remoteTsRef.current = remoteTs;
+
+      const curLocalFlags = getLocalClearedFlags(wardId);
+      const curLocalTs = Date.parse(String(curLocalFlags?.updatedAt || '')) || 0;
+      const preferRemote = remoteTs >= curLocalTs;
+      const merged: InventoryStateFlags = preferRemote
+        ? { ...curLocalFlags, ...nextFlags }
+        : { ...nextFlags, ...curLocalFlags };
+      mergedFlagsRef.current = merged;
+
+      try {
+        localStorage.setItem(getChannelFlagsStorageKey(wardId), JSON.stringify(merged));
+      } catch {
+        // Ignore storage errors
+      }
+
+      if (Array.isArray(wardDoc.deletedItemIds)) {
+        setDeletedItemIds(wardId, wardDoc.deletedItemIds);
+      }
+    };
+
     const startRealtimeWardSync = async () => {
       setIsLoadingData(true);
-
-      // 1. Instant local cache hydration for zero-flicker paint
-      const localFlags = getLocalClearedFlags(wardId);
-      const localTombstoneSet = new Set(getDeletedItemIds(wardId));
-      const rawStoredEq =
-        getStored<Record<string, EquipmentItem[]> | null>(chKeys.EQ, null) ||
-        (isMaster ? getStored<Record<string, EquipmentItem[]> | null>(STORAGE_KEYS.EQ, null) : null);
-      const hasStoredEqItems =
-        rawStoredEq &&
-        typeof rawStoredEq === 'object' &&
-        Object.values(rawStoredEq).some((arr) => Array.isArray(arr) && arr.length > 0);
-      const cachedEq = localFlags.equipmentCleared
-        ? {}
-        : normalizeEquipmentMap(
-            filterEquipmentMapByTombstones(
-              hasStoredEqItems && rawStoredEq ? rawStoredEq : isMaster ? getInitialEquipment() : {},
-              localTombstoneSet
-            ),
-            ROOMS
-          );
-      setEquipment(cachedEq);
-
-      const cachedDrugs = localFlags.drugsCleared
-        ? []
-        : normalizeDrugsList(
-            filterDrugsByTombstones(
-              getStored<DrugItem[] | null>(chKeys.DRUGS, null) ||
-                (isMaster ? getStored<DrugItem[] | null>(STORAGE_KEYS.DRUGS, null) || [] : []),
-              localTombstoneSet
-            )
-          );
-      setDrugs(cachedDrugs);
 
       try {
         // 2. Ensure `wards/{wardId}` exists & reuse returned doc to avoid redundant reads
@@ -214,32 +299,16 @@ export function useChannelSync(params: UseChannelSyncParams) {
           if (fbSettings.theme) setTheme(fbSettings.theme);
         }
 
-        const remoteFlags: InventoryStateFlags | null = remoteWardDoc
-          ? {
-              drugsCleared: remoteWardDoc.drugsCleared,
-              equipmentCleared: remoteWardDoc.equipmentCleared,
-              bagCleared: remoteWardDoc.bagCleared,
-              cartCleared: remoteWardDoc.cartCleared,
-              equipmentSeeded: remoteWardDoc.equipmentSeeded,
-              drugsSeeded: remoteWardDoc.drugsSeeded,
-              updatedAt: remoteWardDoc.updatedAt,
-            }
-          : null;
+        applyRemoteWardSnapshot(
+          remoteWardDoc,
+          Boolean((remoteWardDoc as any)?._fromCache || (remoteWardDoc as any)?.offlineFallback)
+        );
 
-        const remoteTs = Date.parse(String(remoteFlags?.updatedAt || '')) || 0;
-        const localTs = Date.parse(String(localFlags?.updatedAt || '')) || 0;
-        const preferRemote = remoteFlags !== null && remoteTs >= localTs;
-
-        const mergedFlags: InventoryStateFlags = preferRemote
-          ? { ...localFlags, ...remoteFlags }
-          : { ...remoteFlags, ...localFlags };
-        try {
-          localStorage.setItem(getChannelFlagsStorageKey(wardId), JSON.stringify(mergedFlags));
-        } catch {}
-
-        if (Array.isArray(remoteWardDoc?.deletedItemIds)) {
-          setDeletedItemIds(wardId, remoteWardDoc.deletedItemIds);
-        }
+        // Keep remote flags synchronized live whenever `wards/{wardId}` changes
+        unsubWorkspace = subscribeWardWorkspace(wardId, (remoteDoc, meta) => {
+          if (cancelled || !remoteDoc) return;
+          applyRemoteWardSnapshot(remoteDoc, Boolean(meta?.fromCache));
+        });
 
         // 3. Real-time Inspection History subscription
         unsubHistory = subscribeWardInspectionHistory(wardId, (records) => {
@@ -252,18 +321,50 @@ export function useChannelSync(params: UseChannelSyncParams) {
         unsubEquipment = subscribeWardEquipment(wardId, (fbItems) => {
           if (cancelled) return;
           const latestFlags = getLocalClearedFlags(wardId);
+          const localTs = Date.parse(String(latestFlags?.updatedAt || '')) || 0;
+          const liveRemoteFlags = remoteFlagsRef.current;
+          const liveRemoteTs = remoteTsRef.current;
+          const offlineOverrideTs = getOfflineOverrideTs(wardId);
           const tombstoneSet = new Set(getDeletedItemIds(wardId));
           const fbRoomItems = fbItems.filter((i) => i.type === 'room' || (!i.type && i.roomId));
 
-          const remoteExplicitlyCleared = remoteFlags?.equipmentCleared === true;
+          const localNewerUnclear =
+            latestFlags.equipmentCleared === false && localTs >= liveRemoteTs;
           const localNewerCleared =
-            latestFlags.equipmentCleared === true &&
-            (Date.parse(String(latestFlags.updatedAt || '')) || 0) > remoteTs;
+            latestFlags.equipmentCleared === true && localTs > liveRemoteTs;
+          const hasValidOfflineOverride =
+            offlineOverrideTs > 0 && offlineOverrideTs >= liveRemoteTs && !localNewerCleared;
+          const remoteExplicitlyCleared =
+            liveRemoteFlags?.equipmentCleared === true &&
+            !localNewerUnclear &&
+            !hasValidOfflineOverride;
 
           if (remoteExplicitlyCleared || (fbRoomItems.length === 0 && localNewerCleared)) {
             setEquipment({});
             setStored(chKeys.EQ, {});
             if (isMaster) setStored(STORAGE_KEYS.EQ, {});
+            setIsLoadingData(false);
+            return;
+          }
+
+          const offlineStored =
+            getStored<Record<string, EquipmentItem[]> | null>(chKeys.EQ, null) ||
+            (isMaster ? getStored<Record<string, EquipmentItem[]> | null>(STORAGE_KEYS.EQ, null) : null);
+          const hasOfflineItems = Boolean(
+            offlineStored &&
+              typeof offlineStored === 'object' &&
+              Object.values(offlineStored).some((arr) => Array.isArray(arr) && arr.length > 0)
+          );
+
+          // Preserve local offline/reset-in-flight equipment BEFORE partial/stale Firestore items can overwrite it
+          if (hasValidOfflineOverride && hasOfflineItems && offlineStored) {
+            const normalizedOffline = normalizeEquipmentMap(
+              filterEquipmentMapByTombstones(offlineStored, tombstoneSet),
+              ROOMS
+            );
+            setEquipment(normalizedOffline);
+            setStored(chKeys.EQ, normalizedOffline);
+            if (isMaster) setStored(STORAGE_KEYS.EQ, normalizedOffline);
             setIsLoadingData(false);
             return;
           }
@@ -280,9 +381,24 @@ export function useChannelSync(params: UseChannelSyncParams) {
             return;
           }
 
+          // Preserve locally loaded equipment when local uncleared timestamp is strictly newer than remote
+          if (localNewerUnclear && localTs > liveRemoteTs && hasOfflineItems && offlineStored) {
+            const normalizedOffline = normalizeEquipmentMap(
+              filterEquipmentMapByTombstones(offlineStored, tombstoneSet),
+              ROOMS
+            );
+            setEquipment(normalizedOffline);
+            setStored(chKeys.EQ, normalizedOffline);
+            if (isMaster) setStored(STORAGE_KEYS.EQ, normalizedOffline);
+            setIsLoadingData(false);
+            return;
+          }
+
           // When Firestore is empty & not cleared, display local defaults in memory/cache only (zero Firestore writes)
           const explicitlyCleared = Boolean(
-            mergedFlags.equipmentCleared || latestFlags.equipmentCleared
+            liveRemoteFlags?.equipmentCleared ||
+              mergedFlagsRef.current.equipmentCleared ||
+              latestFlags.equipmentCleared
           );
           if (isMaster && !explicitlyCleared && !seededEqOnceRef.current.has(wardId)) {
             seededEqOnceRef.current.add(wardId);
@@ -305,17 +421,43 @@ export function useChannelSync(params: UseChannelSyncParams) {
         unsubDrugs = subscribeWardDrugs(wardId, (fbDrugs) => {
           if (cancelled) return;
           const latestFlags = getLocalClearedFlags(wardId);
+          const localTs = Date.parse(String(latestFlags?.updatedAt || '')) || 0;
+          const liveRemoteFlags = remoteFlagsRef.current;
+          const liveRemoteTs = remoteTsRef.current;
+          const offlineOverrideTs = getOfflineOverrideTs(wardId);
           const tombstoneSet = new Set(getDeletedItemIds(wardId));
 
-          const remoteExplicitlyCleared = remoteFlags?.drugsCleared === true;
+          const localNewerUnclear =
+            latestFlags.drugsCleared === false && localTs >= liveRemoteTs;
           const localNewerCleared =
-            latestFlags.drugsCleared === true &&
-            (Date.parse(String(latestFlags.updatedAt || '')) || 0) > remoteTs;
+            latestFlags.drugsCleared === true && localTs > liveRemoteTs;
+          const hasValidOfflineOverride =
+            offlineOverrideTs > 0 && offlineOverrideTs >= liveRemoteTs && !localNewerCleared;
+          const remoteExplicitlyCleared =
+            liveRemoteFlags?.drugsCleared === true &&
+            !localNewerUnclear &&
+            !hasValidOfflineOverride;
 
-          if (remoteExplicitlyCleared || ((!fbDrugs || fbDrugs.length === 0) && localNewerCleared)) {
+          if (
+            remoteExplicitlyCleared ||
+            ((!fbDrugs || fbDrugs.length === 0) && localNewerCleared)
+          ) {
             setDrugs([]);
             setStored(chKeys.DRUGS, []);
             if (isMaster) setStored(STORAGE_KEYS.DRUGS, []);
+            return;
+          }
+
+          const cachedLocalDrugs =
+            getStored<DrugItem[] | null>(chKeys.DRUGS, null) ||
+            (isMaster ? getStored<DrugItem[] | null>(STORAGE_KEYS.DRUGS, null) : null);
+          if (hasValidOfflineOverride && Array.isArray(cachedLocalDrugs) && cachedLocalDrugs.length > 0) {
+            const filteredOffline = normalizeDrugsList(
+              filterDrugsByTombstones(cachedLocalDrugs, tombstoneSet)
+            );
+            setDrugs(filteredOffline);
+            setStored(chKeys.DRUGS, filteredOffline);
+            if (isMaster) setStored(STORAGE_KEYS.DRUGS, filteredOffline);
             return;
           }
 
@@ -328,8 +470,10 @@ export function useChannelSync(params: UseChannelSyncParams) {
           }
 
           const alreadySeededOrCleared = Boolean(
-            mergedFlags.drugsSeeded ||
-              mergedFlags.drugsCleared ||
+            liveRemoteFlags?.drugsSeeded ||
+              liveRemoteFlags?.drugsCleared ||
+              mergedFlagsRef.current.drugsSeeded ||
+              mergedFlagsRef.current.drugsCleared ||
               latestFlags.drugsSeeded ||
               latestFlags.drugsCleared ||
               seededDrugsOnceRef.current.has(wardId)
@@ -362,6 +506,7 @@ export function useChannelSync(params: UseChannelSyncParams) {
     return () => {
       cancelled = true;
       try {
+        unsubWorkspace?.();
         unsubEquipment?.();
         unsubDrugs?.();
         unsubHistory?.();
@@ -369,7 +514,7 @@ export function useChannelSync(params: UseChannelSyncParams) {
         // Ignore listener cleanup errors
       }
     };
-  }, [activeChannelId]);
+  }, [activeChannelId, authReady, isAuthenticated]);
 
   return {
     isLoadingData,

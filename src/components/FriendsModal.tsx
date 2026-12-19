@@ -3,6 +3,7 @@ import { Search, Users, X, ShieldCheck } from 'lucide-react';
 import { User } from '../types';
 import { formatRelativeActiveTime } from '../utils/timeFormat';
 import { getEffectiveAvatarRing, RING_CONFIGS } from '../utils/avatarRings';
+import { AnimatedModal } from './AnimatedModal';
 
 interface FriendsModalProps {
   isOpen: boolean;
@@ -19,8 +20,6 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState<'all' | 'online' | 'admin'>('all');
-
-  if (!isOpen) return null;
 
   const filteredUsers = users.filter((u) => {
     const dept = (u as any).department || '';
@@ -47,14 +46,14 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
   ).length;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 select-none"
-      onClick={onClose}
+    <AnimatedModal
+      isOpen={isOpen}
+      onClose={onClose}
+      zIndexClass="z-50"
+      ariaLabel="เพื่อนในวอร์ด"
+      backdropClassName="items-center justify-center p-4 bg-black/60 backdrop-blur-[2px]"
+      panelClassName="keep-white-surface bg-white dark:bg-[#141416] rounded-2xl md:rounded-3xl w-full max-w-lg p-5 md:p-6 shadow-2xl border border-slate-200 dark:border-white/[0.06] flex flex-col max-h-[85dvh]"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="keep-white-surface bg-white dark:bg-[#141416] rounded-2xl md:rounded-3xl w-full max-w-lg p-5 md:p-6 shadow-2xl border border-slate-200 dark:border-white/[0.06] animate-in fade-in slide-in-from-bottom-8 duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] flex flex-col max-h-[85vh]"
-      >
         {/* Modal Header */}
         <div className="flex items-center justify-between pb-3.5 border-b border-slate-200 dark:border-white/[0.06] shrink-0">
           <div className="flex items-center gap-3">
@@ -79,8 +78,9 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
 
           <button
             type="button"
+            aria-label="ปิดหน้าต่าง"
             onClick={onClose}
-            className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.05] dark:hover:bg-white/[0.1] text-slate-700 dark:text-zinc-300 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.05] dark:hover:bg-white/[0.1] text-slate-700 dark:text-zinc-300 flex items-center justify-center tap-press cursor-pointer shrink-0"
             title="ปิดหน้าต่าง"
           >
             <X className="w-4 h-4" />
@@ -100,11 +100,17 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
             />
           </div>
 
-          <div className="flex gap-1 p-1 bg-slate-100 dark:bg-white/[0.05] border border-slate-200/70 dark:border-white/[0.06] rounded-xl text-xs font-semibold">
+          <div
+            role="tablist"
+            aria-label="กรองรายชื่อบุคลากร"
+            className="flex gap-1 p-1 bg-slate-100 dark:bg-white/[0.05] border border-slate-200/70 dark:border-white/[0.06] rounded-xl text-xs font-semibold"
+          >
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'all'}
               onClick={() => setActiveTab('all')}
-              className={`flex-1 py-1.5 rounded-lg transition-colors cursor-pointer tabular-nums ${
+              className={`flex-1 py-1.5 rounded-lg tap-press cursor-pointer tabular-nums ${
                 activeTab === 'all'
                   ? 'keep-white-surface bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 shadow-2xs'
                   : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
@@ -114,8 +120,10 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'online'}
               onClick={() => setActiveTab('online')}
-              className={`flex-1 py-1.5 rounded-lg transition-colors cursor-pointer tabular-nums ${
+              className={`flex-1 py-1.5 rounded-lg tap-press cursor-pointer tabular-nums ${
                 activeTab === 'online'
                   ? 'keep-white-surface bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 shadow-2xs'
                   : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
@@ -125,8 +133,10 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'admin'}
               onClick={() => setActiveTab('admin')}
-              className={`flex-1 py-1.5 rounded-lg transition-colors cursor-pointer tabular-nums ${
+              className={`flex-1 py-1.5 rounded-lg tap-press cursor-pointer tabular-nums ${
                 activeTab === 'admin'
                   ? 'keep-white-surface bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 shadow-2xs'
                   : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
@@ -184,23 +194,23 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="font-semibold text-xs text-slate-900 dark:text-zinc-100 truncate">
+                        <span className="font-semibold text-[13px] text-slate-900 dark:text-zinc-100 truncate">
                           {u.name}
                         </span>
                         {isCurrent && (
-                          <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 shrink-0">
+                          <span className="text-xs font-medium text-slate-500 dark:text-zinc-300 shrink-0">
                             · คุณ
                           </span>
                         )}
                         {u.role === 'admin' && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-slate-200/70 dark:bg-white/[0.07] border border-slate-300/70 dark:border-white/[0.1] text-slate-700 dark:text-zinc-300 font-semibold text-[9px] shrink-0">
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-slate-200/70 dark:bg-white/[0.07] border border-slate-300/70 dark:border-white/[0.1] text-slate-700 dark:text-zinc-200 font-semibold text-[11px] shrink-0">
                             <ShieldCheck size={10} />
                             <span>Admin</span>
                           </span>
                         )}
                       </div>
 
-                      <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate mt-0.5">
+                      <p className="text-xs text-slate-500 dark:text-zinc-300 truncate mt-0.5">
                         {u.position || 'เจ้าหน้าที่'} {(u as any).department ? `· ${(u as any).department}` : ''}
                       </p>
                     </div>
@@ -208,12 +218,12 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
 
                   <div className="shrink-0 text-right">
                     {status.isOnline ? (
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 dark:text-zinc-300 whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-zinc-200 whitespace-nowrap">
                         <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
                         <span>{status.label}</span>
                       </span>
                     ) : (
-                      <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-500 whitespace-nowrap tabular-nums">
+                      <span className="text-xs font-medium text-slate-500 dark:text-zinc-400 whitespace-nowrap tabular-nums">
                         {status.label}
                       </span>
                     )}
@@ -234,7 +244,6 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
             ปิด
           </button>
         </div>
-      </div>
-    </div>
+    </AnimatedModal>
   );
 };

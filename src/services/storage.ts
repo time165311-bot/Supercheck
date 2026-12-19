@@ -114,6 +114,150 @@ export function removeDeletedItemIds(channelId: string = '', tokensToRemove: str
   return setDeletedItemIds(channelId, filtered);
 }
 
+const ROOM_EQUIPMENT_SCOPE_SET = new Set<string>([
+  'room',
+  ...ROOMS.map((r) => String(r.id || '').trim().toLowerCase()).filter(Boolean),
+]);
+
+export function clearRoomEquipmentTombstones(
+  tombstones: string[],
+  options?: {
+    extraDeletedIds?: Iterable<string>;
+    standardItems?: Array<{
+      id?: string;
+      name?: string;
+      code?: string;
+      roomId?: string;
+      category?: string;
+      groupName?: string;
+    }>;
+  }
+): string[] {
+  const extraIdSet = new Set<string>();
+  if (options?.extraDeletedIds) {
+    for (const id of options.extraDeletedIds) {
+      const clean = String(id || '').trim();
+      if (clean) extraIdSet.add(clean);
+    }
+  }
+
+  const standardTokenSet = new Set<string>();
+  if (options?.standardItems) {
+    options.standardItems.forEach((item, idx) => {
+      if (!item) return;
+      const roomScope = String(item.roomId || item.category || 'anes').trim().toLowerCase() || 'anes';
+      if (item.id) {
+        standardTokenSet.add(String(item.id).trim());
+        standardTokenSet.add(`id:${String(item.id).trim()}`);
+      }
+      const fb = item.id || `${roomScope}_${idx}`;
+      makeItemTombstoneTokens(roomScope, { ...item, category: roomScope }, fb).forEach((tok) =>
+        standardTokenSet.add(tok)
+      );
+      makeItemTombstoneTokens('room', item, fb).forEach((tok) => standardTokenSet.add(tok));
+    });
+  }
+
+  return (Array.isArray(tombstones) ? tombstones : []).filter((tok) => {
+    const s = String(tok || '').trim();
+    if (!s) return false;
+    const strippedId = s.replace(/^id:/i, '');
+    if (extraIdSet.has(s) || extraIdSet.has(strippedId)) return false;
+    if (standardTokenSet.has(s)) return false;
+
+    const lower = s.toLowerCase();
+    for (const scope of ROOM_EQUIPMENT_SCOPE_SET) {
+      if (
+        lower.startsWith(`sig:${scope}|`) ||
+        lower.startsWith(`name:${scope}|`) ||
+        lower.startsWith(`code:${scope}|`) ||
+        lower.startsWith(`key:${scope}_`) ||
+        lower.startsWith(`${scope}_`)
+      ) {
+        return false;
+      }
+    }
+
+    if (
+      lower.startsWith('key:eq_') ||
+      lower.startsWith('key:eq-') ||
+      lower.startsWith('id:eq-') ||
+      lower.startsWith('id:eq_') ||
+      lower.startsWith('eq-') ||
+      lower.startsWith('eq_')
+    ) {
+      return false;
+    }
+
+    return true;
+  });
+}
+
+export function clearDrugTombstones(
+  tombstones: string[],
+  options?: {
+    extraDeletedIds?: Iterable<string>;
+    standardItems?: Array<{
+      id?: string;
+      name?: string;
+      code?: string;
+      category?: string;
+    }>;
+  }
+): string[] {
+  const extraIdSet = new Set<string>();
+  if (options?.extraDeletedIds) {
+    for (const id of options.extraDeletedIds) {
+      const clean = String(id || '').trim();
+      if (clean) extraIdSet.add(clean);
+    }
+  }
+
+  const standardTokenSet = new Set<string>();
+  if (options?.standardItems) {
+    options.standardItems.forEach((item, idx) => {
+      if (!item) return;
+      const fb = item.id || `drug_${idx}`;
+      if (item.id) {
+        standardTokenSet.add(String(item.id).trim());
+        standardTokenSet.add(`id:${String(item.id).trim()}`);
+      }
+      makeItemTombstoneTokens('drug', item, fb).forEach((tok) => standardTokenSet.add(tok));
+    });
+  }
+
+  return (Array.isArray(tombstones) ? tombstones : []).filter((tok) => {
+    const s = String(tok || '').trim();
+    if (!s) return false;
+    const strippedId = s.replace(/^id:/i, '');
+    if (extraIdSet.has(s) || extraIdSet.has(strippedId)) return false;
+    if (standardTokenSet.has(s)) return false;
+
+    const lower = s.toLowerCase();
+    if (
+      lower.startsWith('sig:drug|') ||
+      lower.startsWith('name:drug|') ||
+      lower.startsWith('code:drug|') ||
+      lower.startsWith('key:drug_') ||
+      lower.startsWith('id:drug_') ||
+      lower.startsWith('drug_') ||
+      lower.startsWith('m-') ||
+      lower.startsWith('q-') ||
+      lower.startsWith('a-') ||
+      lower.startsWith('id:m-') ||
+      lower.startsWith('id:q-') ||
+      lower.startsWith('id:a-') ||
+      lower.startsWith('key:m-') ||
+      lower.startsWith('key:q-') ||
+      lower.startsWith('key:a-')
+    ) {
+      return false;
+    }
+
+    return true;
+  });
+}
+
 export function isItemTombstoned(
   categoryOrRoom: string,
   item: { id?: string; name?: string; code?: string; category?: string; groupName?: string } | null | undefined,
@@ -749,7 +893,7 @@ export function addAuditLog(
           location,
           time: now,
         }),
-      }).catch((err) => console.log('Audit log async dispatch error:', err));
+      }).catch(() => {});
     } catch (e) {
       // ignore network errors
     }

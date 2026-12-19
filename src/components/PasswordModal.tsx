@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Eye, EyeOff, Key, Lock, X } from 'lucide-react';
 
 import { User } from '../types';
+import { AnimatedModal } from './AnimatedModal';
 
 interface PasswordModalProps {
   isOpen: boolean;
@@ -26,8 +27,6 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
   const [showConfirmPw, setShowConfirmPw] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-
-  if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,11 +67,19 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs select-none leading-normal">
-      <div className="bg-white dark:bg-[#242526] rounded-2xl md:rounded-3xl w-full max-w-md p-6 shadow-2xl border border-[#e4e6eb] dark:border-[#3a3b3c] animate-in fade-in slide-in-from-bottom-8 duration-300 ease-out">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-full bg-[#e7f3ff] dark:bg-[#1877f2]/20 text-[#1877f2] flex items-center justify-center">
+    <AnimatedModal
+      isOpen={isOpen}
+      onClose={onClose}
+      zIndexClass="z-50"
+      ariaLabel="เปลี่ยนรหัสผ่าน"
+      closeOnBackdrop={!forced}
+      closeOnEscape={!forced}
+      backdropClassName="items-center justify-center p-4 bg-black/60 backdrop-blur-[2px]"
+      panelClassName="bg-white dark:bg-[#242526] rounded-2xl md:rounded-3xl w-full max-w-md p-6 shadow-2xl border border-[#e4e6eb] dark:border-[#3a3b3c] leading-normal"
+    >
+      <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center gap-2.5">
+          <div className="w-10 h-10 rounded-full bg-blue-50 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center">
               <Key className="w-5 h-5" />
             </div>
             <div>
@@ -108,7 +115,7 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
                 type={showOldPw ? 'text' : 'password'}
                 value={oldPw}
                 onChange={(e) => setOldPw(e.target.value)}
-                className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#f0f2f5] dark:bg-[#18191a] border border-[#e4e6eb] dark:border-[#3a3b3c] text-[#050505] dark:text-[#e4e6eb] outline-none focus:ring-2 focus:ring-[#1877f2] text-xs"
+                className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-neutral-100 dark:bg-[#141416] border border-neutral-200 dark:border-white/10 text-neutral-900 dark:text-[#E3E3E3] outline-none focus:border-neutral-400 dark:focus:border-white/30 text-xs"
                 placeholder="รหัสผ่านปัจจุบัน"
               />
               <button
@@ -132,7 +139,7 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
                 type={showNewPw ? 'text' : 'password'}
                 value={newPw}
                 onChange={(e) => setNewPw(e.target.value)}
-                className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#f0f2f5] dark:bg-[#18191a] border border-[#e4e6eb] dark:border-[#3a3b3c] text-[#050505] dark:text-[#e4e6eb] outline-none focus:ring-2 focus:ring-[#1877f2] text-xs"
+                className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-neutral-100 dark:bg-[#141416] border border-neutral-200 dark:border-white/10 text-neutral-900 dark:text-[#E3E3E3] outline-none focus:border-neutral-400 dark:focus:border-white/30 text-xs"
                 placeholder="รหัสผ่านใหม่"
               />
               <button
@@ -156,7 +163,7 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
                 type={showConfirmPw ? 'text' : 'password'}
                 value={confirmPw}
                 onChange={(e) => setConfirmPw(e.target.value)}
-                className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#f0f2f5] dark:bg-[#18191a] border border-[#e4e6eb] dark:border-[#3a3b3c] text-[#050505] dark:text-[#e4e6eb] outline-none focus:ring-2 focus:ring-[#1877f2] text-xs"
+                className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-neutral-100 dark:bg-[#141416] border border-neutral-200 dark:border-white/10 text-neutral-900 dark:text-[#E3E3E3] outline-none focus:border-neutral-400 dark:focus:border-white/30 text-xs"
                 placeholder="กรอกรหัสผ่านใหม่อีกครั้ง"
               />
               <button
@@ -190,13 +197,12 @@ export const PasswordModal: React.FC<PasswordModalProps> = ({
             <button
               type="submit"
               disabled={loading}
-              className="px-5 py-2 rounded-xl bg-[#1877f2] hover:bg-[#166fe5] text-white font-bold transition shadow-xs cursor-pointer disabled:opacity-50"
+              className="px-5 py-2 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-bold transition cursor-pointer disabled:opacity-50"
             >
               {loading ? 'กำลังบันทึก...' : 'บันทึกรหัสผ่านใหม่'}
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </AnimatedModal>
   );
 };

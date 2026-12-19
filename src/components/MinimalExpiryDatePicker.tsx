@@ -291,19 +291,19 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
           onClick={() => !disabled && setIsOpen((prev) => !prev)}
           className={`flex-1 min-w-0 flex items-center justify-between gap-2 text-left transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
             compact
-              ? 'h-8 px-2.5 rounded-lg text-[11px]'
-              : 'h-10.5 px-3.5 rounded-xl text-xs sm:text-sm'
+              ? 'h-8 px-2.5 rounded-lg text-xs'
+              : 'h-10.5 px-3.5 rounded-xl text-[13px] sm:text-sm'
           } border ${
             isOpen
-              ? 'border-blue-500 ring-2 ring-blue-500/20'
+              ? 'border-slate-900 dark:border-zinc-300 ring-1 ring-slate-900/10 dark:ring-zinc-300/20'
               : inverted
-              ? 'border-zinc-700 hover:border-blue-400 dark:border-zinc-300 dark:hover:border-blue-500'
-              : 'border-slate-300 dark:border-white/10 hover:border-blue-400 dark:hover:border-white/25'
+              ? 'border-zinc-700 hover:border-zinc-500 dark:border-zinc-300 dark:hover:border-zinc-400'
+              : 'border-slate-200 dark:border-zinc-700 hover:border-slate-300 dark:hover:border-zinc-600'
           } ${
             inverted
               ? 'bg-zinc-800 text-white dark:bg-zinc-50 dark:text-zinc-900 inspector-light-surface'
               : 'bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3]'
-          } font-bold`}
+          } font-semibold`}
           title="คลิกเพื่อเลือกวันหมดอายุ"
         >
           <div className="flex items-center gap-2 min-w-0 flex-1 pointer-events-none">
@@ -311,8 +311,8 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
               size={compact ? 13 : 15}
               className={
                 inverted
-                  ? 'text-blue-400 dark:text-blue-600 shrink-0 pointer-events-none'
-                  : 'text-blue-500 dark:text-[#A8C7FA] shrink-0 pointer-events-none'
+                  ? 'text-zinc-400 dark:text-zinc-500 shrink-0 pointer-events-none'
+                  : 'text-slate-400 dark:text-zinc-400 shrink-0 pointer-events-none'
               }
             />
             {displayDmy ? (
@@ -325,21 +325,21 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                   {displayDmy}
                 </span>
                 <span
-                  className={`shrink-0 rounded-md font-bold whitespace-nowrap ${
-                    compact ? 'px-1.5 py-0.5 text-[9.5px]' : 'px-2 py-0.5 text-[10.5px]'
+                  className={`truncate font-normal whitespace-nowrap ${
+                    compact ? 'text-[11px]' : 'text-xs'
                   } ${
                     inverted
-                      ? 'bg-blue-500/25 text-blue-200 border border-blue-400/40 dark:bg-blue-100 dark:text-blue-700 dark:border-blue-300'
-                      : 'bg-blue-500/12 text-blue-700 dark:bg-[#A8C7FA]/15 dark:text-[#A8C7FA] border border-blue-500/20'
+                      ? 'text-zinc-400 dark:text-zinc-500'
+                      : 'text-slate-500 dark:text-[#A3A8AE]'
                   }`}
                 >
-                  {displayThai}
+                  · {displayThai}
                 </span>
               </div>
             ) : (
               <span
                 className={`font-medium truncate ${
-                  inverted ? 'text-zinc-400 dark:text-zinc-500' : 'text-slate-400 dark:text-[#8E918F]'
+                  inverted ? 'text-zinc-400 dark:text-zinc-500' : 'text-slate-400 dark:text-[#A3A8AE]'
                 }`}
               >
                 {placeholder}
@@ -347,8 +347,8 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
             )}
           </div>
           <span
-            className={`text-[10px] shrink-0 pointer-events-none ${
-              inverted ? 'text-zinc-400 dark:text-zinc-500' : 'text-slate-400 dark:text-[#8E918F]'
+            className={`text-xs shrink-0 pointer-events-none ${
+              inverted ? 'text-zinc-400 dark:text-zinc-500' : 'text-slate-400 dark:text-[#A3A8AE]'
             }`}
           >
             {isOpen ? '▲' : '▼'}
@@ -367,7 +367,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
             } shrink-0 flex items-center justify-center border transition cursor-pointer ${
               inverted
                 ? 'border-zinc-700 bg-zinc-800 text-zinc-300 hover:bg-rose-500/20 hover:text-rose-300 dark:border-zinc-300 dark:bg-zinc-200 dark:text-zinc-700 dark:hover:bg-rose-100 dark:hover:text-rose-600'
-                : 'border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#282A2C] text-slate-500 dark:text-[#8E918F] hover:bg-rose-500/15 hover:text-rose-500 hover:border-rose-500/30'
+                : 'border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#282A2C] text-slate-500 dark:text-[#A3A8AE] hover:bg-rose-500/15 hover:text-rose-500 hover:border-rose-500/30'
             }`}
             title="ล้างวันที่หมดอายุ"
           >
@@ -379,8 +379,8 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
       {/* Quick EXP Presets Row */}
       {showQuickPresets && !disabled && (
         <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="text-[10px] text-slate-500 dark:text-[#8E918F] font-bold flex items-center gap-1 mr-0.5 whitespace-nowrap">
-            <Clock size={11} className="text-blue-500 dark:text-[#A8C7FA]" />
+          <span className="text-xs text-slate-500 dark:text-[#A3A8AE] font-bold flex items-center gap-1 mr-0.5 whitespace-nowrap">
+            <Clock size={12} className="text-blue-500 dark:text-[#A8C7FA]" />
             <span>ทางลัด EXP:</span>
           </span>
           {EXPIRY_PRESETS.map((preset) => {
@@ -390,7 +390,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                 key={preset.months}
                 type="button"
                 onClick={() => handleApplyPreset(preset.months, false)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer active:scale-95 whitespace-nowrap ${
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition cursor-pointer active:scale-95 whitespace-nowrap ${
                   isMatched
                     ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
                     : 'bg-slate-100 dark:bg-[#282A2C] text-slate-700 dark:text-[#E3E3E3] border-slate-200 dark:border-white/10 hover:bg-blue-50 dark:hover:bg-[#333639] hover:border-blue-400/50'
@@ -410,7 +410,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
           <div data-exp-picker-portal="true" className="fixed inset-0 z-[9999] pointer-events-auto">
             {/* Subtle invisible/dimmed backdrop for click-outside on mobile & desktop */}
             <div
-              className="fixed inset-0 bg-black/35 sm:bg-black/20 backdrop-blur-[1px]"
+              className="fixed inset-0 bg-black/40 sm:bg-black/25"
               onClick={() => setIsOpen(false)}
             />
 
@@ -430,11 +430,11 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                 <div className="flex items-center gap-2 min-w-0">
                   <Calendar size={15} className="text-[#A8C7FA] shrink-0" />
                   <div className="min-w-0">
-                    <div className="text-xs font-extrabold text-white tabular-nums truncate">
+                    <div className="text-[13px] font-extrabold text-white tabular-nums truncate">
                       {displayDmy ||
                         `${String(Math.min(draftDay, maxDayInDraftMonth)).padStart(2, '0')}/${String(draftMonth).padStart(2, '0')}/${draftYear + 543}`}
                     </div>
-                    <div className="text-[10.5px] font-bold text-[#A8C7FA] truncate">
+                    <div className="text-xs font-bold text-[#A8C7FA] truncate">
                       {Math.min(draftDay, maxDayInDraftMonth)} {THAI_SHORT_MONTHS[draftMonth - 1]} {draftYear + 543}
                     </div>
                   </div>
@@ -454,7 +454,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                 {/* 1. Year Section (2026 - 2032) */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
                       ปี (พ.ศ.)
                     </span>
                     <div className="flex items-center gap-1">
@@ -469,7 +469,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                       <button
                         type="button"
                         onClick={() => setYearWindowStart(DEFAULT_MIN_YEAR)}
-                        className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/15 text-[9.5px] font-bold text-slate-300 transition cursor-pointer tabular-nums"
+                        className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/15 text-[11px] font-bold text-slate-300 transition cursor-pointer tabular-nums"
                         title={`รีเซ็ตช่วงปี ${DEFAULT_MIN_YEAR + 543}-${DEFAULT_MAX_YEAR + 543}`}
                       >
                         {yearsGrid[0] + 543}–{yearsGrid[yearsGrid.length - 1] + 543}
@@ -492,7 +492,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                           key={yr}
                           type="button"
                           onClick={() => handleSelectYear(yr)}
-                          className={`py-1.5 rounded-lg text-[11px] font-bold tabular-nums transition cursor-pointer border ${
+                          className={`py-1.5 rounded-lg text-xs font-bold tabular-nums transition cursor-pointer border ${
                             active
                               ? 'bg-blue-600 text-white border-blue-500 shadow-xs'
                               : 'bg-[#282A2C] text-slate-200 border-white/10 hover:bg-[#333639] hover:border-white/20'
@@ -507,7 +507,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
 
                 {/* 2. Thai Month Section (ม.ค. - ธ.ค.) */}
                 <div className="space-y-1.5">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300 block">
                     เดือน (ภาษาไทย)
                   </span>
                   <div className="grid grid-cols-4 gap-1.5">
@@ -519,13 +519,13 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                           key={mLabel}
                           type="button"
                           onClick={() => handleSelectMonth(mNum)}
-                          className={`py-1.5 px-1 rounded-lg text-[11px] font-bold transition cursor-pointer border flex items-center justify-center gap-1 ${
+                          className={`py-1.5 px-1 rounded-lg text-xs font-bold transition cursor-pointer border flex items-center justify-center gap-1 ${
                             active
                               ? 'bg-blue-600 text-white border-blue-500 shadow-xs'
                               : 'bg-[#282A2C] text-slate-200 border-white/10 hover:bg-[#333639] hover:border-white/20'
                           }`}
                         >
-                          <span className="text-[9px] opacity-60 tabular-nums">
+                          <span className="text-[11px] opacity-65 tabular-nums">
                             {String(mNum).padStart(2, '0')}
                           </span>
                           <span>{mLabel}</span>
@@ -538,10 +538,10 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                 {/* 3. Day Grid Section (1 - 31) */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
                       วันที่ (1 - {maxDayInDraftMonth})
                     </span>
-                    <span className="text-[10px] text-slate-400">
+                    <span className="text-[11px] text-slate-400">
                       แตะวันที่เพื่อเลือกและปิด
                     </span>
                   </div>
@@ -578,7 +578,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
 
                 {/* Inside Popover Quick EXP Presets */}
                 <div className="pt-2 border-t border-white/10 space-y-1.5">
-                  <span className="text-[10px] font-bold text-slate-400 block">
+                  <span className="text-[11px] font-bold text-slate-300 block">
                     กำหนดด่วนจากวันนี้:
                   </span>
                   <div className="grid grid-cols-4 gap-1.5">
@@ -587,7 +587,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                         key={preset.months}
                         type="button"
                         onClick={() => handleApplyPreset(preset.months, true)}
-                        className={`py-1.5 rounded-lg text-[10.5px] font-bold border transition cursor-pointer active:scale-95 ${
+                        className={`py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer active:scale-95 ${
                           presetMatches[preset.months]
                             ? 'bg-blue-600 text-white border-blue-500'
                             : 'bg-[#282A2C] text-slate-200 border-white/10 hover:bg-[#383B3F]'
@@ -609,7 +609,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                       onClear();
                       setIsOpen(false);
                     }}
-                    className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 text-[11px] font-bold transition cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 text-xs font-bold transition cursor-pointer"
                   >
                     ล้างวันที่
                   </button>
@@ -624,7 +624,7 @@ export const MinimalExpiryDatePicker: React.FC<MinimalExpiryDatePickerProps> = (
                     onChange(nextIso);
                     setIsOpen(false);
                   }}
-                  className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1 transition cursor-pointer"
                 >
                   <Check size={13} />
                   <span>

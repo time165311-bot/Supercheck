@@ -113,19 +113,22 @@ function registerLayer(
   }
 
   const existingIdx = activeLayers.findIndex((l) => l.id === id);
+  let layerSeq: number;
   if (existingIdx !== -1) {
+    layerSeq = activeLayers[existingIdx].seq;
     activeLayers[existingIdx].priority = priority;
     activeLayers[existingIdx].onClose = () => onCloseRef.current();
   } else {
+    layerSeq = ++seqCounter;
     activeLayers.push({
       id,
       priority,
-      seq: ++seqCounter,
+      seq: layerSeq,
       onClose: () => onCloseRef.current(),
     });
     if (typeof window !== 'undefined') {
       try {
-        window.history.pushState({ acNav: true, layerId: id, priority }, '');
+        window.history.pushState({ acNav: true, layerId: id, seq: layerSeq, priority }, '');
       } catch {
         // Ignore history pushState errors
       }
@@ -133,7 +136,7 @@ function registerLayer(
   }
 
   return () => {
-    const idx = activeLayers.findIndex((l) => l.id === id);
+    const idx = activeLayers.findIndex((l) => l.id === id && l.seq === layerSeq);
     if (idx !== -1) {
       activeLayers.splice(idx, 1);
     }
@@ -148,7 +151,11 @@ function registerLayer(
     if (typeof window !== 'undefined') {
       window.setTimeout(() => {
         try {
-          if (window.history.state && window.history.state.layerId === id) {
+          if (
+            window.history.state &&
+            window.history.state.layerId === id &&
+            window.history.state.seq === layerSeq
+          ) {
             ignoreNextPopCount += 1;
             window.history.back();
           }

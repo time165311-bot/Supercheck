@@ -160,8 +160,11 @@ export interface SubmitReportPayload {
   sheet: string;
   sheetName?: string;
   title: string;
+  clinicName?: string;
+  headerNote?: string;
   date: string;
   who: string;
+  inspectorPos?: string;
   user: string;
   location?: string;
   note?: string;
@@ -169,7 +172,12 @@ export interface SubmitReportPayload {
   startNo?: number | string;
   monthYear?: string;
   week?: number | string;
+  totalWednesdays?: number;
+  isBlankForm?: boolean;
   weekDates?: Record<number, string>;
+  inspectors1?: Record<number, string>;
+  inspectors2?: Record<number, string>;
+  fontFamily?: string;
   rows: Array<{
     no?: string | number;
     code?: string;
@@ -186,6 +194,7 @@ export interface SubmitReportPayload {
     note?: string;
     group?: string;
     exp?: string;
+    expHasRed?: boolean;
     val?: string;
     weekVals?: Record<number, string>;
     remaining?: number | string;

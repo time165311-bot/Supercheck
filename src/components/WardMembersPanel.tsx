@@ -120,10 +120,10 @@ export const WardMembersPanel: React.FC<WardMembersPanelProps> = ({
           }`}
         >
           <div className="min-w-0">
-            <p className={`text-[11px] font-medium truncate ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
+            <p className={`text-xs font-medium truncate ${isDark ? 'text-zinc-300' : 'text-slate-500'}`}>
               ห้องวอร์ดปัจจุบัน
             </p>
-            <p className={`text-xs font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
+            <p className={`text-[13px] font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
               {wardName || wardId || 'ANES-MASTER'}
             </p>
           </div>
@@ -177,13 +177,13 @@ export const WardMembersPanel: React.FC<WardMembersPanelProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setFilterTab(tab.id)}
-                className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap truncate tabular-nums ${
+                className={`py-1.5 px-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap truncate tabular-nums ${
                   active
                     ? isDark
                       ? 'keep-white-surface bg-white text-zinc-950 shadow-2xs'
                       : 'bg-zinc-900 text-white shadow-2xs'
                     : isDark
-                    ? 'text-zinc-400 hover:text-zinc-200'
+                    ? 'text-zinc-300 hover:text-white'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -205,12 +205,12 @@ export const WardMembersPanel: React.FC<WardMembersPanelProps> = ({
             >
               <Users size={22} />
             </div>
-            <p className={`text-xs font-bold ${isDark ? 'text-zinc-300' : 'text-slate-700'}`}>
+            <p className={`text-sm font-bold ${isDark ? 'text-zinc-200' : 'text-slate-700'}`}>
               {enrichedMembers.length === 0
                 ? 'ยังไม่มีสมาชิกคนอื่นในวอร์ดนี้'
                 : 'ไม่พบรายชื่อที่ตรงกับคำค้นหา'}
             </p>
-            <p className={`text-[11px] ${isDark ? 'text-zinc-500' : 'text-slate-400'}`}>
+            <p className={`text-xs ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
               {enrichedMembers.length === 0
                 ? 'เมื่อเจ้าหน้าที่เข้าใช้งานรหัสวอร์ดเดียวกัน รายชื่อจะปรากฏที่นี่อัตโนมัติ'
                 : 'ลองเปลี่ยนคำค้นหาหรือสลับแท็บตัวกรอง'}
@@ -270,13 +270,13 @@ export const WardMembersPanel: React.FC<WardMembersPanelProps> = ({
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <p className={`text-[13px] font-semibold truncate ${isDark ? 'text-zinc-100' : 'text-slate-900'}`}>
+                      <p className={`text-sm font-semibold truncate ${isDark ? 'text-zinc-100' : 'text-slate-900'}`}>
                         {resolvedName}
                       </p>
                       {isSelf && (
                         <span
-                          className={`text-[10px] font-medium shrink-0 ${
-                            isDark ? 'text-zinc-400' : 'text-slate-500'
+                          className={`text-xs font-medium shrink-0 ${
+                            isDark ? 'text-zinc-300' : 'text-slate-500'
                           }`}
                         >
                           · คุณ
@@ -284,9 +284,9 @@ export const WardMembersPanel: React.FC<WardMembersPanelProps> = ({
                       )}
                       {isAdmin && (
                         <span
-                          className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[9px] font-semibold shrink-0 whitespace-nowrap ${
+                          className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[11px] font-semibold shrink-0 whitespace-nowrap ${
                             isDark
-                              ? 'bg-white/[0.06] border-white/[0.1] text-zinc-300'
+                              ? 'bg-white/[0.06] border-white/[0.1] text-zinc-200'
                               : 'bg-slate-100 border-slate-200 text-slate-700'
                           }`}
                         >
@@ -295,7 +295,7 @@ export const WardMembersPanel: React.FC<WardMembersPanelProps> = ({
                         </span>
                       )}
                     </div>
-                    <p className={`text-[11px] truncate mt-0.5 ${isDark ? 'text-zinc-400' : 'text-slate-500'}`}>
+                    <p className={`text-xs truncate mt-0.5 ${isDark ? 'text-zinc-300' : 'text-slate-500'}`}>
                       {resolvedPosition}
                     </p>
                   </div>
@@ -305,8 +305,8 @@ export const WardMembersPanel: React.FC<WardMembersPanelProps> = ({
                 <div className="shrink-0 text-right">
                   {presence.isOnline ? (
                     <span
-                      className={`inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap ${
-                        isDark ? 'text-zinc-300' : 'text-slate-700'
+                      className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${
+                        isDark ? 'text-zinc-200' : 'text-slate-700'
                       }`}
                     >
                       <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
@@ -314,8 +314,8 @@ export const WardMembersPanel: React.FC<WardMembersPanelProps> = ({
                     </span>
                   ) : (
                     <span
-                      className={`text-[10px] font-medium whitespace-nowrap tabular-nums ${
-                        isDark ? 'text-zinc-500' : 'text-slate-500'
+                      className={`text-xs font-medium whitespace-nowrap tabular-nums ${
+                        isDark ? 'text-zinc-400' : 'text-slate-500'
                       }`}
                     >
                       {presence.label}

@@ -29,8 +29,8 @@ export const RING_CONFIGS: Record<AvatarRingKey, RingConfig> = {
     id: 'blue',
     label: 'สีน้ำเงิน',
     emoji: '🔵',
-    ringClasses: 'ring-2 ring-[#1877f2] dark:ring-[#2d88ff] ring-offset-2 ring-offset-white dark:ring-offset-[#242526] shadow-[0_0_10px_rgba(24,119,242,0.45)]',
-    dotBg: 'bg-[#1877f2]',
+    ringClasses: 'ring-2 ring-blue-600 dark:ring-blue-400 ring-offset-2 ring-offset-white dark:ring-offset-slate-900 shadow-[0_0_10px_rgba(37,99,235,0.45)]',
+    dotBg: 'bg-blue-600',
   },
   green: {
     id: 'green',

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X, RotateCcw, RotateCw, Save } from 'lucide-react';
+import { AnimatedModal } from './AnimatedModal';
 
 interface ImageModalProps {
   isOpen: boolean;
@@ -48,8 +49,6 @@ export const ImageModal: React.FC<ImageModalProps> = ({ isOpen, imageUrl, onClos
     setCurrentImg(imageUrl);
   }, [imageUrl]);
 
-  if (!isOpen || !currentImg) return null;
-
   const handleRotate = async (clockwise: boolean) => {
     if (isRotating) return;
     setIsRotating(true);
@@ -69,65 +68,69 @@ export const ImageModal: React.FC<ImageModalProps> = ({ isOpen, imageUrl, onClos
   };
 
   return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm cursor-zoom-out"
+    <AnimatedModal
+      isOpen={Boolean(isOpen && currentImg)}
+      onClose={onClose}
+      zIndexClass="z-50"
+      ariaLabel="ดูรูปภาพขนาดใหญ่"
+      backdropClassName="items-center justify-center p-4 bg-slate-950/90 backdrop-blur-[2px] cursor-zoom-out"
+      panelClassName="relative max-w-4xl max-h-[90dvh] flex flex-col items-center cursor-default space-y-3"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="relative max-w-4xl max-h-[90vh] flex flex-col items-center cursor-default space-y-3"
-      >
-        {/* Top Control Bar */}
-        <div className="absolute -top-14 left-0 right-0 flex items-center justify-between px-2">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => handleRotate(false)}
-              disabled={isRotating}
-              className="px-3 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-white font-bold text-xs flex items-center gap-1.5 border border-slate-700 transition cursor-pointer shadow-md"
-              title="หมุนซ้าย 90°"
-            >
-              <RotateCcw size={14} />
-              <span>หมุนซ้าย 90°</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleRotate(true)}
-              disabled={isRotating}
-              className="px-3 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-white font-bold text-xs flex items-center gap-1.5 border border-slate-700 transition cursor-pointer shadow-md"
-              title="หมุนขวา 90°"
-            >
-              <RotateCw size={14} />
-              <span>หมุนขวา 90°</span>
-            </button>
-            {onSave && currentImg !== imageUrl && (
-              <button
-                type="button"
-                onClick={handleSaveRotation}
-                className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-md transition cursor-pointer animate-in fade-in"
-                title="บันทึกการหมุน"
-              >
-                <Save size={14} />
-                <span>บันทึกการหมุน</span>
-              </button>
-            )}
-          </div>
-
+      {/* Top Control Bar */}
+      <div className="flex items-center justify-between w-full gap-2 px-1">
+        <div className="flex items-center gap-2 flex-wrap">
           <button
-            onClick={onClose}
-            className="p-2 text-white hover:text-slate-300 rounded-full bg-slate-800/90 border border-slate-700 transition cursor-pointer shadow-md"
-            title="ปิด"
+            type="button"
+            onClick={() => handleRotate(false)}
+            disabled={isRotating}
+            className="px-3 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-white font-bold text-xs flex items-center gap-1.5 border border-slate-700 tap-press cursor-pointer shadow-md disabled:opacity-50"
+            title="หมุนซ้าย 90°"
           >
-            <X className="w-5 h-5" />
+            <RotateCcw size={14} />
+            <span>หมุนซ้าย 90°</span>
           </button>
+          <button
+            type="button"
+            onClick={() => handleRotate(true)}
+            disabled={isRotating}
+            className="px-3 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-white font-bold text-xs flex items-center gap-1.5 border border-slate-700 tap-press cursor-pointer shadow-md disabled:opacity-50"
+            title="หมุนขวา 90°"
+          >
+            <RotateCw size={14} />
+            <span>หมุนขวา 90°</span>
+          </button>
+          {onSave && currentImg !== imageUrl && (
+            <button
+              type="button"
+              onClick={handleSaveRotation}
+              className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-md tap-press cursor-pointer view-enter"
+              title="บันทึกการหมุน"
+            >
+              <Save size={14} />
+              <span>บันทึกการหมุน</span>
+            </button>
+          )}
         </div>
 
+        <button
+          type="button"
+          aria-label="ปิดรูปภาพ"
+          onClick={onClose}
+          className="p-2 text-white hover:text-slate-200 rounded-full bg-slate-800/90 hover:bg-slate-700 border border-slate-700 tap-press cursor-pointer shadow-md"
+          title="ปิด"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
+
+      {currentImg && (
         <img
           src={currentImg}
-          alt="Enlarged"
-          className="max-w-full max-h-[82vh] rounded-2xl object-contain shadow-2xl border border-slate-700 select-none"
+          alt="รูปภาพขนาดใหญ่"
+          decoding="async"
+          className="max-w-full max-h-[80dvh] rounded-2xl object-contain shadow-2xl border border-slate-700 select-none transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
         />
-      </div>
-    </div>
+      )}
+    </AnimatedModal>
   );
 };

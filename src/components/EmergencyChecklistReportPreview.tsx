@@ -15,6 +15,7 @@ import { Calendar, User as UserIcon } from 'lucide-react';
 import { User } from '../types';
 import { getWednesdaysInfoForMonth } from '../utils/wednesdayUtils';
 import { getItemQuantityClassification, getRealTargetCheckValue, sanitizeItemName, sortItemsNaturally } from '../utils/itemUtils';
+import { escapeHtml } from '../utils/safeUtils';
 
 export function getWeekOfMonth(dateStr?: string): number {
   if (!dateStr) return 1;
@@ -78,6 +79,7 @@ export interface EmergencyChecklistReportPreviewProps {
   signature?: string;
   currentUser?: User | null;
   isBlankForm?: boolean;
+  expiryAlertDays?: number;
 }
 
 interface EmergencyPreviewItemRowProps {
@@ -88,6 +90,7 @@ interface EmergencyPreviewItemRowProps {
   isBlankForm: boolean;
   rowWeekCustomValues?: { [week: number]: string };
   onCellValChange: (itemKey: string, week: number, val: string) => void;
+  expiryAlertDays: number;
 }
 
 const EmergencyPreviewItemRow = React.memo<EmergencyPreviewItemRowProps>(({
@@ -98,6 +101,7 @@ const EmergencyPreviewItemRow = React.memo<EmergencyPreviewItemRowProps>(({
   isBlankForm,
   rowWeekCustomValues,
   onCellValChange,
+  expiryAlertDays,
 }) => {
   const itemKey = `${item.name}|${item.code || ''}`;
   const isOk = item.res ? item.res.includes('ใช้งานได้') : (item as any).status === 'normal' || (item as any).checked;
@@ -132,13 +136,13 @@ const EmergencyPreviewItemRow = React.memo<EmergencyPreviewItemRowProps>(({
     <tr className="report-perf-row" style={{ contentVisibility: 'auto', containIntrinsicSize: '40px' }}>
       <td
         className="border border-slate-300"
-        style={{ textAlign: 'left', paddingLeft: '10px', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+        style={{ textAlign: 'left', lineHeight: '1.4', padding: '6px 4px 6px 10px' }}
       >
         {idx + 1}. {sanitizeItemName(item.name || '-')}
       </td>
       <td
         className="border border-slate-300 nowrap font-bold text-center"
-        style={{ textAlign: 'center', whiteSpace: 'nowrap', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+        style={{ textAlign: 'center', whiteSpace: 'nowrap', lineHeight: '1.4', padding: '6px 4px' }}
       >
         {(item as any).initialQtyText || (item as any).unitText || (item.qty && String(item.qty).trim() ? String(item.qty).trim() : '1')}
       </td>
@@ -228,7 +232,7 @@ const EmergencyPreviewItemRow = React.memo<EmergencyPreviewItemRowProps>(({
                     ? 'text-slate-400'
                     : 'text-black text-xs font-bold'
                 }`}
-                style={{ color: isValBad ? '#be123c' : isValEmpty ? '#94a3b8' : '#000000 !important' }}
+                style={{ color: isValBad ? '#be123c' : isValEmpty ? '#94a3b8' : '#000000' }}
                 title={`สัปดาห์ที่ ${w}`}
               />
             )}
@@ -247,13 +251,13 @@ const EmergencyPreviewItemRow = React.memo<EmergencyPreviewItemRowProps>(({
         }}
       >
         {isBlankForm ? (
-          <span className="text-slate-300 dark:text-slate-600 font-normal">........................</span>
+          <span className="text-slate-300 font-normal">........................</span>
         ) : ((item.name?.toLowerCase().includes('tank') || item.name?.includes('ถัง')) &&
           (item.name?.toLowerCase().includes('o2') || item.name?.toLowerCase().includes('oxygen') || item.name?.includes('ออกซิเจน')) &&
           !(item.name?.toLowerCase().includes('cannula') || item.name?.toLowerCase().includes('mask') || item.name?.includes('หน้ากาก') || item.name?.includes('สาย')))
           ? 'แรงดัน ≥ 500 psi'
           : (() => {
-              const subItems = parseSubExpItems(expStr);
+              const subItems = parseSubExpItems(expStr, expiryAlertDays);
               if (subItems.length === 0) return '-';
               return (
                 <div className="flex flex-col items-center justify-center gap-0.5 w-full">
@@ -262,7 +266,7 @@ const EmergencyPreviewItemRow = React.memo<EmergencyPreviewItemRowProps>(({
                       key={i}
                       className="w-full text-center"
                       style={{
-                        color: sub.isRed ? '#DC2626 !important' : '#000000 !important',
+                        color: sub.isRed ? '#DC2626' : '#000000',
                         fontWeight: sub.isRed ? 'bold' : 'normal',
                         whiteSpace: 'normal',
                         overflowWrap: 'anywhere',
@@ -295,9 +299,10 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
   onWeekItemValuesChange,
   currentUser = null,
   isBlankForm = false,
+  expiryAlertDays = 90,
 }) => {
   const inspectorRole = currentUser?.role === 'admin' ? 'ผู้ดูแลระบบ' : 'เจ้าหน้าที่';
-  const rawInspector = (inspector || currentUser?.name || 'คุณสาทิตย์ บุตรน้ำเพชร').trim();
+  const rawInspector = (inspector || currentUser?.displayName || currentUser?.name || '-').trim();
 
   // Sanitize agencyName
   const cleanAgency = React.useMemo(() => {
@@ -377,7 +382,7 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
   const [internalWeekValues, setInternalWeekValues] = useState<{ [itemKey: string]: { [week: number]: string } }>({});
   const resolvedWeekValues = propWeekItemValues || internalWeekValues;
 
-  const defaultInspector1 = (inspector || currentUser?.displayName || currentUser?.name || 'สาธิต').trim();
+  const defaultInspector1 = (inspector || currentUser?.displayName || currentUser?.name || '').trim();
   const [inspectors1, setInspectors1] = useState<{ [week: number]: string }>(() => {
     const init: { [week: number]: string } = {};
     for (let w = 1; w <= 5; w++) init[w] = defaultInspector1;
@@ -388,7 +393,7 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
     setInspectors1((prev) => {
       const next = { ...prev };
       for (let w = 1; w <= 5; w++) {
-        if (!next[w] || next[w] === '-' || next[w] === 'คุณสาทิตย์ บุตรน้ำเพชร' || next[w] === 'ผู้ดูแลระบบ (Admin)') {
+        if (!next[w] || next[w] === '-' || next[w] === 'ผู้ดูแลระบบ (Admin)') {
           next[w] = defaultInspector1;
         }
       }
@@ -484,8 +489,8 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
         overflow: 'visible',
         background: '#ffffff',
         borderRadius: '8px',
-        backgroundColor: '#ffffff !important',
-        color: '#000000 !important',
+        backgroundColor: '#ffffff',
+        color: '#000000',
         fontFamily: "'TH Sarabun PSK', 'Sarabun', Tahoma, sans-serif",
       }}
     >
@@ -528,8 +533,8 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
       {/* Week Selector Toolbar */}
       <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-200 flex-wrap gap-2 text-xs">
         <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="font-bold text-slate-700 mr-1 flex items-center gap-1">
-            <Calendar className="w-3.5 h-3.5 text-blue-600" />
+          <span className="font-bold text-neutral-700 mr-1 flex items-center gap-1">
+            <Calendar className="w-3.5 h-3.5 text-neutral-700" />
             รอบสัปดาห์ที่ตรวจ ({totalWednesdays} สัปดาห์):
           </span>
           {weeks.map((w) => (
@@ -539,8 +544,8 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
               onClick={() => onActiveWeekChange && onActiveWeekChange(w)}
               className={`px-2.5 py-1 rounded font-semibold transition cursor-pointer text-xs ${
                 currentWeek === w
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                  ? 'bg-neutral-900 text-white shadow-xs'
+                  : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-700'
               }`}
             >
               สัปดาห์ที่ {w} {currentWeek === w ? '✓' : ''}
@@ -559,28 +564,28 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
       </div>
 
       {/* 1. Header Layout */}
-      <div className="text-center mb-2" style={{ backgroundColor: '#ffffff !important', background: '#ffffff !important', overflow: 'visible', textAlign: 'center', width: '100%', margin: '0 auto 6px auto' }}>
-        <h2 className="text-2xl font-bold tracking-wide" style={{ fontSize: '18pt', color: '#000000 !important', lineHeight: '1.3', overflow: 'visible', fontWeight: 'bold', margin: 0 }}>
+      <div className="text-center mb-2" style={{ backgroundColor: '#ffffff', background: '#ffffff', overflow: 'visible', textAlign: 'center', width: '100%', margin: '0 auto 6px auto' }}>
+        <h2 className="text-2xl font-bold tracking-wide" style={{ fontSize: '18pt', color: '#000000', lineHeight: '1.3', overflow: 'visible', fontWeight: 'bold', margin: 0 }}>
           {headingTitle}
         </h2>
       </div>
 
-      <div className="flex justify-between items-center text-sm font-medium mb-2.5" style={{ fontSize: '12px', color: '#000000 !important', backgroundColor: '#ffffff !important', background: '#ffffff !important', overflow: 'visible', display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', marginBottom: '8px' }}>
+      <div className="flex justify-between items-center text-sm font-medium mb-2.5" style={{ fontSize: '12px', color: '#000000', backgroundColor: '#ffffff', background: '#ffffff', overflow: 'visible', display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', marginBottom: '8px' }}>
         <div>
-          <span style={{ color: '#000000 !important', lineHeight: '1.4', fontWeight: 'bold', fontSize: '12pt' }}>
+          <span style={{ color: '#000000', lineHeight: '1.4', fontWeight: 'bold', fontSize: '12pt' }}>
             หน่วยงาน/วอร์ด: {isBlankForm ? '....................................................' : cleanAgency}
           </span>
         </div>
         <div className="flex items-center gap-4" style={{ display: 'flex', gap: '24px' }}>
-          <span className="flex items-center gap-1" style={{ color: '#000000 !important', lineHeight: '1.4' }}>
-            <Calendar className="w-4 h-4" style={{ color: '#000000 !important' }} />
+          <span className="flex items-center gap-1" style={{ color: '#000000', lineHeight: '1.4' }}>
+            <Calendar className="w-4 h-4" style={{ color: '#000000' }} />
             {isBlankForm 
               ? 'ประจำเดือน: ............................................ พ.ศ. ............'
               : `ประจำเดือน: ${month} พ.ศ. ${year}`}
           </span>
           {!isBlankForm && inspector && (
-            <span className="flex items-center gap-1 font-medium" style={{ color: '#000000 !important', lineHeight: '1.4' }}>
-              <UserIcon className="w-4 h-4" style={{ color: '#000000 !important' }} />
+            <span className="flex items-center gap-1 font-medium" style={{ color: '#000000', lineHeight: '1.4' }}>
+              <UserIcon className="w-4 h-4" style={{ color: '#000000' }} />
               ผู้ตรวจ: {inspector}
             </span>
           )}
@@ -596,8 +601,8 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
           borderCollapse: 'collapse',
           fontSize: '10.5px',
           lineHeight: '1.35',
-          color: '#000000 !important',
-          backgroundColor: '#ffffff !important',
+          color: '#000000',
+          backgroundColor: '#ffffff',
           margin: '0 auto'
         }}
       >
@@ -610,12 +615,12 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
           <col style={{ width: colWidths.exp }} />
         </colgroup>
         <thead>
-          <tr className="font-bold text-center" style={{ fontSize: '10pt', backgroundColor: '#f1f5f9 !important', color: '#000000 !important' }}>
+          <tr className="font-bold text-center" style={{ fontSize: '10pt', backgroundColor: '#f1f5f9', color: '#000000' }}>
             {/* Col 1: รายการ */}
             <th
               rowSpan={2}
               className="border border-slate-400"
-              style={{ textAlign: 'center', verticalAlign: 'middle', padding: '5px 4px !important', lineHeight: '1.3 !important' }}
+              style={{ textAlign: 'center', verticalAlign: 'middle', padding: '5px 4px', lineHeight: '1.3' }}
             >
               รายการ
             </th>
@@ -623,7 +628,7 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
             <th
               rowSpan={2}
               className="border border-slate-400"
-              style={{ textAlign: 'center', verticalAlign: 'middle', padding: '5px 2px !important', lineHeight: '1.25 !important' }}
+              style={{ textAlign: 'center', verticalAlign: 'middle', padding: '5px 2px', lineHeight: '1.25' }}
             >
               จำนวนตั้งต้น
             </th>
@@ -631,7 +636,7 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
             <th
               colSpan={totalWednesdays}
               className="border border-slate-400"
-              style={{ verticalAlign: 'middle', lineHeight: '1.3 !important', padding: '5px 2px !important', textAlign: 'center' }}
+              style={{ verticalAlign: 'middle', lineHeight: '1.3', padding: '5px 2px', textAlign: 'center' }}
             >
               สัปดาห์ที่ตรวจ
             </th>
@@ -639,13 +644,13 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
             <th
               rowSpan={2}
               className="border border-slate-400"
-              style={{ textAlign: 'center', verticalAlign: 'middle', padding: '5px 3px !important', lineHeight: '1.25 !important' }}
+              style={{ textAlign: 'center', verticalAlign: 'middle', padding: '5px 3px', lineHeight: '1.25' }}
             >
               วันหมดอายุ (EXP)
             </th>
           </tr>
           {/* Header Row 2: dynamic weeks header */}
-          <tr className="text-center text-xs" style={{ fontSize: '9pt', backgroundColor: '#f1f5f9 !important', color: '#000000 !important' }}>
+          <tr className="text-center text-xs" style={{ fontSize: '9pt', backgroundColor: '#f1f5f9', color: '#000000' }}>
             {weeks.map((w) => {
               const wkDate = resolvedWeekDates[w] || (currentWeek === w ? shortDate : '');
               return (
@@ -668,11 +673,11 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
           {Object.entries(groupedItems).map(([gName, groupRows], gIdx) => (
             <React.Fragment key={gName || gIdx}>
               {/* Category Banner Row */}
-              <tr className="font-bold" style={{ backgroundColor: '#f1f5f9 !important', color: '#000000 !important' }}>
+              <tr className="font-bold" style={{ backgroundColor: '#f1f5f9', color: '#000000' }}>
                 <td
                   colSpan={3 + totalWednesdays}
                   className="border border-slate-300 p-1.5 pl-3 text-left font-bold"
-                  style={{ textAlign: 'left', paddingLeft: '12px', backgroundColor: '#f1f5f9 !important', color: '#000000 !important' }}
+                  style={{ textAlign: 'left', paddingLeft: '12px', backgroundColor: '#f1f5f9', color: '#000000' }}
                 >
                   {stripEmojis(gName)}
                 </td>
@@ -690,6 +695,7 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
                     isBlankForm={isBlankForm}
                     rowWeekCustomValues={resolvedWeekValues[itemKey]}
                     onCellValChange={handleCellValChange}
+                    expiryAlertDays={expiryAlertDays}
                   />
                 );
               })}
@@ -790,6 +796,7 @@ export function generateEmergencyPrintHtml(
     orientation?: 'landscape' | 'portrait';
     currentUser?: User | null;
     isBlankForm?: boolean;
+    expiryAlertDays?: number;
   } = {}
 ): string {
   const {
@@ -801,6 +808,7 @@ export function generateEmergencyPrintHtml(
     orientation = 'landscape',
     currentUser = null,
     isBlankForm = false,
+    expiryAlertDays = 90,
   } = options;
 
   const wedInfo = getWednesdaysInfoForMonth(date || new Date().toISOString());
@@ -811,7 +819,7 @@ export function generateEmergencyPrintHtml(
 
   const activeWeek = options.activeWeek && options.activeWeek <= 5 ? options.activeWeek : 1;
 
-  const printInspectorRaw = (inspector || currentUser?.displayName || currentUser?.name || 'สาธิต').trim();
+  const printInspectorRaw = (inspector || currentUser?.displayName || currentUser?.name || '-').trim();
 
   const cleanPrintAgency = (() => {
     let a = String(agencyName || '').trim();
@@ -884,7 +892,7 @@ export function generateEmergencyPrintHtml(
       const groupHeader = `
         <tr style="background-color: #f1f5f9; font-weight: bold;">
           <td colspan="${3 + totalWednesdays}" style="padding: 4px 8px; text-align: left; border: 1px solid #000; font-size: 10pt;">
-            ${stripEmojis(gName)}
+            ${escapeHtml(stripEmojis(gName))}
           </td>
         </tr>
       `;
@@ -924,12 +932,12 @@ export function generateEmergencyPrintHtml(
               !(item.name?.toLowerCase().includes('cannula') || item.name?.toLowerCase().includes('mask') || item.name?.includes('หน้ากาก') || item.name?.includes('สาย')))
             ? 'แรงดัน ≥ 500 psi'
             : (() => {
-                const subItems = parseSubExpItems(expStr);
+                const subItems = parseSubExpItems(expStr, expiryAlertDays);
                 if (subItems.length === 0) return '-';
                 return subItems.map((sub) => {
                   const text = sub.label ? `${sub.label}: ${sub.formattedDate}` : sub.formattedDate;
                   const colorStyle = sub.isRed ? 'color: #DC2626 !important; font-weight: bold;' : 'color: #000000 !important; font-weight: normal;';
-                  return `<div style="${colorStyle} white-space: normal; overflow-wrap: anywhere; word-break: break-word; line-height: 1.25;">${text}</div>`;
+                  return `<div style="${colorStyle} white-space: normal; overflow-wrap: anywhere; word-break: break-word; line-height: 1.25;">${escapeHtml(text)}</div>`;
                 }).join('');
               })();
 
@@ -1007,14 +1015,14 @@ export function generateEmergencyPrintHtml(
 
               const finalDisplayVal = isBlankForm ? '' : displayVal;
 
-              return `<td style="text-align: center; border: 1px solid #000; ${cellStyle}">${finalDisplayVal}</td>`;
+              return `<td style="text-align: center; border: 1px solid #000; ${cellStyle}">${escapeHtml(finalDisplayVal)}</td>`;
             })
             .join('');
 
           return `
             <tr>
-              <td style="text-align: left; padding-left: 6px; border: 1px solid #000; overflow-wrap: anywhere;">${idx + 1}. ${sanitizeItemName(item.name || '-')}</td>
-              <td style="text-align: center; border: 1px solid #000; font-weight: bold;">${(item as any).initialQtyText || (item as any).unitText || (item.qty && String(item.qty).trim() ? String(item.qty).trim() : '1')}</td>
+              <td style="text-align: left; padding-left: 6px; border: 1px solid #000; overflow-wrap: anywhere;">${idx + 1}. ${escapeHtml(sanitizeItemName(item.name || '-'))}</td>
+              <td style="text-align: center; border: 1px solid #000; font-weight: bold;">${escapeHtml((item as any).initialQtyText || (item as any).unitText || (item.qty && String(item.qty).trim() ? String(item.qty).trim() : '1'))}</td>
               ${weekCells}
               <td style="text-align: center; border: 1px solid #000; font-size: 8.5pt; line-height: 1.25; padding: 3px 2px; white-space: normal; overflow-wrap: anywhere; word-break: break-word;">
                 ${expCellHtml}
@@ -1035,7 +1043,7 @@ export function generateEmergencyPrintHtml(
       ${weeks.map((w) => {
         const isWeekActive = !!weekDates[w] || cleanPrintItems.some((it) => it.weekVals?.[w] || weekItemValues[`${it.name}|${it.code || ''}`]?.[w]);
         const val = isBlankForm ? '' : (isWeekActive ? printInspectorRaw : '');
-        return `<td style="text-align: center; border: 1px solid #000; font-size: 8.5pt;">${val}</td>`;
+        return `<td style="text-align: center; border: 1px solid #000; font-size: 8.5pt;">${escapeHtml(val)}</td>`;
       }).join('')}
       <td style="text-align: center; border: 1px solid #000;">-</td>
     </tr>
@@ -1052,7 +1060,7 @@ export function generateEmergencyPrintHtml(
     <html>
       <head>
         <meta charset="utf-8" />
-        <title>${headingTitle}</title>
+        <title>${escapeHtml(headingTitle)}</title>
         <style>
           @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;600;700&display=swap');
           @page { size: A4 ${orientation}; margin: 8mm; }
@@ -1063,18 +1071,19 @@ export function generateEmergencyPrintHtml(
           .meta-bar { display: flex; justify-content: space-between; font-size: 10pt; margin-bottom: 6px; }
           table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 9.5pt; }
           thead { display: table-header-group !important; }
-          tr { page-break-inside: avoid !important; }
+          tr { page-break-inside: avoid !important; break-inside: avoid !important; }
           th, td { border: 1px solid #000; padding: 4px 3px; line-height: 1.25 !important; vertical-align: middle; overflow-wrap: anywhere; }
           th { background-color: #f1f5f9; font-weight: bold; text-align: center; }
+          .ha-print-footer { margin-top: 8px; display: flex; justify-content: space-between; font-size: 8.5pt; color: #475569; }
         </style>
       </head>
       <body>
         <div class="title-area">
-          <h2>${headingTitle}</h2>
+          <h2>${escapeHtml(headingTitle)}</h2>
         </div>
         <div class="meta-bar">
-          <span><strong>หน่วยงาน/วอร์ด:</strong> ${isBlankForm ? '....................................................' : cleanPrintAgency}</span>
-          <span><strong>ประจำเดือน:</strong> ${month} <strong>พ.ศ.</strong> ${year}</span>
+          <span><strong>หน่วยงาน/วอร์ด:</strong> ${isBlankForm ? '....................................................' : escapeHtml(cleanPrintAgency)}</span>
+          <span><strong>ประจำเดือน:</strong> ${escapeHtml(month)} <strong>พ.ศ.</strong> ${escapeHtml(year)}</span>
         </div>
         <table>
           <colgroup>
@@ -1091,13 +1100,17 @@ export function generateEmergencyPrintHtml(
               <th rowspan="2">วันหมดอายุ (EXP)</th>
             </tr>
             <tr>
-              ${weeks.map(w => `<th>สัปดาห์ที่ ${w}<br><small style="font-size:8pt; font-weight:normal;">${resolvedPrintWeekDates[w] || 'ว/ด/ป'}</small></th>`).join('')}
+              ${weeks.map(w => `<th>สัปดาห์ที่ ${w}<br><small style="font-size:8pt; font-weight:normal;">${escapeHtml(resolvedPrintWeekDates[w] || 'ว/ด/ป')}</small></th>`).join('')}
             </tr>
           </thead>
           <tbody>
             ${tableBodyHtml ? (tableBodyHtml + printFooterRows) : `<tr><td colspan="${3 + totalWednesdays}" style="text-align:center; padding: 20px;">ไม่มีข้อมูลรายการ</td></tr>`}
           </tbody>
         </table>
+        <div class="ha-print-footer">
+          <span>พิมพ์เอกสารเมื่อ: ${escapeHtml(new Date().toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }))}</span>
+          <span>ผู้พิมพ์/ผู้ตรวจ: ${escapeHtml(isBlankForm ? '-' : printInspectorRaw)}</span>
+        </div>
       </body>
     </html>
   `;

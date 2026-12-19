@@ -5,6 +5,7 @@ import { EffectCoverflow, Pagination } from 'swiper/modules';
 import 'swiper/css';
 import 'swiper/css/effect-coverflow';
 import 'swiper/css/pagination';
+import { categoryCovers } from '../assets/categoryCovers';
 
 export default function AnesthesiaCareApp() {
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
@@ -17,28 +18,28 @@ export default function AnesthesiaCareApp() {
       title: 'คลังยา & สารน้ำ',
       count: '47 รายการ',
       icon: '💊',
-      bg: 'https://images.unsplash.com/photo-1584308666744-24d5c474f2ae?w=800',
+      bg: categoryCovers.drugs,
     },
     {
       id: 'equipment',
       title: 'ครุภัณฑ์ห้องผ่าตัด',
       count: '142 รายการ',
       icon: '🩺',
-      bg: 'https://images.unsplash.com/photo-1516549655169-df83a0774514?w=800',
+      bg: categoryCovers.equipment,
     },
     {
       id: 'bag',
       title: 'กระเป๋าฉุกเฉิน',
       count: '21 รายการ',
       icon: '🎒',
-      bg: 'https://images.unsplash.com/photo-1603398938378-e54eab446dde?w=800',
+      bg: categoryCovers.bag,
     },
     {
       id: 'cart',
       title: 'รถฉุกเฉิน (Crash Cart)',
       count: '44 รายการ',
       icon: '🛒',
-      bg: 'https://images.unsplash.com/photo-1587745416684-47953f16f02f?w=800',
+      bg: categoryCovers.cart,
     },
   ];
 
@@ -50,8 +51,8 @@ export default function AnesthesiaCareApp() {
   ];
 
   return (
-    <div className={`w-full min-h-screen font-['TH_Sarabun_New'] pb-24 overflow-x-hidden relative transition-colors duration-500 ${
-      isDarkMode ? 'bg-[#06090E] text-white' : 'bg-[#F1F5F9] text-slate-900'
+    <div className={`w-full min-h-screen font-sans pb-24 overflow-x-hidden relative transition-colors duration-500 ${
+      isDarkMode ? 'bg-[#131314] text-[#E3E3E3]' : 'bg-neutral-50 text-neutral-900'
     }`}>
       <link href="https://fonts.googleapis.com/css2?family=Teko:wght@700&display=swap" rel="stylesheet" />
 
@@ -75,7 +76,7 @@ export default function AnesthesiaCareApp() {
           loop
           muted
           playsInline
-          className={`w-full h-full object-cover transition-all duration-700 ${
+          className={`w-full h-full object-cover transition-[opacity,filter] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             isDarkMode ? 'opacity-40 brightness-75 contrast-110' : 'opacity-25 brightness-100 contrast-95'
           }`}
         >
@@ -89,19 +90,19 @@ export default function AnesthesiaCareApp() {
       <div className="p-4 space-y-4 relative z-10">
         {!selectedCategory ? (
           <>
-            <div className={`w-full p-4 rounded-3xl border shadow-xl transition-all duration-500 space-y-3 ${
-              isDarkMode ? 'bg-[#0B111E]/90 backdrop-blur-xl border-slate-800 text-white' : 'bg-white/90 backdrop-blur-xl border-white/80 text-slate-900'
+            <div className={`w-full p-4 rounded-3xl border shadow-xl transition-colors duration-200 space-y-3 ${
+              isDarkMode ? 'bg-[#0B111E] border-slate-800 text-white' : 'bg-white border-white/80 text-slate-900'
             }`}>
               <div className="flex justify-between items-center pb-2 border-b border-slate-700/30">
                 <div className="flex items-center gap-1.5 font-valorant text-2xl font-bold tracking-wider">
-                  <span className="text-[#1877F2] drop-shadow-sm">ANESTHESIA</span>
+                  <span className="text-blue-600 drop-shadow-sm">ANESTHESIA</span>
                   <span className={isDarkMode ? 'text-white' : 'text-slate-900'}>CARE</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <span className={`text-[11px] px-2.5 py-0.5 rounded-md font-bold border ${isDarkMode ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-700'}`}>Admin</span>
                   <button className={`relative p-2 rounded-xl border ${isDarkMode ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
                     🔔
-                    <span className="absolute top-1 right-1 w-2 h-2 bg-rose-500 rounded-full animate-ping" />
+                    <span className="absolute top-1 right-1 w-2 h-2 bg-rose-500 rounded-full" />
                   </button>
                 </div>
               </div>
@@ -145,14 +146,14 @@ export default function AnesthesiaCareApp() {
                 {categories.map((item) => (
                   <SwiperSlide key={item.id}>
                     {({ isActive }) => (
-                      <div className={`relative h-60 rounded-3xl overflow-hidden transition-all duration-300 ${isActive ? 'scale-100 opacity-100 shadow-2xl z-20 border border-slate-500/40' : 'scale-85 opacity-40 blur-[0.3px] z-10'}`}>
-                        <img src={item.bg} alt={item.title} className="absolute inset-0 w-full h-full object-cover" />
+                      <div className={`relative h-60 rounded-3xl overflow-hidden transition-[transform,opacity] duration-200 transform-gpu ${isActive ? 'scale-100 opacity-100 shadow-2xl z-20 border border-slate-500/40' : 'scale-85 opacity-45 z-10'}`}>
+                        <img src={item.bg} alt={item.title} loading="lazy" decoding="async" className="absolute inset-0 w-full h-full object-cover" />
                         <div className="absolute inset-0 bg-gradient-to-t from-black via-black/40 to-transparent" />
                         <div className="absolute inset-0 p-4 flex flex-col justify-between z-10">
                           <span className="self-start bg-black/60 text-white text-[11px] px-2.5 py-0.5 rounded-full font-semibold border border-slate-700">{item.icon} {item.count}</span>
                           <div className="space-y-2">
                             <h3 className="text-lg font-bold text-white leading-tight drop-shadow">{item.title}</h3>
-                            <button onClick={() => setSelectedCategory(item.id)} className="w-full bg-[#1877F2] text-white font-bold text-xs py-2.5 rounded-xl shadow-lg transition">เข้าตรวจเช็ก &rarr;</button>
+                            <button onClick={() => setSelectedCategory(item.id)} className="w-full bg-blue-600 text-white font-bold text-xs py-2.5 rounded-xl shadow-lg transition">เข้าตรวจเช็ก &rarr;</button>
                           </div>
                         </div>
                       </div>
@@ -166,14 +167,14 @@ export default function AnesthesiaCareApp() {
           <div className="space-y-4">
             <div className="flex justify-between items-center">
               <button onClick={() => setSelectedCategory(null)} className={`text-xs px-3.5 py-2 rounded-xl border font-bold ${isDarkMode ? 'bg-slate-900 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'}`}>&larr; กลับหน้าหลัก</button>
-              <button className="bg-[#1877F2] text-white text-xs font-bold px-3 py-2 rounded-xl">+ เพิ่มรายการใหม่</button>
+              <button className="bg-blue-600 text-white text-xs font-bold px-3 py-2 rounded-xl">+ เพิ่มรายการใหม่</button>
             </div>
 
             {/* แท็บบอร์ดเลื่อนแนวนอน ไม่ซ้อนทับกัน */}
             <div className="flex gap-2 overflow-x-auto no-scrollbar py-1">
-              <button onClick={() => setActiveTab('all')} className={`text-xs px-3.5 py-2 rounded-xl font-bold whitespace-nowrap flex-shrink-0 ${activeTab === 'all' ? 'bg-[#1877F2] text-white' : isDarkMode ? 'bg-slate-900 border border-slate-800 text-slate-400' : 'bg-white border border-slate-200 text-slate-700'}`}>ทั้งหมด (25)</button>
-              <button onClick={() => setActiveTab('monthly')} className={`text-xs px-3.5 py-2 rounded-xl font-bold whitespace-nowrap flex-shrink-0 ${activeTab === 'monthly' ? 'bg-[#1877F2] text-white' : isDarkMode ? 'bg-slate-900 border border-slate-800 text-slate-400' : 'bg-white border border-slate-200 text-slate-700'}`}>💊 ยาและสารน้ำประจำเดือน</button>
-              <button onClick={() => setActiveTab('highrisk')} className={`text-xs px-3.5 py-2 rounded-xl font-bold whitespace-nowrap flex-shrink-0 ${activeTab === 'highrisk' ? 'bg-[#1877F2] text-white' : isDarkMode ? 'bg-slate-900 border border-slate-800 text-slate-400' : 'bg-white border border-slate-200 text-slate-700'}`}>🚨 ยาความเสี่ยงสูง/กู้ชีพ</button>
+              <button onClick={() => setActiveTab('all')} className={`text-xs px-3.5 py-2 rounded-xl font-bold whitespace-nowrap flex-shrink-0 ${activeTab === 'all' ? 'bg-blue-600 text-white' : isDarkMode ? 'bg-slate-900 border border-slate-800 text-slate-400' : 'bg-white border border-slate-200 text-slate-700'}`}>ทั้งหมด (25)</button>
+              <button onClick={() => setActiveTab('monthly')} className={`text-xs px-3.5 py-2 rounded-xl font-bold whitespace-nowrap flex-shrink-0 ${activeTab === 'monthly' ? 'bg-blue-600 text-white' : isDarkMode ? 'bg-slate-900 border border-slate-800 text-slate-400' : 'bg-white border border-slate-200 text-slate-700'}`}>💊 ยาและสารน้ำประจำเดือน</button>
+              <button onClick={() => setActiveTab('highrisk')} className={`text-xs px-3.5 py-2 rounded-xl font-bold whitespace-nowrap flex-shrink-0 ${activeTab === 'highrisk' ? 'bg-blue-600 text-white' : isDarkMode ? 'bg-slate-900 border border-slate-800 text-slate-400' : 'bg-white border border-slate-200 text-slate-700'}`}>🚨 ยาความเสี่ยงสูง/กู้ชีพ</button>
             </div>
 
             {/* รายการยา คมชัด สว่าง อ่านออก 100% */}
@@ -198,8 +199,8 @@ export default function AnesthesiaCareApp() {
       </div>
 
       {/* เมนูล่างพร้อมปุ่มสแกนสีฟ้า Facebook Blue เรืองแสงสวยงามตรงกลาง */}
-      <div className={`fixed bottom-0 left-0 right-0 z-50 px-6 py-2.5 flex justify-between items-center border-t backdrop-blur-xl ${isDarkMode ? 'bg-[#06090E]/95 border-slate-800 text-white' : 'bg-white/95 border-slate-200 text-slate-800'}`}>
-        <button onClick={() => setSelectedCategory(null)} className="flex flex-col items-center text-[#1877F2] font-bold">
+      <div className={`fixed bottom-0 left-0 right-0 z-50 px-6 py-2.5 flex justify-between items-center border-t ${isDarkMode ? 'bg-[#06090E] border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-800'}`}>
+        <button onClick={() => setSelectedCategory(null)} className="flex flex-col items-center text-blue-600 font-bold">
           <span className="text-lg">🏠</span>
           <span className="text-[10px]">หน้าหลัก</span>
         </button>
@@ -207,7 +208,7 @@ export default function AnesthesiaCareApp() {
           <span className="text-lg">📊</span>
           <span className="text-[10px]">รายงาน</span>
         </button>
-        <button className="flex flex-col items-center justify-center w-14 h-14 bg-gradient-to-br from-[#1877F2] to-cyan-500 text-white rounded-full -mt-7 shadow-lg shadow-blue-500/50 ring-4 ring-blue-500/20 active:scale-95 transition">
+        <button className="flex flex-col items-center justify-center w-14 h-14 bg-gradient-to-br from-blue-600 to-cyan-500 text-white rounded-full -mt-7 shadow-lg shadow-blue-500/50 ring-4 ring-blue-500/20 active:scale-95 transition">
           <span className="text-lg font-mono font-black leading-none">|||||</span>
           <span className="text-[9px] font-extrabold mt-0.5">สแกน</span>
         </button>

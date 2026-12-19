@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { categoryCovers } from '../assets/categoryCovers';
 const operatingRoomBg = categoryCovers.operatingRoom;
 
@@ -7,7 +7,6 @@ interface Particle {
   y: number;
   radius: number;
   baseAlpha: number;
-  alpha: number;
   vx: number;
   vy: number;
   pulseSpeed: number;
@@ -15,21 +14,31 @@ interface Particle {
   isBokeh: boolean;
 }
 
-export const ParallaxBackground: React.FC = () => {
-  const [scrollY, setScrollY] = useState(0);
+export const ParallaxBackground: React.FC = React.memo(() => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bgLayerRef = useRef<HTMLDivElement | null>(null);
+  const glowLayerRef = useRef<HTMLDivElement | null>(null);
 
-  // 1. Scroll-linked Parallax 60fps tracking
+  // 1. Direct GPU-only DOM Parallax tracking (Zero React re-renders during scroll)
   useEffect(() => {
     let ticking = false;
 
+    const updateTransforms = () => {
+      const y = window.scrollY;
+      const parallaxOffset = y * 0.16;
+      if (bgLayerRef.current) {
+        bgLayerRef.current.style.transform = `translate3d(0, ${-parallaxOffset}px, 0) scale(1.04)`;
+      }
+      if (glowLayerRef.current) {
+        glowLayerRef.current.style.transform = `translate3d(0, ${parallaxOffset * 0.3}px, 0)`;
+      }
+      ticking = false;
+    };
+
     const handleScroll = () => {
       if (!ticking) {
-        window.requestAnimationFrame(() => {
-          setScrollY(window.scrollY);
-          ticking = false;
-        });
         ticking = true;
+        window.requestAnimationFrame(updateTransforms);
       }
     };
 
@@ -37,7 +46,7 @@ export const ParallaxBackground: React.FC = () => {
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  // 2. Sterile OR Suite Floating Dust & Light Bokeh Particles
+  // 2. Sterile OR Suite Floating Dust & Light Bokeh Particles (zero shadowBlur / gradient thrashing)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -54,43 +63,35 @@ export const ParallaxBackground: React.FC = () => {
       width = canvas.width = window.innerWidth;
       height = canvas.height = window.innerHeight;
     };
-    window.addEventListener('resize', handleResize);
+    window.addEventListener('resize', handleResize, { passive: true });
 
-    // Generate sterile floating dust & ambient light bokeh
-    const particleCount = Math.min(Math.floor(width / 32), 48);
+    const particleCount = Math.min(Math.floor(width / 42), 32);
     const particles: Particle[] = [];
 
     for (let i = 0; i < particleCount; i++) {
-      const isBokeh = Math.random() < 0.22; // ~22% larger soft bokeh circles
+      const isBokeh = Math.random() < 0.22;
       particles.push({
         x: Math.random() * width,
         y: Math.random() * height,
         radius: isBokeh ? Math.random() * 8 + 6 : Math.random() * 2 + 1.2,
-        baseAlpha: isBokeh ? Math.random() * 0.14 + 0.06 : Math.random() * 0.35 + 0.15,
-        alpha: 0.2,
-        vx: (Math.random() - 0.45) * 0.25,
-        vy: -Math.random() * 0.35 - 0.08, // gentle upward floating drift
-        pulseSpeed: Math.random() * 0.02 + 0.01,
+        baseAlpha: isBokeh ? Math.random() * 0.12 + 0.05 : Math.random() * 0.3 + 0.12,
+        vx: (Math.random() - 0.45) * 0.22,
+        vy: -Math.random() * 0.3 - 0.06,
+        pulseSpeed: Math.random() * 0.018 + 0.008,
         pulsePhase: Math.random() * Math.PI * 2,
         isBokeh,
       });
     }
 
-    let lastTime = performance.now();
-
-    const render = (time: number) => {
-      const dt = Math.min((time - lastTime) / 1000, 0.1);
-      lastTime = time;
-
+    const render = () => {
       ctx.clearRect(0, 0, width, height);
 
-      particles.forEach((p) => {
-        // Organic Brownian motion & upward drift
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
         p.pulsePhase += p.pulseSpeed;
-        p.x += p.vx + Math.sin(p.pulsePhase * 0.8) * 0.18;
+        p.x += p.vx + Math.sin(p.pulsePhase * 0.8) * 0.15;
         p.y += p.vy;
 
-        // Wrap around boundaries
         if (p.y < -30) {
           p.y = height + 20;
           p.x = Math.random() * width;
@@ -98,30 +99,15 @@ export const ParallaxBackground: React.FC = () => {
         if (p.x < -30) p.x = width + 20;
         if (p.x > width + 30) p.x = -20;
 
-        // Pulsing luminosity simulating surgical light reflection
         const currentAlpha = p.baseAlpha * (0.8 + 0.3 * Math.sin(p.pulsePhase));
 
-        ctx.save();
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-
-        if (p.isBokeh) {
-          // Soft lens bokeh circle
-          const gradient = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.radius);
-          gradient.addColorStop(0, `rgba(24, 119, 242, ${currentAlpha * 0.9})`); // Subtle Facebook Blue tint
-          gradient.addColorStop(0.5, `rgba(255, 255, 255, ${currentAlpha * 0.6})`);
-          gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
-          ctx.fillStyle = gradient;
-        } else {
-          // Delicate sterile dust speck
-          ctx.fillStyle = `rgba(255, 255, 255, ${currentAlpha})`;
-          ctx.shadowBlur = 6;
-          ctx.shadowColor = `rgba(180, 215, 255, ${currentAlpha * 0.8})`;
-        }
-
+        ctx.fillStyle = p.isBokeh
+          ? `rgba(24, 119, 242, ${currentAlpha * 0.65})`
+          : `rgba(255, 255, 255, ${currentAlpha})`;
         ctx.fill();
-        ctx.restore();
-      });
+      }
 
       animationFrameId = requestAnimationFrame(render);
     };
@@ -134,37 +120,31 @@ export const ParallaxBackground: React.FC = () => {
     };
   }, []);
 
-  // Parallax offset: moves slower than foreground for natural 3D depth
-  const parallaxOffset = scrollY * 0.16;
-
   return (
     <div
       aria-hidden="true"
       className="fixed inset-0 pointer-events-none z-0 overflow-hidden"
-      style={{ minHeight: '100vh', width: '100vw' }}
+      style={{ minHeight: '100dvh', width: '100vw' }}
     >
-      {/* 1. Clean Operating Room Suite with Subtle Parallax Transform */}
+      {/* 1. Clean Operating Room Suite with GPU Parallax Transform */}
       <div
+        ref={bgLayerRef}
         className="absolute inset-0 w-full h-[125%] -top-[10%]"
         style={{
           backgroundImage: `url(${operatingRoomBg})`,
           backgroundPosition: 'center 35%',
           backgroundSize: 'cover',
           backgroundRepeat: 'no-repeat',
-          transform: `translate3d(0, ${-parallaxOffset}px, 0) scale(1.04)`,
+          transform: 'translate3d(0, 0px, 0) scale(1.04)',
           willChange: 'transform',
-          transition: 'transform 0.1s cubic-bezier(0.2, 0.9, 0.3, 1)',
-          filter: 'brightness(1.02) saturate(0.85) contrast(0.98)',
         }}
       />
 
-      {/* 2. Facebook Minimal Clean Light-Gray Overlay (#F0F2F5 with 88-92% opacity) */}
+      {/* 2. Crisp Light-Gray Overlay (no expensive full-viewport backdrop-blur) */}
       <div
         className="absolute inset-0"
         style={{
-          background: 'linear-gradient(180deg, rgba(240, 242, 245, 0.88) 0%, rgba(240, 242, 245, 0.93) 100%)',
-          backdropFilter: 'blur(3px)',
-          WebkitBackdropFilter: 'blur(3px)',
+          background: 'linear-gradient(180deg, rgba(240, 242, 245, 0.90) 0%, rgba(240, 242, 245, 0.95) 100%)',
         }}
       />
 
@@ -177,13 +157,14 @@ export const ParallaxBackground: React.FC = () => {
 
       {/* 4. Ambient Facebook Blue Light Glow at Top Right */}
       <div
-        className="absolute -top-32 right-1/4 w-[500px] h-[500px] rounded-full blur-3xl opacity-10 pointer-events-none"
+        ref={glowLayerRef}
+        className="absolute -top-32 right-1/4 w-[500px] h-[500px] rounded-full opacity-10 pointer-events-none"
         style={{
-          backgroundColor: '#1877F2',
-          transform: `translate3d(0, ${parallaxOffset * 0.3}px, 0)`,
+          background: 'radial-gradient(circle, rgba(24, 119, 242, 0.7) 0%, rgba(24, 119, 242, 0) 70%)',
+          transform: 'translate3d(0, 0px, 0)',
           willChange: 'transform',
         }}
       />
     </div>
   );
-};
+});

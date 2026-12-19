@@ -2,6 +2,7 @@ import React from 'react';
 import { DrugItem, DrugCategory } from '../types';
 import { formatAcquiredDate, formatThaiDate } from './OfficialReportModal';
 import { Calendar, User as UserIcon, Tag } from 'lucide-react';
+import { escapeHtml } from '../utils/safeUtils';
 
 export function getMonthAndYearThai(dateStr?: string): { month: string; year: string } {
   const thaiMonths = [
@@ -147,7 +148,7 @@ export const DrugInventoryReportPreview: React.FC<DrugInventoryReportPreviewProp
         <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-200 flex-wrap gap-2 text-xs">
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="font-bold text-slate-700 mr-1 flex items-center gap-1">
-              <Tag className="w-3.5 h-3.5 text-blue-600" />
+              <Tag className="w-3.5 h-3.5 text-neutral-700" />
               หมวดหมู่ยา:
             </span>
             <button
@@ -155,8 +156,8 @@ export const DrugInventoryReportPreview: React.FC<DrugInventoryReportPreviewProp
               onClick={() => onSubCategoryChange('monthly')}
               className={`px-3 py-1 rounded-md font-semibold transition cursor-pointer ${
                 subCategory === 'monthly'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                  ? 'bg-neutral-900 text-white shadow-xs'
+                  : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-700'
               }`}
             >
               💊 ยาในคลัง (รายเดือน)
@@ -166,8 +167,8 @@ export const DrugInventoryReportPreview: React.FC<DrugInventoryReportPreviewProp
               onClick={() => onSubCategoryChange('quarterly')}
               className={`px-3 py-1 rounded-md font-semibold transition cursor-pointer ${
                 subCategory === 'quarterly'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                  ? 'bg-neutral-900 text-white shadow-xs'
+                  : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-700'
               }`}
             >
               📦 ยาเบิกทุก 3 เดือน
@@ -177,8 +178,8 @@ export const DrugInventoryReportPreview: React.FC<DrugInventoryReportPreviewProp
               onClick={() => onSubCategoryChange('adhoc')}
               className={`px-3 py-1 rounded-md font-semibold transition cursor-pointer ${
                 subCategory === 'adhoc'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                  ? 'bg-neutral-900 text-white shadow-xs'
+                  : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-700'
               }`}
             >
               ⚡ ยาเบิกเป็นครั้งๆ
@@ -188,8 +189,8 @@ export const DrugInventoryReportPreview: React.FC<DrugInventoryReportPreviewProp
               onClick={() => onSubCategoryChange('all')}
               className={`px-3 py-1 rounded-md font-semibold transition cursor-pointer ${
                 subCategory === 'all'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                  ? 'bg-neutral-900 text-white shadow-xs'
+                  : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-700'
               }`}
             >
               📑 ทั้งหมด ({drugs.length})
@@ -217,29 +218,29 @@ export const DrugInventoryReportPreview: React.FC<DrugInventoryReportPreviewProp
       )}
 
       {/* 1. Header Layout */}
-      <div className="text-center mb-2" style={{ backgroundColor: '#ffffff !important', background: '#ffffff !important', overflow: 'visible', textAlign: 'center', width: '100%', margin: '0 auto 6px auto' }}>
-        <h2 className="text-2xl font-bold tracking-wide" style={{ fontSize: '18pt', color: '#000000 !important', lineHeight: '1.4', overflow: 'visible', fontWeight: 'bold' }}>
+      <div className="text-center mb-2" style={{ backgroundColor: '#ffffff', background: '#ffffff', overflow: 'visible', textAlign: 'center', width: '100%', margin: '0 auto 6px auto' }}>
+        <h2 className="text-2xl font-bold tracking-wide" style={{ fontSize: '18pt', color: '#000000', lineHeight: '1.4', overflow: 'visible', fontWeight: 'bold' }}>
           {mainHeading}
         </h2>
         {headerNote && (
-          <p className="text-sm font-semibold mt-0.5" style={{ fontSize: '11pt', color: '#b45309 !important', lineHeight: '1.4', overflow: 'visible' }}>
+          <p className="text-sm font-semibold mt-0.5" style={{ fontSize: '11pt', color: '#b45309', lineHeight: '1.4', overflow: 'visible' }}>
             {headerNote}
           </p>
         )}
       </div>
 
-      <div className="flex justify-between items-center text-sm font-medium mb-3" style={{ fontSize: '12px', color: '#000000 !important', backgroundColor: '#ffffff !important', background: '#ffffff !important', overflow: 'visible', display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', marginBottom: '10px' }}>
+      <div className="flex justify-between items-center text-sm font-medium mb-3" style={{ fontSize: '12px', color: '#000000', backgroundColor: '#ffffff', background: '#ffffff', overflow: 'visible', display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', marginBottom: '10px' }}>
         <div>
-          <span className="font-semibold" style={{ color: '#000000 !important', lineHeight: '1.4' }}>{clinicName}</span>
+          <span className="font-semibold" style={{ color: '#000000', lineHeight: '1.4' }}>{clinicName}</span>
         </div>
         <div className="flex items-center gap-4" style={{ display: 'flex', gap: '24px' }}>
-          <span className="flex items-center gap-1" style={{ color: '#000000 !important', lineHeight: '1.4' }}>
-            <Calendar className="w-4 h-4" style={{ color: '#000000 !important' }} />
+          <span className="flex items-center gap-1" style={{ color: '#000000', lineHeight: '1.4' }}>
+            <Calendar className="w-4 h-4" style={{ color: '#000000' }} />
             วัน, เดือน, ปี ที่สำรวจ: {formatThaiDate(surveyDate)}
           </span>
           {inspector && (
-            <span className="flex items-center gap-1 font-medium" style={{ color: '#000000 !important', lineHeight: '1.4' }}>
-              <UserIcon className="w-4 h-4" style={{ color: '#000000 !important' }} />
+            <span className="flex items-center gap-1 font-medium" style={{ color: '#000000', lineHeight: '1.4' }}>
+              <UserIcon className="w-4 h-4" style={{ color: '#000000' }} />
               ผู้ตรวจ: {inspector}
             </span>
           )}
@@ -256,66 +257,66 @@ export const DrugInventoryReportPreview: React.FC<DrugInventoryReportPreviewProp
           borderCollapse: 'collapse',
           fontSize: '11px',
           lineHeight: '1.4',
-          color: '#000000 !important',
-          backgroundColor: '#ffffff !important',
+          color: '#000000',
+          backgroundColor: '#ffffff',
           margin: '0 auto'
         }}
       >
         <thead>
-          <tr className="font-bold text-center" style={{ fontSize: '10.5pt', backgroundColor: '#f1f5f9 !important', color: '#000000 !important' }}>
+          <tr className="font-bold text-center" style={{ fontSize: '10.5pt', backgroundColor: '#f1f5f9', color: '#000000' }}>
             {/* Col 1: ชนิดยา/สารน้ำ */}
             <th
               className="border border-slate-400"
-              style={{ width: '24%', textAlign: 'center', paddingLeft: '8px', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+              style={{ width: '24%', textAlign: 'center', paddingLeft: '8px', lineHeight: '1.4', padding: '6px 4px' }}
             >
               ชนิดยา/สารน้ำ
             </th>
             {/* Col 2: คงเหลือ */}
             <th
               className="border border-slate-400"
-              style={{ width: '9%', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 3px !important' }}
+              style={{ width: '9%', textAlign: 'center', lineHeight: '1.4', padding: '6px 3px' }}
             >
               คงเหลือ
             </th>
             {/* Col 3: วันที่รับ */}
             <th
               className="border border-slate-400"
-              style={{ width: '11%', textAlign: 'center', whiteSpace: 'nowrap', lineHeight: '1.4 !important', padding: '6px 3px !important' }}
+              style={{ width: '11%', textAlign: 'center', whiteSpace: 'nowrap', lineHeight: '1.4', padding: '6px 3px' }}
             >
               วันที่รับ
             </th>
             {/* Col 4: จำนวนที่รับ */}
             <th
               className="border border-slate-400"
-              style={{ width: '10%', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 3px !important' }}
+              style={{ width: '10%', textAlign: 'center', lineHeight: '1.4', padding: '6px 3px' }}
             >
               จำนวนที่รับ
             </th>
             {/* Col 5: รวม */}
             <th
               className="border border-slate-400"
-              style={{ width: '8%', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 3px !important' }}
+              style={{ width: '8%', textAlign: 'center', lineHeight: '1.4', padding: '6px 3px' }}
             >
               รวม
             </th>
             {/* Col 6: ยอดต่ำสุด */}
             <th
               className="border border-slate-400"
-              style={{ width: '9%', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 3px !important' }}
+              style={{ width: '9%', textAlign: 'center', lineHeight: '1.4', padding: '6px 3px' }}
             >
               ยอดต่ำสุด
             </th>
             {/* Col 7: เบิกครั้งละ */}
             <th
               className="border border-slate-400"
-              style={{ width: '10%', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 3px !important' }}
+              style={{ width: '10%', textAlign: 'center', lineHeight: '1.4', padding: '6px 3px' }}
             >
               เบิกครั้งละ
             </th>
             {/* Col 8: หมายเหตุ */}
             <th
               className="border border-slate-400"
-              style={{ width: '19%', textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+              style={{ width: '19%', textAlign: 'center', lineHeight: '1.4', padding: '6px 4px' }}
             >
               หมายเหตุ
             </th>
@@ -348,56 +349,56 @@ export const DrugInventoryReportPreview: React.FC<DrugInventoryReportPreviewProp
                   {/* Col 1: ชนิดยา/สารน้ำ (ชิดซ้าย, padding-left: 8px) */}
                   <td
                     className="border border-slate-300"
-                    style={{ textAlign: 'left', paddingLeft: '10px', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+                    style={{ textAlign: 'left', paddingLeft: '10px', lineHeight: '1.4', padding: '6px 4px' }}
                   >
                     {d.name || '-'}
                   </td>
                   {/* Col 2: คงเหลือ (ตรงกลาง) */}
                   <td
                     className="border border-slate-300"
-                    style={{ textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+                    style={{ textAlign: 'center', lineHeight: '1.4', padding: '6px 4px' }}
                   >
                     {d.remaining !== undefined && d.remaining !== null ? d.remaining : '-'}
                   </td>
                   {/* Col 3: วันที่รับ (ตรงกลาง, nowrap) */}
                   <td
                     className="border border-slate-300"
-                    style={{ textAlign: 'center', whiteSpace: 'nowrap', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+                    style={{ textAlign: 'center', whiteSpace: 'nowrap', lineHeight: '1.4', padding: '6px 4px' }}
                   >
                     {formatAcquiredDate(d.receivedDate)}
                   </td>
                   {/* Col 4: จำนวนที่รับ (ตรงกลาง) */}
                   <td
                     className="border border-slate-300"
-                    style={{ textAlign: 'center', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+                    style={{ textAlign: 'center', lineHeight: '1.4', padding: '6px 4px' }}
                   >
                     {d.receivedQty !== undefined && d.receivedQty !== null ? d.receivedQty : '-'}
                   </td>
                   {/* Col 5: รวม (ตรงกลาง, ยอดรวมคำนวณอัตโนมัติ) */}
                   <td
                     className="border border-slate-300"
-                    style={{ textAlign: 'center', fontWeight: 'bold', color: '#1d4ed8', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+                    style={{ textAlign: 'center', fontWeight: 'bold', color: '#1d4ed8', lineHeight: '1.4', padding: '6px 4px' }}
                   >
                     {totalVal}
                   </td>
                   {/* Col 6: ยอดต่ำสุด (ตรงกลาง) */}
                   <td
                     className="border border-slate-300"
-                    style={{ textAlign: 'center', color: '#334155', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+                    style={{ textAlign: 'center', color: '#334155', lineHeight: '1.4', padding: '6px 4px' }}
                   >
                     {d.minStock !== undefined && d.minStock !== null ? d.minStock : '-'}
                   </td>
                   {/* Col 7: เบิกครั้งละ (ตรงกลาง) */}
                   <td
                     className="border border-slate-300"
-                    style={{ textAlign: 'center', color: '#334155', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+                    style={{ textAlign: 'center', color: '#334155', lineHeight: '1.4', padding: '6px 4px' }}
                   >
                     {d.batchRequest || '-'}
                   </td>
                   {/* Col 8: หมายเหตุ (ชิดซ้าย) */}
                   <td
                     className="border border-slate-300"
-                    style={{ textAlign: 'left', paddingLeft: '8px', fontSize: '11pt', lineHeight: '1.4 !important', padding: '6px 4px !important' }}
+                    style={{ textAlign: 'left', paddingLeft: '8px', fontSize: '11pt', lineHeight: '1.4', padding: '6px 4px' }}
                   >
                     {displayNote}
                   </td>
@@ -463,14 +464,14 @@ export function generateDrugPrintHtml(
 
       return `
         <tr>
-          <td style="text-align: left; padding-left: 8px; font-weight: normal;">${d.name || '-'}</td>
-          <td style="text-align: center;">${d.remaining !== undefined && d.remaining !== null ? d.remaining : '-'}</td>
-          <td style="text-align: center; white-space: nowrap;">${formatAcquiredDate(d.receivedDate)}</td>
-          <td style="text-align: center;">${d.receivedQty !== undefined && d.receivedQty !== null ? d.receivedQty : '-'}</td>
-          <td style="text-align: center; font-weight: bold;">${totalVal}</td>
-          <td style="text-align: center;">${d.minStock !== undefined && d.minStock !== null ? d.minStock : '-'}</td>
-          <td style="text-align: center;">${d.batchRequest || '-'}</td>
-          <td style="text-align: left; padding-left: 8px;">${displayNote}</td>
+          <td style="text-align: left; padding-left: 8px; font-weight: normal;">${escapeHtml(d.name || '-')}</td>
+          <td style="text-align: center;">${escapeHtml(d.remaining !== undefined && d.remaining !== null ? d.remaining : '-')}</td>
+          <td style="text-align: center; white-space: nowrap;">${escapeHtml(formatAcquiredDate(d.receivedDate))}</td>
+          <td style="text-align: center;">${escapeHtml(d.receivedQty !== undefined && d.receivedQty !== null ? d.receivedQty : '-')}</td>
+          <td style="text-align: center; font-weight: bold;">${escapeHtml(totalVal)}</td>
+          <td style="text-align: center;">${escapeHtml(d.minStock !== undefined && d.minStock !== null ? d.minStock : '-')}</td>
+          <td style="text-align: center;">${escapeHtml(d.batchRequest || '-')}</td>
+          <td style="text-align: left; padding-left: 8px;">${escapeHtml(displayNote)}</td>
         </tr>
       `;
     })
@@ -481,7 +482,7 @@ export function generateDrugPrintHtml(
     <html>
       <head>
         <meta charset="utf-8" />
-        <title>${mainHeading} - ${clinicName}</title>
+        <title>${escapeHtml(mainHeading)} - ${escapeHtml(clinicName)}</title>
         <style>
           @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;600;700&display=swap');
 
@@ -581,16 +582,16 @@ export function generateDrugPrintHtml(
       </head>
       <body>
         <div class="title-area">
-          <h2>${mainHeading}</h2>
-          ${headerNote ? `<p class="header-note">${headerNote}</p>` : ''}
+          <h2>${escapeHtml(mainHeading)}</h2>
+          ${headerNote ? `<p class="header-note">${escapeHtml(headerNote)}</p>` : ''}
         </div>
         <div class="meta-header">
           <div>
-            <span>${clinicName}</span>
+            <span>${escapeHtml(clinicName)}</span>
           </div>
           <div>
-            <span>วัน, เดือน, ปี ที่สำรวจ: ${formatThaiDate(date)}</span>
-            ${inspector ? `<span style="margin-left: 18px;">ผู้ตรวจ: <strong>${inspector}</strong></span>` : ''}
+            <span>วัน, เดือน, ปี ที่สำรวจ: ${escapeHtml(formatThaiDate(date))}</span>
+            ${inspector ? `<span style="margin-left: 18px;">ผู้ตรวจ: <strong>${escapeHtml(inspector)}</strong></span>` : ''}
           </div>
         </div>
         <table>
@@ -610,6 +611,10 @@ export function generateDrugPrintHtml(
             ${rowsHtml || '<tr><td colspan="8" style="text-align:center; padding: 20px;">ไม่มีข้อมูลรายการยา</td></tr>'}
           </tbody>
         </table>
+        <div style="margin-top: 8px; display: flex; justify-content: space-between; font-size: 9pt; color: #475569;">
+          <span>พิมพ์เอกสารเมื่อ: ${escapeHtml(new Date().toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }))}</span>
+          <span>ผู้พิมพ์/ผู้ตรวจ: ${escapeHtml(inspector || '-')}</span>
+        </div>
       </body>
     </html>
   `;

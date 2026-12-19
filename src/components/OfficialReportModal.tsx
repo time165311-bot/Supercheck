@@ -41,6 +41,7 @@ import {
   sortItemsNaturally
 } from '../utils/itemUtils';
 import { useDataContext } from '../context/DataContext';
+import { getWednesdaysInfoForMonth } from '../utils/wednesdayUtils';
 
 export interface OfficialReportItemRow {
   no?: string | number;
@@ -197,13 +198,13 @@ export interface SubExpItem {
   isRed: boolean;
 }
 
-export function parseSubExpItems(expVal?: string | null): SubExpItem[] {
+export function parseSubExpItems(
+  expVal?: string | null,
+  expiryAlertDays: number = 90
+): SubExpItem[] {
   if (!expVal) return [];
   const str = String(expVal).trim();
   if (!str || str === '-' || str === 'null' || str === 'undefined') return [];
-
-  const currentYearAD = getBangkokYearCE();
-  const currentYearBE = currentYearAD + 543;
 
   const parts = str.includes(',') ? str.split(',') : [str];
   const items: SubExpItem[] = [];
@@ -235,7 +236,7 @@ export function parseSubExpItems(expVal?: string | null): SubExpItem[] {
     const formattedDate = formatAcquiredDate(datePart);
 
     let isRed = false;
-    let yearAD: number | null = null;
+    let parsedDate: Date | null = null;
 
     const isoMatch = datePart.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
     const dmyMatch = datePart.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
@@ -243,24 +244,34 @@ export function parseSubExpItems(expVal?: string | null): SubExpItem[] {
 
     if (isoMatch) {
       let y = parseInt(isoMatch[1], 10);
-      yearAD = y > 2400 ? y - 543 : y;
+      const yAD = y > 2400 ? y - 543 : y;
+      const m = parseInt(isoMatch[2], 10) - 1;
+      const d = parseInt(isoMatch[3], 10);
+      parsedDate = new Date(yAD, m, d);
     } else if (dmyMatch) {
       let y = parseInt(dmyMatch[3], 10);
-      yearAD = y > 2400 ? y - 543 : y;
+      const yAD = y > 2400 ? y - 543 : y;
+      const m = parseInt(dmyMatch[2], 10) - 1;
+      const d = parseInt(dmyMatch[1], 10);
+      parsedDate = new Date(yAD, m, d);
     } else if (fmtDmyMatch) {
       let y = parseInt(fmtDmyMatch[3], 10);
-      yearAD = y > 2400 ? y - 543 : y;
+      const yAD = y > 2400 ? y - 543 : y;
+      const m = parseInt(fmtDmyMatch[2], 10) - 1;
+      const d = parseInt(fmtDmyMatch[1], 10);
+      parsedDate = new Date(yAD, m, d);
     }
 
-    if (yearAD !== null) {
-      // RED ONLY for current year (<= 2026 / 2569) or expired
-      if (yearAD <= currentYearAD) {
+    if (parsedDate && !isNaN(parsedDate.getTime())) {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const diffDays = Math.ceil((parsedDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+      const alertThreshold = Number.isFinite(expiryAlertDays) && expiryAlertDays > 0 ? expiryAlertDays : 90;
+      if (diffDays <= alertThreshold) {
         isRed = true;
       }
-    } else {
-      if (trimmed.includes(String(currentYearAD)) || trimmed.includes(String(currentYearBE))) {
-        isRed = true;
-      }
+    } else if (trimmed.includes('หมดอายุ')) {
+      isRed = true;
     }
 
     items.push({
@@ -274,8 +285,11 @@ export function parseSubExpItems(expVal?: string | null): SubExpItem[] {
   return items;
 }
 
-export function isCurrentYearExp(expVal?: string | null): boolean {
-  const items = parseSubExpItems(expVal);
+export function isCurrentYearExp(
+  expVal?: string | null,
+  expiryAlertDays: number = 90
+): boolean {
+  const items = parseSubExpItems(expVal, expiryAlertDays);
   return items.some((i) => i.isRed);
 }
 
@@ -285,20 +299,18 @@ export function cleanQuantityUnit(valStr?: string | number): string {
   if (!str || str === '-') return '1';
 
   // [เงื่อนไขผ่อนปรน]: อนุญาตให้ใส่ "PSI" และรักษารูปแบบตัวเลขคั่นด้วย comma (สำหรับหลายชิ้น)
-  // ห้ามลบภาษาอังกฤษถ้าเป็น "PSI" หรือหน่วยวัดแรงดัน
   const isPsi = /psi/i.test(str);
-  
+
   if (isPsi) {
-    // Keep numbers and PSI, remove Thai
     str = str.replace(/[ก-๙]+/g, '').trim();
     return str;
   }
 
-  // Strip all Thai characters, English letters (except PSI handled above), and units
-  str = str.replace(/[ก-๙a-zA-RT-Z]+/g, '').trim(); // Keep 'S' for PSI check above or just strip all except numbers and common separators
+  // Strip all Thai characters and English unit letters (including 'S' so SET/SYR/SIZE do not leak)
+  str = str.replace(/[ก-๙a-zA-Z]+/g, '').trim();
   str = str.replace(/[()]/g, '').trim();
   str = str.replace(/\s+/g, ' ').trim();
-  
+
   if (/^\d+\s+\d+$/.test(str)) {
     str = str.replace(/\s+/g, ', ');
   }
@@ -735,14 +747,14 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   }, [initialCategory, initialDrugSubCategory, initialWeek, initialWeekDates, initialRoundId, isOpen]);
 
   const resolvedDrugs: DrugItem[] = useMemo(() => {
-    if (propDrugs && propDrugs.length > 0) return propDrugs;
+    if (Array.isArray(propDrugs)) return propDrugs;
     try {
       const saved = localStorage.getItem('anesthesia_drug_inventory');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
-    } catch (e) {
+    } catch {
       // ignore
     }
     return INITIAL_DRUGS_DATA;
@@ -966,7 +978,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     if (selectedCategory === 'drug') {
       return (
         <div className="space-y-4">
-          <div className="flex items-center justify-between mb-4 border-b pb-3 no-print flex-wrap gap-2">
+          <div className="flex items-center justify-between mb-4 border-b border-slate-200 pb-3 no-print flex-wrap gap-2">
             <div className="flex gap-1.5 flex-wrap">
               {['all', 'monthly', 'quarterly', 'adhoc'].map((sub) => (
                 <button
@@ -976,7 +988,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                   className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                     drugSubCategory === sub
                       ? 'bg-slate-800 text-white'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   }`}
                 >
                   {sub === 'all'
@@ -994,7 +1006,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
               value={drugHeaderNote}
               onChange={(e) => setDrugHeaderNote(e.target.value)}
               placeholder="หมายเหตุท้ายชื่อรายงาน..."
-              className="text-xs border border-slate-300 px-2.5 py-1 rounded-lg outline-none"
+              className="text-xs border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 px-2.5 py-1 rounded-lg outline-none"
             />
           </div>
           <DrugInventoryReportPreview
@@ -1024,6 +1036,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           activeWeek={activeWeek}
           currentUser={resolvedPreviewUser}
           isBlankForm={isBlankForm}
+          expiryAlertDays={wardAppRules?.expiryAlertDays || 90}
         />
       );
     }
@@ -1107,6 +1120,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         weekDates: selectedRecord ? selectedRecord.weekDates : weekDates,
         activeWeek: selectedRecord ? (Object.keys(selectedRecord.rows[0]?.weekVals || {}).map(Number)[0] || 1) : activeWeek,
         isBlankForm: isBlankForm,
+        expiryAlertDays: wardAppRules?.expiryAlertDays || 90,
       });
     } else {
       printHtml = generateEquipmentPrintHtml(activeItems, printOptions);
@@ -1308,8 +1322,12 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       const dateFormatted = `${day}${month}${thaiYear}`;
 
       if (selectedCategory === 'drug') {
-        const catCode = drugSubCategory === 'quarterly' ? '3เดือน' : drugSubCategory === 'adhoc' ? 'ครั้งคราว' : 'เดือน';
+        const catCode = drugSubCategory === 'quarterly' ? '3เดือน' : drugSubCategory === 'adhoc' ? 'ครั้งคราว' : drugSubCategory === 'all' ? 'ทั้งหมด' : 'เดือน';
         const uniqueSheet = `คลังยา_${catCode}_${dateFormatted}`;
+        const displayedDrugs = drugSubCategory === 'all'
+          ? resolvedDrugs
+          : resolvedDrugs.filter((d) => d.category === drugSubCategory);
+
         await sendInspectionToGas(apiUrl, {
           reportKey: currentReportKey,
           type: 'drug',
@@ -1317,37 +1335,204 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           sheet: 'คลังยาและสารน้ำ',
           sheetName: uniqueSheet,
           title: mainDocHeading,
+          clinicName: cleanClinicName,
+          headerNote: drugHeaderNote || '',
           date: displayDate,
+          fontFamily: 'TH Sarabun PSK',
           who: displayInspector || currentUser?.name || 'ผู้ดูแลระบบ',
+          inspectorPos: inspectorPosInput || currentUser?.position || 'พยาบาลวิสัญญี',
           user: currentUser?.username || 'user',
-          rows: resolvedDrugs.map((d) => ({
-            name: d.name,
-            remaining: d.remaining,
-            receivedDate: d.receivedDate,
-            receivedQty: d.receivedQty,
-            totalQty: Number(d.remaining || 0) + Number(d.receivedQty || 0),
-            minStock: d.minStock,
-            batchRequest: d.batchRequest,
-            expDate: d.expDate,
-            note: d.note,
-          })),
+          rows: displayedDrugs.map((d) => {
+            const remainingVal = d.remaining !== undefined && d.remaining !== null ? Number(d.remaining) : 0;
+            const receivedQtyVal = d.receivedQty !== undefined && d.receivedQty !== null ? Number(d.receivedQty) : 0;
+            const expFormatted = d.expDate ? formatAcquiredDate(d.expDate) : '';
+            const noteParts: string[] = [];
+            if (expFormatted && expFormatted !== '-') {
+              noteParts.push(`Exp: ${expFormatted}`);
+            }
+            if (d.note && d.note.trim() !== '') {
+              noteParts.push(d.note.trim());
+            }
+            return {
+              name: d.name || '-',
+              remaining: d.remaining !== undefined && d.remaining !== null ? String(d.remaining) : '-',
+              receivedDate: formatAcquiredDate(d.receivedDate),
+              receivedQty: d.receivedQty !== undefined && d.receivedQty !== null ? String(d.receivedQty) : '-',
+              totalQty: remainingVal + receivedQtyVal,
+              minStock: d.minStock !== undefined && d.minStock !== null ? String(d.minStock) : '-',
+              batchRequest: d.batchRequest || '-',
+              expDate: expFormatted || '-',
+              note: noteParts.length > 0 ? noteParts.join(' | ') : '-',
+            };
+          }),
         });
       } else if (selectedCategory === 'bag' || selectedCategory === 'cart') {
         const uniqueSheet = selectedCategory === 'bag'
           ? `กระเป๋า_EMER_${dateFormatted}`
           : `รถ_EMER_${dateFormatted}`;
-        
-        // Group and Sort Naturally for Sheets
-        const groups: Record<string, OfficialReportItemRow[]> = {};
-        activeItems.forEach(item => {
-          const g = item.group || '-';
-          if (!groups[g]) groups[g] = [];
-          groups[g].push(item);
+
+        const wedInfo = getWednesdaysInfoForMonth(displayDate);
+        const totalWednesdays = isBlankForm ? 5 : wedInfo.totalWednesdays;
+        const weeksList = Array.from({ length: totalWednesdays }, (_, i) => i + 1);
+        const resolvedWeekDatesMap: { [w: number]: string } = {};
+        const effectiveWeekDates = selectedRecord ? (selectedRecord.weekDates || {}) : weekDates;
+        weeksList.forEach((w) => {
+          const defaultWd = wedInfo.dates[w] || '';
+          resolvedWeekDatesMap[w] = isBlankForm
+            ? '.../.../...'
+            : (effectiveWeekDates?.[w] || defaultWd || 'ว/ด/ป');
         });
-        
-        const sortedItems: OfficialReportItemRow[] = [];
-        Object.keys(groups).forEach(g => {
-          sortedItems.push(...sortItemsNaturally(groups[g]));
+        const { month, year } = getMonthAndYearThai(displayDate);
+        const expiryAlertDays = wardAppRules?.expiryAlertDays || 90;
+
+        // Deduplicate & Group Naturally exactly like EmergencyChecklistReportPreview
+        const seen = new Set<string>();
+        const cleanTypeItems = (activeItems || []).filter((item) => {
+          if (!item || !item.name) return false;
+          const codeUpper = String(item.code || '').toUpperCase();
+          const locLower = String(item.location || '').toLowerCase();
+          if (codeUpper.startsWith('DRUG-') || codeUpper.startsWith('EQ-') || locLower.startsWith('or ') || locLower.includes('คลังยา')) {
+            return false;
+          }
+          if (selectedCategory === 'bag' && locLower.includes('รถฉุกเฉิน')) {
+            return false;
+          }
+          const dedupeKey = `${item.group || ''}|${item.name}|${item.code || ''}`;
+          if (seen.has(dedupeKey)) return false;
+          seen.add(dedupeKey);
+          return true;
+        });
+
+        const groups: Record<string, OfficialReportItemRow[]> = {};
+        cleanTypeItems.forEach((item) => {
+          let gName = item.group;
+          if (!gName && item.location) {
+            const match = item.location.match(/\((.*?)\)/);
+            if (match) gName = match[1];
+          }
+          if (!gName) gName = 'เวชภัณฑ์และอุปกรณ์ทั่วไป';
+          if (!groups[gName]) groups[gName] = [];
+          groups[gName].push(item);
+        });
+
+        const sortedRows: any[] = [];
+        const inspectors1ByWeek: { [w: number]: string } = {};
+        const effectiveActiveWeek = activeWeek > totalWednesdays ? totalWednesdays : activeWeek;
+
+        Object.keys(groups).forEach((gName) => {
+          const groupRows = sortItemsNaturally(groups[gName]);
+          groupRows.forEach((item, idx) => {
+            const itemKey = `${item.name}|${item.code || ''}`;
+            const customRowVals = memoizedWeekItemValues[itemKey] || {};
+            const classification = getItemQuantityClassification({
+              name: item.name,
+              spec: item.spec,
+              qty: item.qty,
+              exp: item.exp,
+              checkType: item.checkType,
+              subItems: item.subItems,
+              subExps: item.subExps,
+              subItemQuantities: item.subItemQuantities,
+            });
+            const realCheckVal = formatRealQuantity(item.qty, item.name, item.spec, item.exp, item.subItemQuantities);
+            const isOk = item.res ? item.res.includes('ใช้งานได้') : false;
+            const isBad = item.res ? item.res.includes('ไม่ได้') || item.res.includes('ชำรุด') : false;
+            const isMiss = item.res ? item.res.includes('ไม่พบ') : false;
+            const isO2Tank = (item.name?.toLowerCase().includes('tank') || item.name?.includes('ถัง')) &&
+              (item.name?.toLowerCase().includes('o2') || item.name?.toLowerCase().includes('oxygen') || item.name?.includes('ออกซิเจน')) &&
+              !(item.name?.toLowerCase().includes('cannula') || item.name?.toLowerCase().includes('mask') || item.name?.includes('หน้ากาก') || item.name?.includes('สาย'));
+
+            const resolvedWeekVals: { [w: number]: string } = {};
+            weeksList.forEach((w) => {
+              let displayVal = '';
+              const customVal = customRowVals[w];
+              const itemWeekVal = item.weekVals?.[w];
+              const hasDefinedWeekVals =
+                item.weekVals !== undefined &&
+                Object.values(item.weekVals).some((v) => v !== undefined && String(v).trim() !== '');
+
+              if (isBlankForm) {
+                displayVal = '';
+              } else if (customVal !== undefined && String(customVal).trim() !== '') {
+                displayVal = String(customVal);
+              } else if (itemWeekVal !== undefined && String(itemWeekVal).trim() !== '') {
+                displayVal = String(itemWeekVal);
+              } else if (effectiveActiveWeek === w && item.weekVals === undefined && !hasDefinedWeekVals) {
+                if (item.val && item.val !== '✓') {
+                  displayVal = String(item.val);
+                } else if (isOk) {
+                  if (classification.isType1) {
+                    displayVal = String(classification.totalQty);
+                  } else if (item.subItemQuantities && item.subItemQuantities.length > 1) {
+                    displayVal = item.subItemQuantities.join(', ');
+                  } else {
+                    const targetVal = getRealTargetCheckValue(item as any);
+                    displayVal = String(realCheckVal || item.qty || targetVal);
+                  }
+                } else if (isBad) {
+                  displayVal = '✗';
+                } else if (isMiss) {
+                  displayVal = '?';
+                }
+              }
+
+              if (!isBlankForm && displayVal !== '' && displayVal !== '-' && displayVal !== '✗' && displayVal !== '?') {
+                if (classification.isType2) {
+                  const parts = displayVal.split(',').map((p) => p.trim());
+                  if (parts.length > 0 && parts.every((p) => p === '1' || p === '✓')) {
+                    displayVal = classification.subQuantities.join(', ');
+                  }
+                } else if (classification.isType1) {
+                  if (displayVal.includes(',')) {
+                    const parts = displayVal.split(',').map((p) => p.trim());
+                    const validCount = parts.filter((p) => p === '1' || p === '✓' || parseInt(p, 10) > 0).length;
+                    displayVal = String(validCount || classification.totalQty);
+                  } else if ((displayVal === '1' || displayVal === '✓') && isOk) {
+                    displayVal = String(classification.totalQty);
+                  }
+                }
+                if (isO2Tank && !displayVal.toLowerCase().includes('psi')) {
+                  displayVal = displayVal.split(',').map((p) => p.trim() + ' psi').join(', ');
+                }
+              }
+
+              if (!isBlankForm && displayVal && displayVal !== '-') {
+                inspectors1ByWeek[w] = displayInspector || currentUser?.name || '';
+              }
+              resolvedWeekVals[w] = isBlankForm ? '' : (displayVal || '-');
+            });
+
+            let expStr = item.exp || item.date || '';
+            if (item.subExps && item.subExps.length > 0 && (!expStr || !expStr.includes(','))) {
+              expStr = item.subExps
+                .map((s) => {
+                  const isNo = s.hasNoExp || !s.exp || s.exp === '-' || String(s.exp).toLowerCase() === 'no exp';
+                  const dateVal = isNo ? '-' : s.exp;
+                  return s.label ? `${s.label.trim()}: ${dateVal}` : dateVal;
+                })
+                .join(', ');
+            }
+            const parsedExps = parseSubExpItems(expStr, expiryAlertDays);
+            const expText = isBlankForm
+              ? '........................'
+              : isO2Tank
+              ? 'แรงดัน ≥ 500 psi'
+              : parsedExps.length > 0
+              ? parsedExps.map((sub) => (sub.label ? `${sub.label}: ${sub.formattedDate}` : sub.formattedDate)).join('\n')
+              : (formatAnyExpDisplayBE(expStr) || expStr || '-');
+            const expHasRed = !isBlankForm && !isO2Tank && parsedExps.some((sub) => sub.isRed);
+
+            sortedRows.push({
+              name: `${idx + 1}. ${sanitizeItemName(item.name)}`,
+              qty: (item as any).initialQtyText || item.unitText || (item.qty && String(item.qty).trim() ? String(item.qty).trim() : '1'),
+              exp: expText,
+              expHasRed,
+              group: stripEmojis(gName),
+              val: item.val || (isOk ? '✓' : '-'),
+              res: item.res,
+              weekVals: resolvedWeekVals,
+            });
+          });
         });
 
         await sendInspectionToGas(apiUrl, {
@@ -1356,26 +1541,25 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           sheet: selectedCategory === 'bag' ? 'กระเป๋า Emergency' : 'รถ Emergency',
           sheetName: uniqueSheet,
           title: mainDocHeading,
+          clinicName: cleanClinicName,
+          monthYear: isBlankForm ? '............................................ พ.ศ. ............' : `${month} พ.ศ. ${year}`,
           date: displayDate,
-          week: activeWeek,
-          weekDates: selectedRecord ? selectedRecord.weekDates : weekDates,
-          who: displayInspector || currentUser?.name || 'ผู้ดูแลระบบ',
+          week: effectiveActiveWeek,
+          totalWednesdays,
+          isBlankForm,
+          weekDates: resolvedWeekDatesMap,
+          inspectors1: inspectors1ByWeek,
+          fontFamily: 'TH Sarabun PSK',
+          who: isBlankForm ? '' : (displayInspector || currentUser?.name || 'ผู้ดูแลระบบ'),
+          inspectorPos: inspectorPosInput || currentUser?.position || 'พยาบาลวิสัญญี',
           user: currentUser?.username || 'user',
-          rows: sortedItems.map((item, idx) => ({
-            name: `${idx + 1}. ${sanitizeItemName(item.name)}`,
-            qty: String(item.qty || '1'),
-            exp: formatAnyExpDisplayBE(item.exp || item.date) || item.exp || item.date || '-',
-            group: item.group || '-',
-            val: item.val || (item.res && item.res.includes('ใช้งานได้') ? '✓' : '-'),
-            res: item.res,
-            weekVals: item.weekVals || weekItemValues[item.name] || {},
-          })),
+          rows: sortedRows,
         });
       } else {
         const roomNameMatch = (mainDocHeading + ' ' + (activeItems[0]?.location || '')).match(/OR\s*\d|PACU|Sterile|MINOR\s*\d/i);
         const locCode = roomNameMatch ? roomNameMatch[0].replace(/\s+/g, '').toUpperCase() : 'ทุกห้อง';
         const uniqueSheet = `ครุภัณฑ์_${locCode}_${dateFormatted}`;
-        
+
         // Natural Sort for Equipment
         const sortedEq = sortItemsNaturally(activeItems);
 
@@ -1385,9 +1569,12 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           sheet: 'ครุภัณฑ์',
           sheetName: uniqueSheet,
           title: mainDocHeading,
+          clinicName: cleanClinicName,
           location: locCode,
           date: displayDate,
+          fontFamily: 'TH Sarabun PSK',
           who: displayInspector || currentUser?.name || 'ผู้ดูแลระบบ',
+          inspectorPos: inspectorPosInput || currentUser?.position || 'พยาบาลวิสัญญี',
           user: currentUser?.username || 'user',
           tax: '7',
           startNo: 1,
@@ -1398,10 +1585,10 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
             name: sanitizeItemName(item.name),
             spec: item.spec || '-',
             source: item.source || '-',
-            date: formatAnyExpDisplayBE(item.date) || item.date || '-',
-            qty: String(item.qty || '1'),
+            date: formatAcquiredDate(item.date),
+            qty: String(item.unitText || item.qty || '1'),
             tax: String(item.tax || '7'),
-            price: String(item.price || '-'),
+            price: item.price ? `${item.price} บาท` : '-',
             location: item.location || locCode,
             res: item.res,
             note: item.note || '',
@@ -1468,7 +1655,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
 
   return (
     <div
-      className="official-report-modal-backdrop fixed inset-0 z-50 w-screen h-dvh overflow-hidden bg-slate-100 dark:bg-slate-950 flex flex-col"
+      className="official-report-modal-backdrop fixed inset-0 z-50 w-screen h-dvh overflow-hidden bg-neutral-100 dark:bg-[#111214] flex flex-col"
       style={{
         position: 'fixed',
         inset: 0,
@@ -1482,7 +1669,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       }}
     >
       <div
-        className="official-report-modal-card w-screen h-dvh flex flex-col overflow-hidden relative bg-slate-100 dark:bg-slate-950"
+        className="official-report-modal-card w-screen h-dvh flex flex-col overflow-hidden relative bg-slate-100 dark:bg-[#111214]"
         style={{
           width: '100vw',
           maxWidth: '100vw',
@@ -1498,7 +1685,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       >
         {/* Minimalist Top Bar (<= 56px height): Category Switcher + Settings Trigger + Close */}
         <header
-          className="official-report-modal-header h-14 max-h-[56px] shrink-0 px-2.5 sm:px-4 bg-white dark:bg-[#181A20] border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 z-30"
+          className="official-report-modal-header h-14 max-h-[56px] shrink-0 px-2.5 sm:px-4 bg-white dark:bg-[#141416] border-b border-slate-200 dark:border-white/[0.08] flex items-center justify-between gap-2 z-30"
           style={{
             height: '54px',
             maxHeight: '56px',
@@ -1521,19 +1708,19 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                   setSelectedRoundId('current');
                   setShowRoundDropdown(false);
                 }}
-                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold transition-colors cursor-pointer active:scale-95 whitespace-nowrap shrink-0 ${
+                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer active:scale-95 whitespace-nowrap shrink-0 ${
                   selectedCategory === cat.id
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    ? 'bg-slate-900 dark:bg-[#2A2C30] text-white dark:text-[#E3E3E3] border border-transparent dark:border-white/15'
+                    : 'bg-slate-100 dark:bg-[#1C1D1F] text-slate-600 dark:text-[#A8AAA8] hover:bg-slate-200 dark:hover:bg-[#26282B] border border-transparent'
                 }`}
               >
                 <span>{cat.emoji}</span>
                 <span>{cat.label}</span>
                 <span
-                  className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none ${
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none tabular-nums ${
                     selectedCategory === cat.id
-                      ? 'bg-white/20 text-white'
-                      : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                      ? 'bg-white/20 text-white dark:bg-white/10 dark:text-[#E3E3E3]'
+                      : 'bg-slate-200 dark:bg-white/[0.06] text-slate-600 dark:text-[#A8AAA8]'
                   }`}
                 >
                   {cat.count}
@@ -1549,24 +1736,21 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 setIsSettingsOpen((prev) => !prev);
                 setShowRoundDropdown(false);
               }}
-              className={`relative flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer active:scale-95 ${
+              className={`relative flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer active:scale-95 ${
                 isSettingsOpen
-                  ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-400 text-blue-700 dark:text-blue-300'
-                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  ? 'bg-slate-200 dark:bg-[#2A2C30] border-slate-300 dark:border-white/20 text-slate-900 dark:text-[#E3E3E3]'
+                  : 'bg-slate-100 dark:bg-[#1C1D1F] border-slate-200 dark:border-white/[0.08] text-slate-700 dark:text-[#C4C7C5] hover:bg-slate-200 dark:hover:bg-[#26282B]'
               }`}
               title="ตั้งค่า / ข้อมูลผู้ตรวจ / เลือกรอบตรวจ"
             >
               <SlidersHorizontal className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">ตั้งค่า / ผู้ตรวจ</span>
-              {(selectedRoundId !== 'current' || isBlankForm) && (
-                <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-              )}
             </button>
 
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-slate-600 dark:text-slate-300 hover:text-rose-600 transition-colors cursor-pointer active:scale-95"
+              className="p-2 rounded-xl bg-slate-100 dark:bg-[#1C1D1F] hover:bg-rose-50 dark:hover:bg-rose-500/15 text-slate-600 dark:text-[#C4C7C5] hover:text-rose-600 dark:hover:text-[#F28B82] transition-colors cursor-pointer active:scale-95"
               title="ปิดพรีวิว"
             >
               <X className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -1579,10 +1763,10 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           <div
             className={`absolute top-16 left-1/2 -translate-x-1/2 z-40 max-w-[92vw] sm:max-w-lg px-4 py-2 rounded-2xl shadow-lg text-xs font-bold flex items-center gap-3 border ${
               feedback.type === 'success'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-[#1b2c24] dark:border-emerald-500/35 dark:text-[#81c995]'
                 : feedback.type === 'error'
-                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                : 'bg-blue-50 border-blue-200 text-blue-800'
+                ? 'bg-rose-50 border-rose-200 text-rose-800 dark:bg-[#311d20] dark:border-rose-500/35 dark:text-[#f28b82]'
+                : 'bg-blue-50 border-blue-200 text-blue-800 dark:bg-[#1e2636] dark:border-blue-500/35 dark:text-[#a8c7fa]'
             }`}
           >
             <span className="truncate">{feedback.message}</span>
@@ -1607,15 +1791,15 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full sm:w-[440px] max-h-[82dvh] overflow-y-auto bg-white dark:bg-[#1E2028] rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl p-4 sm:p-5 space-y-4 animate-in slide-in-from-bottom-4 sm:slide-in-from-top-2 duration-200"
+              className="w-full sm:w-[440px] max-h-[82dvh] overflow-y-auto bg-white dark:bg-[#18191b] rounded-t-3xl sm:rounded-2xl border border-neutral-200 dark:border-white/10 shadow-2xl p-4 sm:p-5 space-y-4 animate-in slide-in-from-bottom-4 sm:slide-in-from-top-2 duration-200"
               style={{
                 paddingBottom: 'calc(16px + env(safe-area-inset-bottom, 0px))',
               }}
             >
-              <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center justify-between pb-2 border-b border-neutral-100 dark:border-white/[0.07]">
                 <div className="flex items-center gap-2">
-                  <SlidersHorizontal className="w-4 h-4 text-blue-600" />
-                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  <SlidersHorizontal className="w-4 h-4 text-neutral-700 dark:text-[#C4C7C5]" />
+                  <h3 className="text-sm font-extrabold text-neutral-900 dark:text-[#E3E3E3]">
                     ตั้งค่าเอกสาร &amp; ข้อมูลผู้ตรวจ
                   </h3>
                 </div>
@@ -1625,7 +1809,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                     setIsSettingsOpen(false);
                     setShowRoundDropdown(false);
                   }}
-                  className="px-3 py-1 rounded-xl bg-blue-600 text-white text-xs font-bold cursor-pointer active:scale-95"
+                  className="px-3 py-1 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] text-xs font-bold cursor-pointer active:scale-95"
                 >
                   เสร็จสิ้น
                 </button>
@@ -1640,10 +1824,10 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowRoundDropdown(!showRoundDropdown)}
-                    className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-100 text-xs font-bold transition-all hover:bg-emerald-100/80 cursor-pointer"
+                    className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-100 text-xs font-bold transition-colors duration-150 hover:bg-emerald-100/80 cursor-pointer"
                   >
                     <div className="flex items-center gap-2 truncate">
-                      <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                      <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
                       <span className="truncate">
                         {selectedRoundId === 'current'
                           ? '🟢 รอบปัจจุบัน (Live Draft)'
@@ -1654,7 +1838,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                   </button>
 
                   {showRoundDropdown && (
-                    <div className="mt-2 w-full bg-white dark:bg-[#16181E] rounded-2xl shadow-xl border border-slate-200 dark:border-slate-700 p-2 space-y-1 max-h-60 overflow-y-auto">
+                    <div className="mt-2 w-full bg-white dark:bg-[#141416] rounded-2xl shadow-xl border border-neutral-200 dark:border-white/10 p-2 space-y-1 max-h-60 overflow-y-auto">
                       <button
                         type="button"
                         onClick={() => {
@@ -1663,8 +1847,8 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                         }}
                         className={`w-full text-left px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between transition cursor-pointer ${
                           selectedRoundId === 'current'
-                            ? 'bg-emerald-50 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
-                            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300'
+                            : 'text-neutral-700 dark:text-[#C4C7C5] hover:bg-neutral-100 dark:hover:bg-[#1C1D1F]'
                         }`}
                       >
                         <span className="flex items-center gap-2">
@@ -1674,9 +1858,9 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                         {selectedRoundId === 'current' && <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
                       </button>
 
-                      <div className="h-[1px] bg-slate-100 dark:bg-slate-800 my-1" />
+                      <div className="h-[1px] bg-neutral-100 dark:bg-white/[0.07] my-1" />
                       <div className="flex items-center justify-between px-3 py-1 gap-2">
-                        <p className="text-[10px] text-slate-400 font-black uppercase tracking-widest">
+                        <p className="text-[10px] text-neutral-400 dark:text-[#8E918F] font-black uppercase tracking-widest">
                           ประวัติบันทึก ({filteredHistoryRecords.length})
                         </p>
                         {filteredHistoryRecords.length > 0 && onDeleteAllHistoryRecords && (
@@ -1700,10 +1884,10 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                         filteredHistoryRecords.map((record) => (
                           <div
                             key={record.id}
-                            className={`flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-all ${
+                            className={`flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-colors duration-150 ${
                               selectedRoundId === record.id
-                                ? 'bg-blue-50 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 font-bold border border-blue-200 dark:border-blue-800'
-                                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                                ? 'bg-neutral-100 dark:bg-[#25262A] text-neutral-900 dark:text-[#E3E3E3] font-bold border border-neutral-300 dark:border-white/15'
+                                : 'text-neutral-600 dark:text-[#C4C7C5] hover:bg-neutral-50 dark:hover:bg-[#1C1D1F]'
                             }`}
                           >
                             <button
@@ -1733,7 +1917,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                           </div>
                         ))
                       ) : (
-                        <p className="px-3 py-2.5 text-xs text-slate-400 italic text-center">ยังไม่มีประวัติในหมวดนี้</p>
+                        <p className="px-3 py-2.5 text-xs text-neutral-400 italic text-center">ยังไม่มีประวัติในหมวดนี้</p>
                       )}
                     </div>
                   )}
@@ -1743,33 +1927,33 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
               {/* 2. ข้อมูลผู้ตรวจ และตำแหน่ง */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">ชื่อผู้ตรวจ:</span>
+                  <span className="text-[11px] font-bold text-neutral-500 dark:text-[#8E918F]">ชื่อผู้ตรวจ:</span>
                   <input
                     type="text"
                     value={inspectorNameInput}
                     onChange={(e) => handleInspectorNameChange(e.target.value)}
                     placeholder="ชื่อ-นามสกุลผู้ตรวจ..."
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                    className="w-full px-3 py-2 rounded-xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#1C1D1F] text-xs font-bold text-neutral-900 dark:text-[#E3E3E3] outline-none focus:border-neutral-400 dark:focus:border-white/30"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">ตำแหน่ง:</span>
+                  <span className="text-[11px] font-bold text-neutral-500 dark:text-[#8E918F]">ตำแหน่ง:</span>
                   <input
                     type="text"
                     value={inspectorPosInput}
                     onChange={(e) => handleInspectorPosChange(e.target.value)}
                     placeholder="เช่น พยาบาลวิสัญญี / วิสัญญีแพทย์"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                    className="w-full px-3 py-2 rounded-xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#1C1D1F] text-xs font-bold text-neutral-900 dark:text-[#E3E3E3] outline-none focus:border-neutral-400 dark:focus:border-white/30"
                   />
                 </label>
               </div>
 
               {/* 3. ตัวเลือกเพิ่มเติม: มุมมองกระดาษ / แบบฟอร์มเปล่า / ลบประวัติ */}
-              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-neutral-100 dark:border-white/[0.07]">
                 <button
                   type="button"
                   onClick={handleFitToScreen}
-                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition active:scale-95 cursor-pointer"
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-neutral-200 dark:border-white/10 bg-neutral-100 dark:bg-[#232428] text-neutral-700 dark:text-[#E3E3E3] hover:bg-neutral-200 dark:hover:bg-[#2E3035] transition active:scale-95 cursor-pointer"
                   title="ปรับขนาดกระดาษ A4 ให้พอดีความกว้างหน้าจอ"
                 >
                   <Scaling className="w-3.5 h-3.5" />
@@ -1783,7 +1967,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                     className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition active:scale-95 cursor-pointer ${
                       isBlankForm
                         ? 'bg-amber-600 text-white border-amber-700'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                        : 'bg-neutral-100 dark:bg-[#232428] text-neutral-700 dark:text-[#E3E3E3] border-neutral-200 dark:border-white/10'
                     }`}
                   >
                     <span>{isBlankForm ? '☑ แบบฟอร์มเปล่า' : '☐ แสดงฟอร์มเปล่า'}</span>
@@ -1812,7 +1996,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         <div
           ref={scrollContainerRef}
           onMouseDown={handleMouseDown}
-          className="paper-viewport-area paper-scroll-viewport report-viewport-area w-full flex-1 overflow-auto bg-slate-100 dark:bg-slate-900 p-3"
+          className="paper-viewport-area paper-scroll-viewport report-viewport-area w-full flex-1 overflow-auto bg-slate-100 dark:bg-[#111214] p-3"
           style={{
             flex: 1,
             overscrollBehavior: 'contain',
@@ -1830,7 +2014,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           {/* Scalable Bounding Wrapper: locks scroll extents to exact scaled A4 dimensions without overflow clipping */}
           <div
             ref={scalableContainerRef}
-            className="a4-scalable-container mx-auto"
+            className="a4-scalable-container keep-white-surface mx-auto border border-slate-300 dark:border-white/15"
             style={{
               width: `${Math.ceil(794 * scale)}px`,
               height: `${Math.ceil(sheetHeight * scale)}px`,
@@ -1843,15 +2027,14 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
               justifyContent: 'center',
               alignItems: 'flex-start',
               borderRadius: '10px',
-              border: '1px solid #cbd5e1',
-              boxShadow: '0 6px 24px rgba(15, 23, 42, 0.12)',
+              boxShadow: '0 6px 24px rgba(15, 23, 42, 0.16)',
               backgroundColor: '#ffffff',
             }}
           >
             <div
               id="printable-report"
               ref={sheetRef}
-              className="a4-paper-sheet a4-paper-wrapper bg-white text-gray-900 space-y-6"
+              className="a4-paper-sheet a4-paper-wrapper keep-white-surface bg-white text-gray-900 space-y-6"
               style={{
                 width: '794px',
                 minWidth: '794px',
@@ -1883,16 +2066,16 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
             paddingBottom: 'calc(10px + env(safe-area-inset-bottom, 0px))',
           }}
         >
-          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 p-1.5 rounded-2xl bg-white/95 dark:bg-[#181A20]/95 backdrop-blur-md border border-slate-200 dark:border-white/10 shadow-lg max-w-full">
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 p-1.5 rounded-2xl bg-white dark:bg-[#18191b] border border-slate-200 dark:border-white/[0.1] shadow-lg max-w-full">
             {/* Compact GPU Zoom Toolbar */}
-            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 p-0.5 rounded-xl border border-slate-200/80 dark:border-white/5">
+            <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#232428] p-0.5 rounded-xl border border-slate-200/80 dark:border-white/[0.06]">
               <button
                 type="button"
                 onClick={handleFitToScreen}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap active:scale-95 ${
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap active:scale-95 ${
                   Math.abs(scale - fitScale) < 0.015
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700'
+                    ? 'bg-slate-900 text-white dark:bg-[#33353A] dark:text-[#E3E3E3]'
+                    : 'text-slate-700 dark:text-[#A8AAA8] hover:bg-white dark:hover:bg-white/[0.07]'
                 }`}
                 title="ย่อ A4 ให้พอดีความกว้างหน้าจอทันที"
               >
@@ -1903,7 +2086,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 type="button"
                 onClick={handleZoomOut}
                 disabled={scale <= minButtonScale + 0.001}
-                className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 active:scale-95 disabled:opacity-40 transition cursor-pointer shrink-0"
+                className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-700 dark:text-[#C4C7C5] hover:bg-white dark:hover:bg-white/[0.08] active:scale-95 disabled:opacity-40 transition cursor-pointer shrink-0"
                 title="ย่อลง 15%"
               >
                 <Minus size={13} strokeWidth={2.5} />
@@ -1911,7 +2094,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
 
               <span
                 ref={zoomPercentRef}
-                className="w-11 text-center text-[11px] font-bold tabular-nums text-slate-800 dark:text-slate-200 select-none"
+                className="w-11 text-center text-[11px] font-semibold tabular-nums text-slate-800 dark:text-[#E3E3E3] select-none"
               >
                 {Math.round(scale * 100)}%
               </span>
@@ -1920,7 +2103,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 type="button"
                 onClick={handleZoomIn}
                 disabled={scale >= 2.0 - 0.001}
-                className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 active:scale-95 disabled:opacity-40 transition cursor-pointer shrink-0"
+                className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-700 dark:text-[#C4C7C5] hover:bg-white dark:hover:bg-white/[0.08] active:scale-95 disabled:opacity-40 transition cursor-pointer shrink-0"
                 title="ขยายขึ้น 15%"
               >
                 <Plus size={13} strokeWidth={2.5} />
@@ -1929,10 +2112,10 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
               <button
                 type="button"
                 onClick={handleZoom100}
-                className={`px-2 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap active:scale-95 ${
+                className={`px-2 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap active:scale-95 ${
                   Math.round(scale * 100) === 100 && Math.abs(fitScale - 1.0) >= 0.015
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700'
+                    ? 'bg-slate-900 text-white dark:bg-[#33353A] dark:text-[#E3E3E3]'
+                    : 'text-slate-700 dark:text-[#A8AAA8] hover:bg-white dark:hover:bg-white/[0.07]'
                 }`}
                 title="ขนาดตัวอักษรจริง 100% (1:1)"
               >
@@ -1946,8 +2129,8 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 type="button"
                 onClick={() => handleSendReportToGas(false)}
                 disabled={isExportingGas}
-                className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                title={existingSubmission ? `ส่งไปแล้วเมื่อ ${existingSubmission.sentAt} (คลิกเพื่อส่งซ้ำ/อัปเดต)` : 'ส่งข้อมูลเข้า Google Sheets'}
+                className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-emerald-700 hover:bg-emerald-800 dark:bg-[#232924] dark:hover:bg-[#2a332b] dark:border dark:border-emerald-500/30 active:scale-95 text-white dark:text-[#81C995] text-xs font-semibold rounded-xl transition-[transform,background-color] duration-150 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                title={existingSubmission ? `ส่งไปแล้วเมื่อ ${existingSubmission.sentAt} (คลิกเพื่อส่งซ้ำ/อัปเดต)` : 'ส่งข้อมูลเข้า Google Sheets (TH Sarabun)'}
               >
                 {isExportingGas ? <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" /> : <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />}
                 <span>{existingSubmission ? 'อัปเดต Sheets' : 'ส่ง Sheets'}</span>
@@ -1957,7 +2140,8 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 type="button"
                 onClick={handlePrintPdf}
                 disabled={isPrinting}
-                className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                className="flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 active:scale-95 text-white dark:text-[#E3E3E3] text-xs font-semibold rounded-xl transition-[transform,background-color] duration-150 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                title="พิมพ์ PDF (TH Sarabun)"
               >
                 {isPrinting ? <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" /> : <Printer className="w-3.5 h-3.5 shrink-0" />}
                 <span>พิมพ์ PDF</span>
@@ -1969,26 +2153,26 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         {/* Delete Confirmation Modal */}
         {recordToDelete && (
           <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/65 animate-in fade-in">
-            <div className="bg-white dark:bg-[#1E2028] rounded-3xl p-6 max-w-sm w-full shadow-2xl animate-in zoom-in-95">
-              <div className="w-12 h-12 rounded-full bg-rose-100 flex items-center justify-center text-rose-600 mb-4">
+            <div className="bg-white dark:bg-[#18191b] border border-neutral-200 dark:border-white/10 rounded-3xl p-6 max-w-sm w-full shadow-2xl animate-in zoom-in-95">
+              <div className="w-12 h-12 rounded-full bg-rose-100 dark:bg-rose-500/15 flex items-center justify-center text-rose-600 dark:text-rose-400 mb-4">
                 <Trash2 className="w-6 h-6" />
               </div>
-              <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">ยืนยันการลบประวัติ?</h3>
-              <p className="text-sm text-slate-600 dark:text-slate-300 mb-6">
+              <h3 className="text-lg font-bold text-neutral-900 dark:text-[#E3E3E3] mb-2">ยืนยันการลบประวัติ?</h3>
+              <p className="text-sm text-neutral-600 dark:text-[#C4C7C5] mb-6">
                 คุณกำลังจะลบประวัติการตรวจรอบ "{recordToDelete.title || recordToDelete.timestamp}" ออกจากระบบถาวร ไม่สามารถกู้คืนได้
               </p>
               <div className="flex gap-3">
                 <button
                   type="button"
                   onClick={() => setRecordToDelete(null)}
-                  className="flex-1 px-4 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold text-sm cursor-pointer"
+                  className="flex-1 px-4 py-2.5 rounded-xl bg-neutral-100 dark:bg-[#25262A] text-neutral-700 dark:text-[#E3E3E3] font-bold text-sm cursor-pointer"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="button"
                   onClick={handleConfirmDeleteCurrentRecord}
-                  className="flex-1 px-4 py-2.5 rounded-xl bg-rose-600 text-white font-bold text-sm cursor-pointer"
+                  className="flex-1 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm cursor-pointer"
                 >
                   ยืนยันการลบ
                 </button>
@@ -2000,14 +2184,14 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         {/* Delete All History Confirmation Modal */}
         {confirmDeleteAllCategory && (
           <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/65 animate-in fade-in">
-            <div className="bg-white dark:bg-[#1E2028] rounded-3xl p-6 max-w-sm w-full shadow-2xl animate-in zoom-in-95">
-              <div className="w-12 h-12 rounded-full bg-rose-100 flex items-center justify-center text-rose-600 mb-4">
+            <div className="bg-white dark:bg-[#18191b] border border-neutral-200 dark:border-white/10 rounded-3xl p-6 max-w-sm w-full shadow-2xl animate-in zoom-in-95">
+              <div className="w-12 h-12 rounded-full bg-rose-100 dark:bg-rose-500/15 flex items-center justify-center text-rose-600 dark:text-rose-400 mb-4">
                 <Trash2 className="w-6 h-6" />
               </div>
-              <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">
+              <h3 className="text-lg font-bold text-neutral-900 dark:text-[#E3E3E3] mb-2">
                 ยืนยันลบประวัติทั้งหมด?
               </h3>
-              <p className="text-sm text-slate-600 dark:text-slate-300 mb-6">
+              <p className="text-sm text-neutral-600 dark:text-[#C4C7C5] mb-6">
                 ประวัติการตรวจทั้งหมดในหมวดนี้ ({filteredHistoryRecords.length} รายการ) จะถูกลบออกจากระบบถาวร ไม่สามารถกู้คืนได้
               </p>
               <div className="flex gap-3">
@@ -2015,7 +2199,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                   type="button"
                   disabled={isDeletingAllHistory}
                   onClick={() => setConfirmDeleteAllCategory(null)}
-                  className="flex-1 px-4 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold text-sm cursor-pointer disabled:opacity-50"
+                  className="flex-1 px-4 py-2.5 rounded-xl bg-neutral-100 dark:bg-[#25262A] text-neutral-700 dark:text-[#E3E3E3] font-bold text-sm cursor-pointer disabled:opacity-50"
                 >
                   ยกเลิก
                 </button>
@@ -2035,33 +2219,33 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         {/* Duplicate Google Sheets Submission Confirmation Modal */}
         {duplicateConfirmRecord && (
           <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/65 animate-in fade-in">
-            <div className="bg-white dark:bg-[#1E2028] rounded-3xl p-6 max-w-sm w-full shadow-2xl animate-in zoom-in-95">
-              <div className="w-12 h-12 rounded-full bg-amber-100 flex items-center justify-center text-amber-600 mb-4">
+            <div className="bg-white dark:bg-[#18191b] border border-neutral-200 dark:border-white/10 rounded-3xl p-6 max-w-sm w-full shadow-2xl animate-in zoom-in-95">
+              <div className="w-12 h-12 rounded-full bg-amber-100 dark:bg-amber-500/15 flex items-center justify-center text-amber-600 dark:text-amber-400 mb-4">
                 <FileSpreadsheet className="w-6 h-6" />
               </div>
-              <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">
+              <h3 className="text-lg font-bold text-neutral-900 dark:text-[#E3E3E3] mb-2">
                 พบการส่งรายงานรอบนี้แล้ว
               </h3>
-              <p className="text-sm text-slate-600 dark:text-slate-300 mb-2">
+              <p className="text-sm text-neutral-600 dark:text-[#C4C7C5] mb-2">
                 รายงานรอบนี้ถูกส่งเข้า Google Sheets ไปแล้วเมื่อ{' '}
-                <span className="font-bold text-slate-800 dark:text-white">{duplicateConfirmRecord.sentAt}</span>{' '}
+                <span className="font-bold text-neutral-800 dark:text-[#E3E3E3]">{duplicateConfirmRecord.sentAt}</span>{' '}
                 (โดย {duplicateConfirmRecord.who})
               </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mb-6">
+              <p className="text-xs text-neutral-500 dark:text-[#8E918F] mb-6">
                 หากกดยืนยัน ระบบจะอัปเดตข้อมูลทับในชีตเดิม (<span className="font-semibold">{duplicateConfirmRecord.sheetName}</span>) เพื่อไม่ให้ข้อมูลซ้ำซ้อน
               </p>
               <div className="flex gap-3">
                 <button
                   type="button"
                   onClick={() => setDuplicateConfirmRecord(null)}
-                  className="flex-1 px-4 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold text-sm cursor-pointer"
+                  className="flex-1 px-4 py-2.5 rounded-xl bg-neutral-100 dark:bg-[#25262A] text-neutral-700 dark:text-[#E3E3E3] font-bold text-sm cursor-pointer"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="button"
                   onClick={() => handleSendReportToGas(true)}
-                  className="flex-1 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm cursor-pointer"
+                  className="flex-1 px-4 py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-bold text-sm cursor-pointer"
                 >
                   อัปเดตข้อมูลเดิม
                 </button>

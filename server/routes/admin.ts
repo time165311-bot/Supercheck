@@ -21,7 +21,7 @@ interface AdminStateStore {
 }
 
 const DEFAULT_LOCKS: Omit<WardPermissionLocksServer, 'updatedAt' | 'updatedBy'> = {
-  lockStaffDeleteItems: true,
+  lockStaffDeleteItems: false,
   lockStaffEditStructure: false,
   lockGoogleSheetsExport: false,
 };

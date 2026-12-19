@@ -57,7 +57,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({
     : 'bg-white dark:bg-[#242526] border-[#e4e6eb] dark:border-[#3a3b3c] text-[#050505] dark:text-[#e4e6eb]';
   const inputBg = darkSurface
     ? 'bg-[#131314] border-white/15 text-[#E3E3E3] placeholder:text-zinc-500'
-    : 'bg-[#f0f2f5] dark:bg-[#18191a] border-[#e4e6eb] dark:border-[#3a3b3c] text-[#050505] dark:text-[#e4e6eb]';
+    : 'bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100';
   const mutedText = darkSurface ? 'text-zinc-400' : 'text-[#65676b] dark:text-[#b0b3b8]';
   const headingText = darkSurface ? 'text-[#E3E3E3]' : 'text-[#050505] dark:text-[#e4e6eb]';
 
@@ -116,7 +116,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({
           className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold text-accent transition shadow-2xs cursor-pointer active:scale-95 ${
             darkSurface
               ? 'bg-[#1E1F20] border-white/10 hover:bg-white/5'
-              : 'bg-white dark:bg-[#242526] border-[#e4e6eb] dark:border-[#3a3b3c] hover:bg-[#f0f2f5] dark:hover:bg-[#3a3b3c]'
+              : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
           }`}
         >
           <ArrowLeft className="w-4 h-4" />
@@ -147,7 +147,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({
             className={`text-xs px-3 py-1.5 rounded-lg font-bold whitespace-nowrap ${
               darkSurface
                 ? 'bg-white/10 text-zinc-200'
-                : 'bg-[#f0f2f5] dark:bg-[#3a3b3c] text-[#050505] dark:text-[#e4e6eb]'
+                : 'bg-slate-100 dark:bg-slate-700 text-slate-900 dark:text-slate-100'
             }`}
           >
             {users.length} รายชื่อ
@@ -196,7 +196,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({
             return (
               <div
                 key={u.id}
-                className={`border shadow-2xs text-xs transition-all duration-300 ease-out ${cardBg} ${
+                className={`border shadow-2xs text-xs transition-[opacity,transform,max-height] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${cardBg} ${
                   isClearing
                     ? 'opacity-0 max-h-0 -my-1 py-0 px-4 scale-95 overflow-hidden border-transparent pointer-events-none'
                     : 'max-h-96 p-4 rounded-2xl'
@@ -211,18 +211,18 @@ export const UserManagement: React.FC<UserManagementProps> = ({
                           {u.name || 'เจ้าหน้าที่'}
                         </span>
                         {isMe && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-300 font-bold text-[10px] whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-300 font-bold text-[11px] whitespace-nowrap">
                             <UserCheck className="w-3 h-3" />
                             <span>กำลังใช้งาน</span>
                           </span>
                         )}
                         <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-[10px] whitespace-nowrap ${
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-[11px] whitespace-nowrap ${
                             u.role === 'admin'
                               ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                               : darkSurface
                               ? 'bg-white/10 text-zinc-300'
-                              : 'bg-[#f0f2f5] text-[#050505] dark:bg-[#3a3b3c] dark:text-[#e4e6eb]'
+                              : 'bg-slate-100 text-slate-900 dark:bg-slate-700 dark:text-slate-100'
                           }`}
                         >
                           {u.role === 'admin' && <ShieldCheck className="w-3 h-3" />}
@@ -230,7 +230,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({
                         </span>
                       </div>
 
-                      <div className={`text-[11px] mt-0.5 truncate ${mutedText}`}>
+                      <div className={`text-xs mt-0.5 truncate ${mutedText}`}>
                         {u.position || 'พยาบาลวิสัญญี'} · เข้าใช้งานล่าสุด: {formatOperatorLastSeen(u.last)}
                       </div>
                     </div>

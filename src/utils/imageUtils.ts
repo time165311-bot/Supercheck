@@ -12,7 +12,6 @@ export const rotateImageDegrees = (input: File | string, degrees: number = 180):
           return;
         }
 
-        console.log(`[RotateImage] Rotating image by ${degrees}deg. Original size: ${img.width}x${img.height}`);
         const MAX_SIZE = 2048;
         let width = img.width;
         let height = img.height;

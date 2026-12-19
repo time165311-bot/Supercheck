@@ -215,7 +215,8 @@ export interface DataContextType {
   // Real-time Shared Ward Data & PIN Guard
   channelData: ChannelData;
   updateChannelData: (
-    newData: Partial<ChannelData> | ((prev: ChannelData) => Partial<ChannelData>)
+    newData: Partial<ChannelData> | ((prev: ChannelData) => Partial<ChannelData>),
+    options?: { skipRemoteSync?: boolean }
   ) => void;
   applySyncedLists: (
     nextLists: Record<'bag' | 'cart' | string, ListConfig>
@@ -649,7 +650,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
         const isQuotaOrCache = getIsQuotaExceeded() || Boolean(meta.fromCache);
         const keepLocalOfflineSnapshot =
-          localOfflineOverrideMs > 0 && isQuotaOrCache && localOfflineOverrideMs > remoteUpdatedMs;
+          localOfflineOverrideMs > 0 && (localOfflineOverrideMs > remoteUpdatedMs || isQuotaOrCache);
 
         if (!isQuotaOrCache && localOfflineOverrideMs > 0 && remoteUpdatedMs >= localOfflineOverrideMs) {
           try {
@@ -657,7 +658,22 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           } catch {}
         }
 
-        const localStoredForWard = keepLocalOfflineSnapshot
+        const flagsKey =
+          wardId === DEFAULT_WARD_ID
+            ? 'anesthesia_cleared_flags'
+            : `anesthesia_cleared_flags_${wardId}`;
+        let curLocalFlags: Record<string, any> | null = null;
+        try {
+          const rawFlags = localStorage.getItem(flagsKey);
+          if (rawFlags) curLocalFlags = JSON.parse(rawFlags);
+        } catch {
+          curLocalFlags = null;
+        }
+        const curLocalFlagsMs = Date.parse(String(curLocalFlags?.updatedAt || '')) || 0;
+        const preferLocalFlags =
+          keepLocalOfflineSnapshot || (curLocalFlagsMs > 0 && curLocalFlagsMs > remoteUpdatedMs);
+
+        const localStoredForWard = preferLocalFlags
           ? getStored<ChannelData | null>(getChannelDbKey(wardId), null)
           : null;
 
@@ -677,22 +693,49 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const tombstoneSet = new Set(resolvedTombstones);
 
         const bagCleared =
-          keepLocalOfflineSnapshot && typeof localStoredForWard?.bagCleared === 'boolean'
+          preferLocalFlags && typeof localStoredForWard?.bagCleared === 'boolean'
             ? localStoredForWard.bagCleared
+            : preferLocalFlags && typeof curLocalFlags?.bagCleared === 'boolean'
+            ? curLocalFlags.bagCleared
             : Boolean(remoteDoc.bagCleared);
         const cartCleared =
-          keepLocalOfflineSnapshot && typeof localStoredForWard?.cartCleared === 'boolean'
+          preferLocalFlags && typeof localStoredForWard?.cartCleared === 'boolean'
             ? localStoredForWard.cartCleared
+            : preferLocalFlags && typeof curLocalFlags?.cartCleared === 'boolean'
+            ? curLocalFlags.cartCleared
             : Boolean(remoteDoc.cartCleared);
-        const equipmentCleared = Boolean(remoteDoc.equipmentCleared);
-        const drugsCleared = Boolean(remoteDoc.drugsCleared);
+        const equipmentCleared =
+          preferLocalFlags && typeof localStoredForWard?.equipmentCleared === 'boolean'
+            ? localStoredForWard.equipmentCleared
+            : preferLocalFlags && typeof curLocalFlags?.equipmentCleared === 'boolean'
+            ? curLocalFlags.equipmentCleared
+            : Boolean(remoteDoc.equipmentCleared);
+        const drugsCleared =
+          preferLocalFlags && typeof localStoredForWard?.drugsCleared === 'boolean'
+            ? localStoredForWard.drugsCleared
+            : preferLocalFlags && typeof curLocalFlags?.drugsCleared === 'boolean'
+            ? curLocalFlags.drugsCleared
+            : Boolean(remoteDoc.drugsCleared);
+        const equipmentSeeded =
+          preferLocalFlags && typeof localStoredForWard?.equipmentSeeded === 'boolean'
+            ? localStoredForWard.equipmentSeeded
+            : preferLocalFlags && typeof curLocalFlags?.equipmentSeeded === 'boolean'
+            ? curLocalFlags.equipmentSeeded
+            : Boolean(remoteDoc.equipmentSeeded);
+        const drugsSeeded =
+          preferLocalFlags && typeof localStoredForWard?.drugsSeeded === 'boolean'
+            ? localStoredForWard.drugsSeeded
+            : preferLocalFlags && typeof curLocalFlags?.drugsSeeded === 'boolean'
+            ? curLocalFlags.drugsSeeded
+            : Boolean(remoteDoc.drugsSeeded);
 
-        // Mirror cleared flags into device local cache so offline reload stays accurate
+        // Mirror cleared flags into device local cache without letting stale remote docs overwrite newer local overrides
         try {
-          const flagsKey =
-            wardId === DEFAULT_WARD_ID
-              ? 'anesthesia_cleared_flags'
-              : `anesthesia_cleared_flags_${wardId}`;
+          const resolvedUpdatedAt = keepLocalOfflineSnapshot
+            ? new Date(Math.max(localOfflineOverrideMs, curLocalFlagsMs)).toISOString()
+            : preferLocalFlags && curLocalFlags?.updatedAt
+            ? curLocalFlags.updatedAt
+            : remoteDoc.updatedAt || new Date().toISOString();
           localStorage.setItem(
             flagsKey,
             JSON.stringify({
@@ -700,11 +743,9 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               cartCleared,
               equipmentCleared,
               drugsCleared,
-              equipmentSeeded: Boolean(remoteDoc.equipmentSeeded),
-              drugsSeeded: Boolean(remoteDoc.drugsSeeded),
-              updatedAt: keepLocalOfflineSnapshot
-                ? new Date(localOfflineOverrideMs).toISOString()
-                : remoteDoc.updatedAt || new Date().toISOString(),
+              equipmentSeeded,
+              drugsSeeded,
+              updatedAt: resolvedUpdatedAt,
             })
           );
         } catch {
@@ -757,18 +798,29 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             ? (remoteDoc.emergencyWeekDates as Record<string, Record<number, string>>)
             : {};
 
-        // Record remote hashes so unchanged fields won't trigger duplicate writes later
+        // Record actual remote hashes so unchanged remote fields won't trigger duplicate writes later
+        // (while keeping locally-overridden flags dirty when keepLocalOfflineSnapshot/preferLocalFlags is active)
         try {
           lastSyncedRemoteFieldHashesRef.current[wardId] = {
             ...(lastSyncedRemoteFieldHashesRef.current[wardId] || {}),
-            lists: JSON.stringify(nextLists),
-            globalChecks: JSON.stringify(nextGlobalChecks),
+            lists: JSON.stringify(
+              keepLocalOfflineSnapshot
+                ? remoteDoc.lists || {}
+                : nextLists
+            ),
+            globalChecks: JSON.stringify(
+              keepLocalOfflineSnapshot
+                ? remoteDoc.globalChecks || {}
+                : nextGlobalChecks
+            ),
             emergencyWeekDates: JSON.stringify(nextWeekDates),
-            deletedItemIds: JSON.stringify(resolvedTombstones),
-            bagCleared: JSON.stringify(bagCleared),
-            cartCleared: JSON.stringify(cartCleared),
-            equipmentCleared: JSON.stringify(equipmentCleared),
-            drugsCleared: JSON.stringify(drugsCleared),
+            deletedItemIds: JSON.stringify(
+              keepLocalOfflineSnapshot ? remoteTombstones : resolvedTombstones
+            ),
+            bagCleared: JSON.stringify(Boolean(remoteDoc.bagCleared)),
+            cartCleared: JSON.stringify(Boolean(remoteDoc.cartCleared)),
+            equipmentCleared: JSON.stringify(Boolean(remoteDoc.equipmentCleared)),
+            drugsCleared: JSON.stringify(Boolean(remoteDoc.drugsCleared)),
           };
         } catch {
           // Ignore serialization errors
@@ -798,8 +850,8 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           cartCleared,
           equipmentCleared,
           drugsCleared,
-          equipmentSeeded: Boolean(remoteDoc.equipmentSeeded),
-          drugsSeeded: Boolean(remoteDoc.drugsSeeded),
+          equipmentSeeded,
+          drugsSeeded,
           pinEnabled: Boolean(remoteDoc.pinEnabled),
           pinHash: typeof remoteDoc.pinHash === 'string' ? remoteDoc.pinHash : undefined,
           pinSalt: typeof remoteDoc.pinSalt === 'string' ? remoteDoc.pinSalt : undefined,
@@ -926,7 +978,10 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   // Optimistic 0ms React state update with 2000ms debounced localStorage & Firestore background sync
   const updateChannelData = useCallback(
-    (newData: Partial<ChannelData> | ((prev: ChannelData) => Partial<ChannelData>)) => {
+    (
+      newData: Partial<ChannelData> | ((prev: ChannelData) => Partial<ChannelData>),
+      options?: { skipRemoteSync?: boolean }
+    ) => {
       const wardId = resolveWardId(activeChannelId);
       const prevSnapshot = latestChannelDataRef.current;
       const patch = typeof newData === 'function' ? newData(prevSnapshot) : newData;
@@ -988,7 +1043,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         hasCriticalStructuralChange ? 20 : 180
       );
 
-      if (Object.keys(remotePatch).length > 0) {
+      if (!options?.skipRemoteSync && Object.keys(remotePatch).length > 0) {
         if (pendingRemotePatchRef.current && pendingRemotePatchRef.current.wardId !== wardId) {
           flushPendingRemotePatch();
         }
@@ -1009,6 +1064,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }
 
       if (
+        !options?.skipRemoteSync &&
         (getIsQuotaExceeded() || (typeof navigator !== 'undefined' && navigator.onLine === false)) &&
         Object.keys(remotePatch).length > 0
       ) {

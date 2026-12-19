@@ -184,8 +184,8 @@ export function useInventoryActions(params: UseInventoryActionsParams) {
         setDrugs([]);
         setStored(chKeys.DRUGS, []);
         if (isMaster) setStored(STORAGE_KEYS.DRUGS, []);
+        await persistClearedFlags({ drugsCleared: true }, channelId).catch(() => {});
         await clearChannelDrugsInFirebase(channelId).catch(() => {});
-        await persistClearedFlags({ drugsCleared: true }, channelId);
         logAuditEvent({
           action: 'CLEAR_DRUGS',
           targetCollection: 'medicine',

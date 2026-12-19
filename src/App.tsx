@@ -26,9 +26,14 @@ import { DrugInventoryView } from './components/DrugInventoryView';
 import { ChannelSelectorModal } from './components/ChannelSelectorModal';
 import { PinUnlockModal } from './components/PinUnlockModal';
 import { WardMembersPanel } from './components/WardMembersPanel';
+import { NetworkStatusBanner } from './components/NetworkStatusBanner';
 import { useDataContext } from './context/DataContext';
 import { getRealTargetCheckValue, parseExpDateObj } from './utils/itemUtils';
-import { calculateOverallInventoryStats, isValidInventoryItem } from './utils/inventoryStats';
+import {
+  calculateOverallInventoryStats,
+  isValidInventoryItem,
+  normalizeEquipmentMap,
+} from './utils/inventoryStats';
 import { diffDaysFromBangkokToday, formatAnyExpDisplayBE, getBangkokTodayIso } from './utils/dateUtils';
 import { getChannelStorageKeys } from './utils/helpers';
 import {
@@ -47,7 +52,7 @@ import {
   getUnreadExpiryAlerts,
   markAlertsAsRead,
 } from './utils/alertUtils';
-import { useChannelSync, persistClearedFlags } from './hooks/useChannelSync';
+import { useChannelSync, persistClearedFlags, setLocalClearedFlags } from './hooks/useChannelSync';
 import { useAuth } from './hooks/useAuth';
 import { useInventoryActions, normalizeCheckResultStatus } from './hooks/useInventoryActions';
 import { useScanner } from './hooks/useScanner';
@@ -72,6 +77,8 @@ import {
   removeDeletedItemIds,
   setDeletedItemIds,
   getDeletedItemIds,
+  clearRoomEquipmentTombstones,
+  clearDrugTombstones,
   makeItemTombstoneTokens,
   getAllExpiryAlerts,
 } from './services/storage';
@@ -84,6 +91,7 @@ import {
   buildDefaultEquipmentMasterMap,
   saveCustomDefaultEquipmentMasterText,
 } from './constants/initialData';
+import { INITIAL_DRUGS_DATA } from './constants/initialDrugs';
 import {
   CheckItemState,
   DrugItem,
@@ -150,6 +158,7 @@ import {
   uploadOptimizedImageToFirebaseStorage,
   resetWardEmergencyBagWithWriteBatch,
   resetWardCrashCartWithWriteBatch,
+  resetWardDrugsWithWriteBatch,
   resetWardEquipmentWithWriteBatch,
   subscribeQuotaStatus,
   clearQuotaExceededFlag,
@@ -410,9 +419,9 @@ export default function App() {
     });
   });
 
-  const canDelete = !wardPermissionLocks.lockStaffDeleteItems;
-  const canEditStructure = !wardPermissionLocks.lockStaffEditStructure;
-  const canExportSheets = !wardPermissionLocks.lockGoogleSheetsExport;
+  const canDelete = hasAdminAccess || canAccessAdmin || !wardPermissionLocks.lockStaffDeleteItems;
+  const canEditStructure = hasAdminAccess || canAccessAdmin || !wardPermissionLocks.lockStaffEditStructure;
+  const canExportSheets = hasAdminAccess || canAccessAdmin || !wardPermissionLocks.lockGoogleSheetsExport;
 
   // Listen for real-time user profile updates across components (or reset on logout/UID switch)
   useEffect(() => {
@@ -530,6 +539,7 @@ export default function App() {
   
   // Firebase Connectivity Test & Drawer Navigation View
   const [drawerView, setDrawerView] = useState<'main' | 'cloud' | 'friends'>('main');
+  const [lastSubDrawerView, setLastSubDrawerView] = useState<'cloud' | 'friends'>('friends');
   const [adminCenterInitialTab, setAdminCenterInitialTab] = useState<'master' | 'rules' | 'access' | 'backup'>('master');
   const [isTestingFirebase, setIsTestingFirebase] = useState(false);
   const [firebaseTestResult, setFirebaseTestResult] = useState<CloudConnectivityResult | null>(null);
@@ -1047,22 +1057,36 @@ export default function App() {
     } catch {}
   }, [selectedRoomId]);
 
-  // Clean CSS translateY() Bottom Sheet Open/Close + Smooth Swipe-Down-to-Close
-  const [drawerDragOffset, setDrawerDragOffset] = useState<number>(0);
-  const [isDraggingDrawer, setIsDraggingDrawer] = useState<boolean>(false);
+  // Clean CSS translateY() Bottom Sheet Open/Close + Smooth Swipe-Down-to-Close (Zero React re-renders during drag)
   const [shouldRenderDrawer, setShouldRenderDrawer] = useState<boolean>(false);
   const [isDrawerMounted, setIsDrawerMounted] = useState<boolean>(false);
+  const drawerPanelRef = React.useRef<HTMLDivElement>(null);
+  const isDraggingDrawerRef = React.useRef<boolean>(false);
   const dragStartYRef = React.useRef<number>(0);
   const dragStartTimeRef = React.useRef<number>(0);
   const dragOffsetRef = React.useRef<number>(0);
   const lastDrawerDragEndRef = React.useRef<number>(0);
   const drawerBodyScrollRef = React.useRef<HTMLDivElement>(null);
 
+  const resetAppDrawerTransform = React.useCallback(() => {
+    dragOffsetRef.current = 0;
+    if (drawerPanelRef.current) {
+      drawerPanelRef.current.style.transition = '';
+      drawerPanelRef.current.style.transform = '';
+    }
+  }, []);
+
+  const applyAppDrawerTransform = React.useCallback((diff: number) => {
+    if (drawerPanelRef.current) {
+      drawerPanelRef.current.style.transition = 'none';
+      drawerPanelRef.current.style.transform = `translate3d(0, ${Math.max(0, Math.round(diff))}px, 0)`;
+    }
+  }, []);
+
   useEffect(() => {
     if (isDrawerOpen) {
-      setDrawerDragOffset(0);
-      dragOffsetRef.current = 0;
-      setIsDraggingDrawer(false);
+      resetAppDrawerTransform();
+      isDraggingDrawerRef.current = false;
       setShouldRenderDrawer(true);
       let raf2 = 0;
       const raf1 = window.requestAnimationFrame(() => {
@@ -1076,50 +1100,70 @@ export default function App() {
       };
     } else {
       setIsDrawerMounted(false);
-      setIsDraggingDrawer(false);
+      isDraggingDrawerRef.current = false;
       const timer = window.setTimeout(() => {
         setShouldRenderDrawer(false);
-        setDrawerDragOffset(0);
-        dragOffsetRef.current = 0;
+        resetAppDrawerTransform();
         setDrawerView('main');
-      }, 220);
+      }, 210);
       return () => window.clearTimeout(timer);
     }
-  }, [isDrawerOpen]);
+  }, [isDrawerOpen, resetAppDrawerTransform]);
 
   const finishDrawerDrag = React.useCallback((diff: number, elapsedMs: number) => {
     const velocity = diff / Math.max(1, elapsedMs);
     lastDrawerDragEndRef.current = performance.now();
-    setIsDraggingDrawer(false);
+    isDraggingDrawerRef.current = false;
+    resetAppDrawerTransform();
     if (diff > 80 || velocity > 0.45) {
       setIsDrawerOpen(false);
-    } else {
-      setDrawerDragOffset(0);
-      dragOffsetRef.current = 0;
     }
+  }, [resetAppDrawerTransform]);
+
+  const findScrollableAncestor = React.useCallback((target: EventTarget | null): HTMLElement | null => {
+    let el = target as HTMLElement | null;
+    const root = drawerPanelRef.current;
+    while (el && el !== root) {
+      if (el.scrollHeight > el.clientHeight + 2) {
+        const oy = window.getComputedStyle(el).overflowY;
+        if (oy === 'auto' || oy === 'scroll') return el;
+      }
+      el = el.parentElement;
+    }
+    return null;
   }, []);
 
   const handleTouchStartDrawer = (e: React.TouchEvent) => {
     if ((e.target as HTMLElement)?.closest('button, a, input, select, textarea, label, [role="button"]')) return;
-    if (drawerBodyScrollRef.current && drawerBodyScrollRef.current.contains(e.target as Node) && drawerBodyScrollRef.current.scrollTop > 2) {
+    const scrollable = findScrollableAncestor(e.target);
+    if (scrollable && scrollable.scrollTop > 2) {
       return;
     }
     dragStartYRef.current = e.touches[0].clientY;
     dragStartTimeRef.current = performance.now();
     dragOffsetRef.current = 0;
-    setIsDraggingDrawer(true);
+    isDraggingDrawerRef.current = true;
   };
 
   const handleTouchMoveDrawer = (e: React.TouchEvent) => {
-    if (!isDraggingDrawer) return;
+    if (!isDraggingDrawerRef.current) return;
     const rawDiff = e.touches[0].clientY - dragStartYRef.current;
+    if (rawDiff <= 0) {
+      // User is swiping upward to scroll content down: immediately release drawer drag so native scroll handles it
+      if (dragOffsetRef.current <= 0) {
+        isDraggingDrawerRef.current = false;
+        resetAppDrawerTransform();
+        return;
+      }
+    }
+    if (rawDiff < 8 && dragOffsetRef.current === 0) return;
     const diff = rawDiff > 0 ? rawDiff : 0;
     dragOffsetRef.current = diff;
-    setDrawerDragOffset(diff);
+    applyAppDrawerTransform(diff);
   };
 
   const handleTouchEndDrawer = () => {
-    if (!isDraggingDrawer) return;
+    if (!isDraggingDrawerRef.current) return;
     finishDrawerDrag(dragOffsetRef.current, performance.now() - dragStartTimeRef.current);
   };
 
@@ -1127,30 +1171,34 @@ export default function App() {
   const handleMouseDownDrawer = (e: React.MouseEvent) => {
     if (typeof window !== 'undefined' && window.innerWidth >= 768) return;
     if ((e.target as HTMLElement)?.closest('button, a, input, select, textarea, label, [role="button"]')) return;
+    const scrollable = findScrollableAncestor(e.target);
+    if (scrollable && scrollable.scrollTop > 2) return;
     dragStartYRef.current = e.clientY;
     dragStartTimeRef.current = performance.now();
     dragOffsetRef.current = 0;
-    setIsDraggingDrawer(true);
-  };
-
-  useEffect(() => {
-    if (!isDraggingDrawer) return;
-    const onWindowMouseMove = (e: MouseEvent) => {
-      const rawDiff = e.clientY - dragStartYRef.current;
+    isDraggingDrawerRef.current = true;
+    const onWindowMouseMove = (moveEvt: MouseEvent) => {
+      if (!isDraggingDrawerRef.current) return;
+      const rawDiff = moveEvt.clientY - dragStartYRef.current;
+      if (rawDiff <= 0 && dragOffsetRef.current <= 0) {
+        isDraggingDrawerRef.current = false;
+        resetAppDrawerTransform();
+        return;
+      }
+      if (rawDiff < 8 && dragOffsetRef.current === 0) return;
       const diff = rawDiff > 0 ? rawDiff : 0;
       dragOffsetRef.current = diff;
-      setDrawerDragOffset(diff);
+      applyAppDrawerTransform(diff);
     };
     const onWindowMouseUp = () => {
+      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+      if (!isDraggingDrawerRef.current) return;
       finishDrawerDrag(dragOffsetRef.current, performance.now() - dragStartTimeRef.current);
     };
     window.addEventListener('mousemove', onWindowMouseMove);
     window.addEventListener('mouseup', onWindowMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', onWindowMouseMove);
-      window.removeEventListener('mouseup', onWindowMouseUp);
-    };
-  }, [isDraggingDrawer, finishDrawerDrag]);
+  };
 
   // Toggle Theme
   const toggleTheme = () => {
@@ -1697,6 +1745,91 @@ export default function App() {
       return updatedGlobal;
     });
   };
+
+  // Pass All Equipment Checks in All Rooms for Current Month/Round
+  const handlePassAllEquipmentThisRound = useCallback(() => {
+    const channelId = resolveWardId(activeChannelId);
+    const activeRooms = ROOMS.filter((r) => r.m);
+    let totalPassed = 0;
+
+    setGlobalChecks((prev) => {
+      const updatedGlobal: Record<string, Record<string, CheckItemState>> = { ...prev };
+      activeRooms.forEach((r) => {
+        const roomItems = (equipment[r.id] || []).filter((it) => isValidInventoryItem(it));
+        if (roomItems.length === 0) return;
+        const nextRoomChecks: Record<string, CheckItemState> = { ...(updatedGlobal[r.id] || {}) };
+        roomItems.forEach((it, idx) => {
+          const itemKey = it.id || `${r.id}_${idx}`;
+          const existing = nextRoomChecks[itemKey] || { result: '', weekVals: {} };
+          nextRoomChecks[itemKey] = {
+            ...existing,
+            result: 'ปกติ',
+            val: '1',
+          };
+          totalPassed++;
+        });
+        updatedGlobal[r.id] = nextRoomChecks;
+      });
+      setStored(getChannelChecksKey(channelId), updatedGlobal);
+      return updatedGlobal;
+    });
+
+    if (totalPassed > 0) {
+      void logAuditEvent({
+        action: 'APPROVE',
+        targetCollection: 'equipment',
+        targetId: channelId,
+        itemName: `ตรวจผ่านครุภัณฑ์ทั้งหมด (${totalPassed} รายการ)`,
+        category: 'ครุภัณฑ์ห้องผ่าตัด',
+        oldValue: '-',
+        newValue: 'ปกติทั้งหมด (รอบเดือนนี้)',
+        details: { channelId, totalPassed },
+        currentUser,
+      });
+      triggerGameToast(`ตรวจผ่านครุภัณฑ์ทั้งหมด ${totalPassed} รายการในรอบนี้แล้ว`);
+    } else {
+      triggerGameToast('ไม่พบรายการครุภัณฑ์สำหรับตรวจผ่าน');
+    }
+  }, [activeChannelId, currentUser, equipment, setGlobalChecks, triggerGameToast]);
+
+  // Clear All Equipment Check Results (Keeping Equipment Master Items Intact)
+  const handleClearAllEquipmentChecks = useCallback(() => {
+    guardWithPin('ล้างค่าการตรวจครุภัณฑ์ทั้งหมด', () => {
+      const channelId = resolveWardId(activeChannelId);
+      setGlobalChecks((prev) => {
+        const nextChecks: Record<string, Record<string, CheckItemState>> = {};
+        if (prev.bag) nextChecks.bag = prev.bag;
+        if (prev.cart) nextChecks.cart = prev.cart;
+        if (prev.drug) nextChecks.drug = prev.drug;
+        setStored(getChannelChecksKey(channelId), nextChecks);
+        updateChannelData((chPrev) => {
+          const nextPayload = {
+            lists: chPrev.lists,
+            globalChecks: nextChecks,
+            emergencyWeekDates: chPrev.emergencyWeekDates || {},
+            deletedItemIds: chPrev.deletedItemIds || [],
+          };
+          setStored(getChannelDbKey(channelId), nextPayload);
+          saveChannelDataToFirebase(channelId, nextPayload).catch(() => {});
+          return { globalChecks: nextChecks };
+        });
+        return nextChecks;
+      });
+
+      void logAuditEvent({
+        action: 'UPDATE',
+        targetCollection: 'equipment',
+        targetId: channelId,
+        itemName: 'ล้างค่าผลการตรวจครุภัณฑ์ทุกห้อง',
+        category: 'ครุภัณฑ์ห้องผ่าตัด',
+        oldValue: 'ผลการตรวจรอบปัจจุบัน',
+        newValue: 'รอตรวจทั้งหมด (คงรายการครุภัณฑ์ไว้)',
+        details: { channelId },
+        currentUser,
+      });
+      triggerGameToast('ล้างค่าผลการตรวจครุภัณฑ์ทั้งหมดแล้ว');
+    });
+  }, [activeChannelId, currentUser, guardWithPin, setGlobalChecks, triggerGameToast, updateChannelData]);
 
   // Inventory actions initialized via useInventoryActions below
 
@@ -2331,6 +2464,219 @@ export default function App() {
     guardWithPin(`แก้ไขครุภัณฑ์ ${updatedItem.name}`, () => {
       executeEditRoomEquipment(sourceRoomId, updatedItem);
     });
+  };
+
+  // Explicit single-item "Save to Database" handlers for the 3-dot menu across all 4 categories
+  const handleSaveSingleDrugToDb = async (item: DrugItem): Promise<boolean> => {
+    const channelId = resolveWardId(activeChannelId);
+    try {
+      let itemToPersist = item;
+      if (typeof item.img === 'string' && item.img.trim().startsWith('data:image/')) {
+        const url = await uploadOptimizedImageToFirebaseStorage(item.img, {
+          wardId: channelId,
+          folder: 'drugs',
+          itemId: item.id || item.name,
+        });
+        if (url && url !== item.img) {
+          itemToPersist = { ...item, img: url };
+        }
+      }
+      const ok = await saveChannelDrugItemToFirebase(channelId, itemToPersist);
+      await saveChannelDataToFirebase(channelId, {
+        lists,
+        globalChecks,
+        emergencyWeekDates,
+        deletedItemIds: getDeletedItemIds(channelId),
+      }).catch(() => {});
+      if (ok) {
+        triggerGameToast(`บันทึก "${item.name}" เข้าฐานข้อมูลแล้ว`);
+      } else {
+        triggerGameToast(`ไม่สามารถบันทึก "${item.name}" ได้ กรุณาลองใหม่`);
+      }
+      return Boolean(ok);
+    } catch (err) {
+      console.warn('handleSaveSingleDrugToDb error:', err);
+      triggerGameToast(`เกิดข้อผิดพลาดในการบันทึก "${item.name}"`);
+      return false;
+    }
+  };
+
+  const handleSaveSingleChecklistItemToDb = async (
+    type: 'bag' | 'cart',
+    item: EquipmentItem
+  ): Promise<boolean> => {
+    const channelId = resolveWardId(activeChannelId);
+    try {
+      const itemToPersist: EquipmentItem = {
+        ...item,
+        id: item.id || `${type}_${Date.now()}`,
+        type,
+      };
+      const saved = await saveChannelEquipmentItemToFirebase(channelId, itemToPersist);
+      await saveChannelDataToFirebase(channelId, {
+        lists,
+        globalChecks,
+        emergencyWeekDates,
+        deletedItemIds: getDeletedItemIds(channelId),
+      }).catch(() => {});
+      const ok = Boolean(saved);
+      if (ok) {
+        triggerGameToast(`บันทึก "${item.name}" เข้าฐานข้อมูลแล้ว`);
+      } else {
+        triggerGameToast(`ไม่สามารถบันทึก "${item.name}" ได้ กรุณาลองใหม่`);
+      }
+      return ok;
+    } catch (err) {
+      console.warn('handleSaveSingleChecklistItemToDb error:', err);
+      triggerGameToast(`เกิดข้อผิดพลาดในการบันทึก "${item.name}"`);
+      return false;
+    }
+  };
+
+  const handleSaveSingleEquipmentToDb = async (
+    roomId: string,
+    item: EquipmentItem
+  ): Promise<boolean> => {
+    const channelId = resolveWardId(activeChannelId);
+    try {
+      const itemToPersist: EquipmentItem = {
+        ...item,
+        id: item.id || `eq_${roomId}_${Date.now()}`,
+        roomId: item.roomId || roomId,
+        type: 'room',
+      };
+      const saved = await saveChannelEquipmentItemToFirebase(channelId, itemToPersist);
+      await saveChannelDataToFirebase(channelId, {
+        lists,
+        globalChecks,
+        emergencyWeekDates,
+        deletedItemIds: getDeletedItemIds(channelId),
+      }).catch(() => {});
+      const ok = Boolean(saved);
+      if (ok) {
+        triggerGameToast(`บันทึก "${item.name}" เข้าฐานข้อมูลแล้ว`);
+      } else {
+        triggerGameToast(`ไม่สามารถบันทึก "${item.name}" ได้ กรุณาลองใหม่`);
+      }
+      return ok;
+    } catch (err) {
+      console.warn('handleSaveSingleEquipmentToDb error:', err);
+      triggerGameToast(`เกิดข้อผิดพลาดในการบันทึก "${item.name}"`);
+      return false;
+    }
+  };
+
+  // Explicit batch "Save ALL items in category to Database" handlers for the top overflow menus across all 4 categories
+  const handleSaveAllDrugsToDb = async (): Promise<boolean> => {
+    const channelId = resolveWardId(activeChannelId);
+    try {
+      const normalizedDrugs: DrugItem[] = [];
+      for (const item of drugs) {
+        if (typeof item.img === 'string' && item.img.trim().startsWith('data:image/')) {
+          const url = await uploadOptimizedImageToFirebaseStorage(item.img, {
+            wardId: channelId,
+            folder: 'drugs',
+            itemId: item.id || item.name,
+          }).catch(() => item.img);
+          normalizedDrugs.push(url && url !== item.img ? { ...item, img: url } : item);
+        } else {
+          normalizedDrugs.push(item);
+        }
+      }
+      const ok = await saveChannelBatchDrugsToFirebase(channelId, normalizedDrugs);
+      await saveChannelDataToFirebase(channelId, {
+        lists,
+        globalChecks,
+        emergencyWeekDates,
+        deletedItemIds: getDeletedItemIds(channelId),
+      }).catch(() => {});
+      if (ok) {
+        triggerGameToast(`บันทึกคลังยาทั้งหมด (${normalizedDrugs.length} รายการ) เข้าฐานข้อมูลแล้ว`);
+      } else {
+        triggerGameToast('ไม่สามารถบันทึกคลังยาทั้งหมดได้ กรุณาลองใหม่');
+      }
+      return Boolean(ok);
+    } catch (err) {
+      console.warn('handleSaveAllDrugsToDb error:', err);
+      triggerGameToast('เกิดข้อผิดพลาดในการบันทึกคลังยาทั้งหมด');
+      return false;
+    }
+  };
+
+  const handleSaveAllChecklistToDb = async (type: 'bag' | 'cart'): Promise<boolean> => {
+    const channelId = resolveWardId(activeChannelId);
+    const label = type === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
+    try {
+      const cfg = lists[type];
+      const flatItems: EquipmentItem[] = [];
+      if (cfg?.groups) {
+        Object.entries(cfg.groups).forEach(([groupName, items]) => {
+          (Array.isArray(items) ? items : []).forEach((it, idx) => {
+            flatItems.push({
+              ...it,
+              id: it.id || `${type}_${groupName || 'grp'}_${idx}`,
+              type,
+              groupName: it.groupName || groupName || '',
+            });
+          });
+        });
+      }
+      if (flatItems.length > 0) {
+        await saveChannelBatchEquipmentToFirebase(channelId, flatItems);
+      }
+      const ok = await saveChannelDataToFirebase(channelId, {
+        lists,
+        globalChecks,
+        emergencyWeekDates,
+        deletedItemIds: getDeletedItemIds(channelId),
+      });
+      if (ok) {
+        triggerGameToast(`บันทึก${label}ทั้งหมด (${flatItems.length} รายการ) เข้าฐานข้อมูลแล้ว`);
+      } else {
+        triggerGameToast(`ไม่สามารถบันทึก${label}ทั้งหมดได้ กรุณาลองใหม่`);
+      }
+      return Boolean(ok);
+    } catch (err) {
+      console.warn('handleSaveAllChecklistToDb error:', err);
+      triggerGameToast(`เกิดข้อผิดพลาดในการบันทึก${label}ทั้งหมด`);
+      return false;
+    }
+  };
+
+  const handleSaveAllEquipmentToDb = async (): Promise<boolean> => {
+    const channelId = resolveWardId(activeChannelId);
+    try {
+      const flatEq: EquipmentItem[] = [];
+      Object.entries(equipment).forEach(([rId, items]) => {
+        (items || []).forEach((it, idx) => {
+          flatEq.push({
+            ...it,
+            id: it.id || `eq_${rId}_${idx}`,
+            roomId: it.roomId || rId,
+            type: 'room',
+          });
+        });
+      });
+      if (flatEq.length > 0) {
+        await saveChannelBatchEquipmentToFirebase(channelId, flatEq);
+      }
+      const ok = await saveChannelDataToFirebase(channelId, {
+        lists,
+        globalChecks,
+        emergencyWeekDates,
+        deletedItemIds: getDeletedItemIds(channelId),
+      });
+      if (ok) {
+        triggerGameToast(`บันทึกครุภัณฑ์ทั้งหมด (${flatEq.length} รายการ) เข้าฐานข้อมูลแล้ว`);
+      } else {
+        triggerGameToast('ไม่สามารถบันทึกครุภัณฑ์ทั้งหมดได้ กรุณาลองใหม่');
+      }
+      return Boolean(ok);
+    } catch (err) {
+      console.warn('handleSaveAllEquipmentToDb error:', err);
+      triggerGameToast('เกิดข้อผิดพลาดในการบันทึกครุภัณฑ์ทั้งหมด');
+      return false;
+    }
   };
 
   const handleSaveRotatedImage = async (newImageUrl: string) => {
@@ -3096,7 +3442,10 @@ export default function App() {
       const channelId = resolveWardId(activeChannelId);
       const isMaster = isDefaultWard(channelId);
       const chKeys = getChannelStorageKeys(channelId);
-      const masterEquipmentMap = buildDefaultEquipmentMasterMap(customMasterText);
+      const masterEquipmentMap = normalizeEquipmentMap(
+        buildDefaultEquipmentMasterMap(customMasterText),
+        ROOMS
+      );
       const expectedCount = Object.values(masterEquipmentMap).reduce(
         (sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0),
         0
@@ -3127,32 +3476,41 @@ export default function App() {
         // non-blocking
       }
 
+      const standardItems = Object.entries(masterEquipmentMap).flatMap(([rId, arr]) =>
+        (arr || []).map((it) => ({ ...it, roomId: it.roomId || rId }))
+      );
+
+      // Clear room-scoped & standard-item tombstones locally BEFORE Firestore sync so listeners never re-filter loaded items
+      const preCleanedTombstones = clearRoomEquipmentTombstones(getDeletedItemIds(channelId), {
+        standardItems,
+      });
+      setDeletedItemIds(channelId, preCleanedTombstones);
+      setLocalClearedFlags({ equipmentCleared: false, equipmentSeeded: true }, channelId);
+
+      // Temporarily guard local 91 items from any intermediate empty snapshot while writeBatch is in flight
+      try {
+        localStorage.setItem(`anesthesia_offline_override_ts_${channelId}`, String(Date.now()));
+      } catch {}
+
+      setEquipment(masterEquipmentMap);
+      setStored(chKeys.EQ, masterEquipmentMap);
+      if (isMaster) setStored(STORAGE_KEYS.EQ, masterEquipmentMap);
+
       const res = await resetWardEquipmentWithWriteBatch(channelId, masterEquipmentMap);
       const isOfflineFallback = !res.ok;
 
       const cleanedTombstones = res.ok
-        ? res.cleanedTombstones
-        : getDeletedItemIds(channelId).filter((tok) => {
-            const s = String(tok || '').trim();
-            if (!s) return false;
-            if (
-              s.startsWith('sig:room|') ||
-              s.startsWith('name:room|') ||
-              s.startsWith('code:room|') ||
-              s.startsWith('key:eq_') ||
-              s.startsWith('id:EQ-') ||
-              s.startsWith('id:eq_') ||
-              s.startsWith('EQ-') ||
-              s.startsWith('eq_')
-            ) {
-              return false;
-            }
-            return true;
-          });
+        ? clearRoomEquipmentTombstones(res.cleanedTombstones, { standardItems })
+        : preCleanedTombstones;
 
       if (isOfflineFallback) {
+        console.warn('[handleResetEquipmentToStandard] Firestore write fallback:', res.error);
         try {
           localStorage.setItem(`anesthesia_offline_override_ts_${channelId}`, String(Date.now()));
+        } catch {}
+      } else {
+        try {
+          localStorage.removeItem(`anesthesia_offline_override_ts_${channelId}`);
         } catch {}
       }
 
@@ -3161,26 +3519,37 @@ export default function App() {
       setStored(chKeys.EQ, masterEquipmentMap);
       if (isMaster) setStored(STORAGE_KEYS.EQ, masterEquipmentMap);
 
-      updateChannelData((prev) => {
-        const nextChecks: Record<string, Record<string, CheckItemState>> = {};
-        if (prev.globalChecks?.bag) nextChecks.bag = prev.globalChecks.bag;
-        if (prev.globalChecks?.cart) nextChecks.cart = prev.globalChecks.cart;
-        setStored(getChannelChecksKey(channelId), nextChecks);
-        setStored(getChannelDbKey(channelId), {
-          lists: prev.lists,
-          globalChecks: nextChecks,
-          emergencyWeekDates: prev.emergencyWeekDates || {},
-          deletedItemIds: cleanedTombstones,
-          equipmentCleared: false,
-        });
-        return {
-          globalChecks: nextChecks,
-          deletedItemIds: cleanedTombstones,
-          equipmentCleared: false,
-        };
-      });
+      // Use skipRemoteSync: when res.ok is true, resetWardEquipmentWithWriteBatch already committed the ward doc;
+      // when res.ok is false, avoid writing a newer remote timestamp that would invalidate offlineOverrideTs!
+      updateChannelData(
+        (prev) => {
+          const nextChecks: Record<string, Record<string, CheckItemState>> = {};
+          if (prev.globalChecks?.bag) nextChecks.bag = prev.globalChecks.bag;
+          if (prev.globalChecks?.cart) nextChecks.cart = prev.globalChecks.cart;
+          setStored(getChannelChecksKey(channelId), nextChecks);
+          setStored(getChannelDbKey(channelId), {
+            lists: prev.lists,
+            globalChecks: nextChecks,
+            emergencyWeekDates: prev.emergencyWeekDates || {},
+            deletedItemIds: cleanedTombstones,
+            bagCleared: prev.bagCleared,
+            cartCleared: prev.cartCleared,
+            drugsCleared: prev.drugsCleared,
+            drugsSeeded: prev.drugsSeeded,
+            equipmentCleared: false,
+            equipmentSeeded: true,
+          });
+          return {
+            globalChecks: nextChecks,
+            deletedItemIds: cleanedTombstones,
+            equipmentCleared: false,
+            equipmentSeeded: true,
+          };
+        },
+        { skipRemoteSync: true }
+      );
 
-      await persistClearedFlags({ equipmentCleared: false }, channelId).catch(() => {});
+      setLocalClearedFlags({ equipmentCleared: false, equipmentSeeded: true }, channelId);
       reRenderData();
 
       void logAuditEvent({
@@ -3198,6 +3567,7 @@ export default function App() {
           deletedCount: res.deletedCount || 0,
           writtenCount: res.writtenCount || expectedCount,
           offlineFallback: isOfflineFallback,
+          ...(res.error ? { fallbackReason: res.error } : {}),
         },
         currentUser,
       });
@@ -3212,6 +3582,7 @@ export default function App() {
         deletedCount: res.deletedCount || 0,
         writtenCount: res.writtenCount || expectedCount,
         offlineFallback: isOfflineFallback,
+        ...(isOfflineFallback && res.error ? { error: res.error } : {}),
       };
     },
     [
@@ -3230,6 +3601,158 @@ export default function App() {
       updateChannelData,
     ]
   );
+
+  // 🔄 Atomic Reset/Load Standard Drug Inventory (47 รายการ) with Offline Cache Fallback
+  const handleResetDrugsToStandard47 = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+    deletedCount?: number;
+    writtenCount?: number;
+    offlineFallback?: boolean;
+  }> => {
+    if (!canEditStructure && !hasAdminAccess && drugs.length > 0) {
+      triggerGameToast('ผู้ดูแลระบบล็อกสิทธิ์การแก้ไขโครงสร้างคลังยาไว้');
+      return { ok: false, error: 'ผู้ดูแลระบบล็อกสิทธิ์การแก้ไขโครงสร้างคลังยาไว้' };
+    }
+
+    const channelId = resolveWardId(activeChannelId);
+    const isMaster = isDefaultWard(channelId);
+    const chKeys = getChannelStorageKeys(channelId);
+    const standardDrugs: DrugItem[] = INITIAL_DRUGS_DATA.map((d) => ({
+      ...d,
+      channelId,
+    }));
+
+    try {
+      await recordWardSnapshot(
+        {
+          id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          label: `ก่อนโหลดข้อมูลคลังยามาตรฐาน (${standardDrugs.length} รายการ)`,
+          createdAt: new Date().toISOString(),
+          channelId,
+          drugs: JSON.parse(JSON.stringify(drugs)),
+          equipment: JSON.parse(JSON.stringify(equipment)),
+          lists: JSON.parse(JSON.stringify(lists)),
+          globalChecks: JSON.parse(JSON.stringify(globalChecks)),
+          emergencyWeekDates: JSON.parse(JSON.stringify(emergencyWeekDates)),
+        },
+        currentUser?.displayName || currentUser?.name || 'Admin'
+      );
+    } catch {
+      // non-blocking
+    }
+
+    const preCleanedTombstones = clearDrugTombstones(getDeletedItemIds(channelId), {
+      standardItems: standardDrugs,
+    });
+    setDeletedItemIds(channelId, preCleanedTombstones);
+    setLocalClearedFlags({ drugsCleared: false, drugsSeeded: true }, channelId);
+
+    try {
+      localStorage.setItem(`anesthesia_offline_override_ts_${channelId}`, String(Date.now()));
+    } catch {}
+
+    setDrugs(standardDrugs);
+    setStored(chKeys.DRUGS, standardDrugs);
+    if (isMaster) setStored(STORAGE_KEYS.DRUGS, standardDrugs);
+
+    const res = await resetWardDrugsWithWriteBatch(channelId, standardDrugs);
+    const isOfflineFallback = !res.ok;
+
+    const cleanedTombstones = res.ok
+      ? clearDrugTombstones(res.cleanedTombstones, { standardItems: standardDrugs })
+      : preCleanedTombstones;
+
+    if (isOfflineFallback) {
+      console.warn('[handleResetDrugsToStandard47] Firestore write fallback:', res.error);
+      try {
+        localStorage.setItem(`anesthesia_offline_override_ts_${channelId}`, String(Date.now()));
+      } catch {}
+    } else {
+      try {
+        localStorage.removeItem(`anesthesia_offline_override_ts_${channelId}`);
+      } catch {}
+    }
+
+    setDeletedItemIds(channelId, cleanedTombstones);
+    setDrugs(standardDrugs);
+    setStored(chKeys.DRUGS, standardDrugs);
+    if (isMaster) setStored(STORAGE_KEYS.DRUGS, standardDrugs);
+
+    updateChannelData(
+      (prev) => {
+        setStored(getChannelDbKey(channelId), {
+          lists: prev.lists,
+          globalChecks: prev.globalChecks || {},
+          emergencyWeekDates: prev.emergencyWeekDates || {},
+          deletedItemIds: cleanedTombstones,
+          bagCleared: prev.bagCleared,
+          cartCleared: prev.cartCleared,
+          drugsCleared: false,
+          drugsSeeded: true,
+          equipmentCleared: prev.equipmentCleared,
+          equipmentSeeded: prev.equipmentSeeded,
+        });
+        return {
+          deletedItemIds: cleanedTombstones,
+          drugsCleared: false,
+          drugsSeeded: true,
+        };
+      },
+      { skipRemoteSync: true }
+    );
+
+    setLocalClearedFlags({ drugsCleared: false, drugsSeeded: true }, channelId);
+    reRenderData();
+
+    void logAuditEvent({
+      action: 'RESTORE',
+      targetCollection: 'drugs',
+      targetId: channelId,
+      itemName: `โหลดข้อมูลคลังยามาตรฐาน (${standardDrugs.length} รายการ)`,
+      category: 'คลังยาและสารน้ำ',
+      oldValue: `ลบรายการเดิม ${res.deletedCount || 0} รายการ`,
+      newValue: isOfflineFallback
+        ? `บันทึกคลังยา ${standardDrugs.length} รายการลง Offline Cache`
+        : `บันทึกคลังยา ${res.writtenCount} รายการ`,
+      details: {
+        channelId,
+        deletedCount: res.deletedCount || 0,
+        writtenCount: res.writtenCount || standardDrugs.length,
+        offlineFallback: isOfflineFallback,
+        ...(res.error ? { fallbackReason: res.error } : {}),
+      },
+      currentUser,
+    });
+
+    triggerGameToast(
+      isOfflineFallback
+        ? `โหลดคลังยามาตรฐาน ${standardDrugs.length} รายการลง Offline Cache ในเครื่องแล้ว`
+        : `โหลดคลังยามาตรฐาน ${res.writtenCount || standardDrugs.length} รายการลงฐานข้อมูลแล้ว`
+    );
+    return {
+      ok: true,
+      deletedCount: res.deletedCount || 0,
+      writtenCount: res.writtenCount || standardDrugs.length,
+      offlineFallback: isOfflineFallback,
+      ...(isOfflineFallback && res.error ? { error: res.error } : {}),
+    };
+  }, [
+    activeChannelId,
+    canEditStructure,
+    currentUser,
+    drugs,
+    emergencyWeekDates,
+    equipment,
+    globalChecks,
+    hasAdminAccess,
+    lists,
+    reRenderData,
+    recordWardSnapshot,
+    setDrugs,
+    triggerGameToast,
+    updateChannelData,
+  ]);
 
   // Calculate Expiry Alerts (Strict Asia/Bangkok UTC+7 + Buddhist Era normalization + Sub-item subExps)
   const expiryAlerts = useMemo<ExpiryAlertItem[]>(() => {
@@ -3783,21 +4306,40 @@ export default function App() {
         const roomEdits = edits.filter((e) => e.categoryType === 'room');
         const listEdits = edits.filter((e) => e.categoryType === 'bag' || e.categoryType === 'cart');
 
-        // 1. Apply drug edits
+        // 1. Apply drug edits (supporting all DrugInventoryReportPreview fields)
         if (drugEdits.length > 0) {
           const editById = new Map(drugEdits.map((e) => [e.itemId, e]));
           const nextDrugs = drugs.map((d) => {
             const ed = editById.get(d.id);
             if (!ed) return d;
             const parsedNum = Number(String(ed.qtyText).replace(/[^\d.-]/g, ''));
+            const nextCatCandidate = ed.targetGroupOrRoom || ed.drugCategory;
+            const resolvedCat: DrugItem['category'] =
+              nextCatCandidate === 'quarterly' || nextCatCandidate === 'adhoc' || nextCatCandidate === 'monthly'
+                ? nextCatCandidate
+                : d.category;
             return {
               ...d,
               ...(canEditStructure
                 ? {
                     name: ed.name.trim() || d.name,
+                    category: resolvedCat,
                     remaining: Number.isFinite(parsedNum) ? Math.max(0, parsedNum) : d.remaining,
+                    ...(ed.receivedDate !== undefined ? { receivedDate: ed.receivedDate.trim() } : {}),
+                    ...(ed.receivedQty !== undefined && Number.isFinite(Number(ed.receivedQty))
+                      ? { receivedQty: Math.max(0, Number(ed.receivedQty)) }
+                      : {}),
+                    ...(ed.minStock !== undefined && Number.isFinite(Number(ed.minStock))
+                      ? { minStock: Math.max(0, Number(ed.minStock)) }
+                      : {}),
+                    ...(ed.batchRequest !== undefined ? { batchRequest: ed.batchRequest.trim() } : {}),
+                    ...(ed.unit !== undefined ? { unit: ed.unit.trim() } : {}),
+                    ...(ed.lotNumber !== undefined ? { lotNumber: ed.lotNumber.trim() } : {}),
+                    ...(ed.note !== undefined ? { note: ed.note.trim() } : {}),
                   }
-                : {}),
+                : {
+                    ...(ed.note !== undefined ? { note: ed.note.trim() } : {}),
+                  }),
               expDate: ed.expText.trim() || '',
               exp: ed.expText.trim() || undefined,
               ...(ed.img !== undefined ? { img: ed.img } : {}),
@@ -3809,45 +4351,75 @@ export default function App() {
           await saveChannelBatchDrugsToFirebase(channelId, nextDrugs).catch(() => {});
         }
 
-        // 2. Apply room equipment edits
+        // 2. Apply room equipment edits (supporting all 14 EquipmentReportPreview fields & room move)
         if (roomEdits.length > 0) {
           const updatedRoomItemsToPush: EquipmentItem[] = [];
           const nextEq: Record<string, EquipmentItem[]> = { ...equipment };
           roomEdits.forEach((ed) => {
-            const arr = Array.isArray(nextEq[ed.groupOrRoom]) ? [...nextEq[ed.groupOrRoom]] : [];
+            const sourceRoom = ed.groupOrRoom;
+            const targetRoom = canEditStructure && ed.targetGroupOrRoom ? ed.targetGroupOrRoom : sourceRoom;
+            const arr = Array.isArray(nextEq[sourceRoom]) ? [...nextEq[sourceRoom]] : [];
             const idx = arr.findIndex(
-              (it, i) => it.id === ed.itemId || `${ed.groupOrRoom}_${i}` === ed.itemId
+              (it, i) => it.id === ed.itemId || `${sourceRoom}_${i}` === ed.itemId
             );
             if (idx >= 0) {
+              const prevItem = arr[idx];
+              const cleanOrderNo = ed.orderNo !== undefined ? ed.orderNo.trim() : undefined;
+              const cleanAssetCode = ed.assetCode !== undefined ? ed.assetCode.trim() : undefined;
+              const cleanSapCode = ed.sapCode !== undefined ? ed.sapCode.trim() : undefined;
+              const cleanStatusNote = ed.statusNote !== undefined ? ed.statusNote.trim() : undefined;
               const updated: EquipmentItem = {
-                ...arr[idx],
-                id: arr[idx].id || ed.itemId,
+                ...prevItem,
+                id: prevItem.id || ed.itemId,
                 type: 'room',
-                roomId: ed.groupOrRoom,
+                roomId: targetRoom,
                 ...(canEditStructure
                   ? {
-                      name: ed.name.trim() || arr[idx].name,
+                      name: ed.name.trim() || prevItem.name,
                       qty: ed.qtyText.trim() || '1',
-                      ...(ed.orderNo !== undefined
-                        ? { orderNo: ed.orderNo, orderNumber: ed.orderNo, no: ed.orderNo }
+                      unitText: ed.unitText !== undefined ? ed.unitText.trim() : prevItem.unitText,
+                      ...(cleanOrderNo !== undefined
+                        ? { orderNo: cleanOrderNo, orderNumber: cleanOrderNo, no: cleanOrderNo }
                         : {}),
-                      ...(ed.assetCode !== undefined
-                        ? { assetCode: ed.assetCode, code: ed.assetCode }
+                      ...(cleanAssetCode !== undefined
+                        ? { assetCode: cleanAssetCode, code: cleanAssetCode }
                         : {}),
-                      ...(ed.sapCode !== undefined ? { sapCode: ed.sapCode, sap: ed.sapCode } : {}),
-                      ...(ed.spec !== undefined ? { spec: ed.spec } : {}),
-                      ...(ed.price !== undefined ? { price: ed.price } : {}),
-                      ...(ed.location !== undefined ? { location: ed.location } : {}),
-                      ...(ed.statusNote !== undefined
-                        ? { statusNote: ed.statusNote, note: ed.statusNote }
+                      ...(cleanSapCode !== undefined ? { sapCode: cleanSapCode, sap: cleanSapCode } : {}),
+                      ...(ed.spec !== undefined ? { spec: ed.spec.trim() } : {}),
+                      ...(ed.source !== undefined ? { source: ed.source.trim() } : {}),
+                      ...(ed.date !== undefined ? { date: ed.date.trim() } : {}),
+                      ...(ed.tax !== undefined ? { tax: ed.tax.trim() } : {}),
+                      ...(ed.price !== undefined ? { price: ed.price.trim() } : {}),
+                      ...(ed.location !== undefined ? { location: ed.location.trim() } : {}),
+                      ...(ed.status !== undefined ? { status: ed.status.trim() } : {}),
+                      ...(cleanStatusNote !== undefined
+                        ? { statusNote: cleanStatusNote, note: cleanStatusNote }
                         : {}),
                     }
-                  : {}),
+                  : {
+                      ...(ed.status !== undefined ? { status: ed.status.trim() } : {}),
+                      ...(cleanStatusNote !== undefined
+                        ? { statusNote: cleanStatusNote, note: cleanStatusNote }
+                        : {}),
+                    }),
                 exp: ed.expText.trim() || undefined,
                 ...(ed.img !== undefined ? { img: ed.img } : {}),
               };
-              arr[idx] = updated;
-              nextEq[ed.groupOrRoom] = arr;
+              if (targetRoom !== sourceRoom) {
+                arr.splice(idx, 1);
+                nextEq[sourceRoom] = arr;
+                const destArr = Array.isArray(nextEq[targetRoom]) ? [...nextEq[targetRoom]] : [];
+                destArr.push(updated);
+                destArr.sort((a, b) => {
+                  const na = parseInt(String(a.orderNo || a.orderNumber || a.no || '').replace(/\D/g, ''), 10);
+                  const nb = parseInt(String(b.orderNo || b.orderNumber || b.no || '').replace(/\D/g, ''), 10);
+                  return (isNaN(na) ? 999999 : na) - (isNaN(nb) ? 999999 : nb);
+                });
+                nextEq[targetRoom] = destArr;
+              } else {
+                arr[idx] = updated;
+                nextEq[sourceRoom] = arr;
+              }
               updatedRoomItemsToPush.push(updated);
             }
           });
@@ -3861,7 +4433,7 @@ export default function App() {
           }
         }
 
-        // 3. Apply bag / cart edits
+        // 3. Apply bag / cart edits (supporting all EmergencyChecklistReportPreview fields & sub-items)
         if (listEdits.length > 0) {
           const updatedListItemsToPush: EquipmentItem[] = [];
           const nextLists: Record<string, ListConfig> = JSON.parse(JSON.stringify(lists || {}));
@@ -3869,28 +4441,50 @@ export default function App() {
             const cat = ed.categoryType;
             const listCfg = nextLists[cat];
             if (!listCfg?.groups) return;
-            const arr = listCfg.groups[ed.groupOrRoom];
+            const sourceGroup = ed.groupOrRoom;
+            const targetGroup = canEditStructure && ed.targetGroupOrRoom ? ed.targetGroupOrRoom.trim() : sourceGroup;
+            const arr = listCfg.groups[sourceGroup];
             if (!Array.isArray(arr)) return;
             const idx = arr.findIndex(
-              (it, i) => it.id === ed.itemId || `${cat}_${ed.groupOrRoom}_${i}` === ed.itemId
+              (it, i) => it.id === ed.itemId || `${cat}_${sourceGroup}_${i}` === ed.itemId
             );
             if (idx >= 0) {
+              const prevItem = arr[idx];
+              const cleanSubItems = Array.isArray(ed.subItems) ? ed.subItems.filter((s) => s.trim() !== '') : undefined;
               const updated: EquipmentItem = {
-                ...arr[idx],
-                id: arr[idx].id || ed.itemId,
+                ...prevItem,
+                id: prevItem.id || ed.itemId,
                 type: cat,
-                category: ed.groupOrRoom,
-                location: ed.groupOrRoom,
+                category: targetGroup,
+                location: targetGroup,
                 ...(canEditStructure
                   ? {
-                      name: ed.name.trim() || arr[idx].name,
+                      name: ed.name.trim() || prevItem.name,
                       qty: ed.qtyText.trim() || '1',
+                      unitText: ed.unitText !== undefined ? ed.unitText.trim() : prevItem.unitText,
+                      ...(ed.spec !== undefined ? { spec: ed.spec.trim() } : {}),
+                      ...(ed.note !== undefined ? { note: ed.note.trim() } : {}),
+                      ...(ed.checkType !== undefined ? { checkType: ed.checkType } : {}),
+                      ...(cleanSubItems !== undefined ? { subItems: cleanSubItems } : {}),
+                      ...(ed.subItemQuantities !== undefined ? { subItemQuantities: ed.subItemQuantities } : {}),
+                      ...(ed.subExps !== undefined ? { subExps: ed.subExps } : {}),
                     }
-                  : {}),
+                  : {
+                      ...(ed.note !== undefined ? { note: ed.note.trim() } : {}),
+                      ...(ed.subExps !== undefined ? { subExps: ed.subExps } : {}),
+                    }),
                 exp: ed.expText.trim() || undefined,
                 ...(ed.img !== undefined ? { img: ed.img } : {}),
               };
-              arr[idx] = updated;
+              if (targetGroup !== sourceGroup) {
+                arr.splice(idx, 1);
+                if (!Array.isArray(listCfg.groups[targetGroup])) {
+                  listCfg.groups[targetGroup] = [];
+                }
+                listCfg.groups[targetGroup].push(updated);
+              } else {
+                arr[idx] = updated;
+              }
               updatedListItemsToPush.push(updated);
             }
           });
@@ -3926,6 +4520,7 @@ export default function App() {
     },
     [
       activeChannelId,
+      canEditStructure,
       currentUser,
       drugs,
       equipment,
@@ -3970,14 +4565,15 @@ export default function App() {
               name: it.name,
               category: cat,
               remaining: safeQty,
-              receivedDate: todayIso,
-              receivedQty: safeQty,
-              minStock: 5,
-              batchRequest: '',
-              unit: 'amp',
+              receivedDate: it.receivedDate || todayIso,
+              receivedQty: it.receivedQty !== undefined ? Math.max(0, Number(it.receivedQty) || 0) : safeQty,
+              minStock: it.minStock !== undefined ? Math.max(0, Number(it.minStock) || 0) : 5,
+              batchRequest: it.batchRequest || '',
+              unit: it.unit || 'amp',
+              ...(it.lotNumber ? { lotNumber: it.lotNumber } : {}),
               expDate: it.exp || '',
               ...(it.exp ? { exp: it.exp } : {}),
-              note: '',
+              note: it.note || '',
             };
           });
           const nextDrugs = [...drugs, ...newDrugs];
@@ -4000,6 +4596,9 @@ export default function App() {
               ...(it.assetCode ? { assetCode: it.assetCode, code: it.assetCode } : {}),
               ...(it.sapCode ? { sapCode: it.sapCode, sap: it.sapCode } : {}),
               ...(it.spec ? { spec: it.spec } : {}),
+              ...(it.source ? { source: it.source } : {}),
+              ...(it.date ? { date: it.date } : {}),
+              ...(it.tax ? { tax: it.tax } : {}),
               ...(it.price ? { price: it.price } : {}),
               ...(it.location ? { location: it.location } : {}),
               ...(it.statusNote ? { statusNote: it.statusNote, note: it.statusNote } : {}),
@@ -4022,6 +4621,13 @@ export default function App() {
             id: `${cat}_bulk_${nowStamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
             name: it.name,
             qty: it.qty || '1',
+            ...(it.unitText ? { unitText: it.unitText } : {}),
+            ...(it.spec ? { spec: it.spec } : {}),
+            ...(it.note ? { note: it.note } : {}),
+            ...(it.checkType ? { checkType: it.checkType } : {}),
+            ...(it.subItems ? { subItems: it.subItems } : {}),
+            ...(it.subItemQuantities ? { subItemQuantities: it.subItemQuantities } : {}),
+            ...(it.subExps ? { subExps: it.subExps } : {}),
             ...(it.exp ? { exp: it.exp } : {}),
             type: cat,
             category: groupName,
@@ -4597,7 +5203,7 @@ export default function App() {
   return (
     <div
       ref={contentRef}
-      className={`min-h-dvh w-full max-w-full overflow-x-clip font-['TH_Sarabun_New','Sarabun',sans-serif] relative transition-colors duration-300 ease-out flex flex-col ${
+      className={`min-h-dvh w-full max-w-full overflow-x-clip font-sans relative transition-colors duration-300 ease-out flex flex-col ${
         isDark ? 'bg-[#131314] text-[#E3E3E3]' : 'bg-slate-50 text-slate-900'
       }`}
     >
@@ -4642,7 +5248,7 @@ export default function App() {
                 <p className="font-bold">
                   โควตาการเขียนข้อมูล Cloud Firestore ประจำวันเต็มชั่วคราว — ระบบสลับมาบันทึกใน Offline Cache ในเครื่องให้อัตโนมัติแล้ว
                 </p>
-                <p className="text-[11px] sm:text-xs opacity-90 mt-0.5">
+                <p className="text-xs sm:text-[13px] opacity-90 mt-0.5">
                   ข้อมูลทั้งหมดที่คุณแก้ไขยังคงปลอดภัยในเครื่อง และโควตาฟรีจะรีเซ็ตอัตโนมัติเวลา 15:00 น. (เวลาไทย)
                 </p>
               </div>
@@ -4678,21 +5284,24 @@ export default function App() {
             currentView === 'drug_check'
               ? 'ค้นหาชื่อยา, สารน้ำ, บาร์โค้ด...'
               : 'ค้นหาอุปกรณ์, ตำแหน่ง...';
+          const isCompactHeader = !isTopHeaderVisible;
           return (
             <div
-              className={`sticky top-0 z-40 flex items-center justify-between gap-2.5 flex-wrap xl:flex-nowrap bg-white/95 dark:bg-[#131314]/95 backdrop-blur-md -mx-4 sm:-mx-6 xl:-mx-8 px-4 sm:px-6 xl:px-8 py-2.5 mb-4 border-b border-slate-200/80 dark:border-white/10 transition-opacity duration-200 lg:transition-all lg:duration-200 lg:ease-out ${
+              className={`sticky top-0 z-40 flex items-center justify-between flex-wrap xl:flex-nowrap bg-white/95 dark:bg-[#131314]/95 backdrop-blur-md -mx-4 sm:-mx-6 xl:-mx-8 px-4 sm:px-6 xl:px-8 border-b border-slate-200/70 dark:border-white/[0.07] transition-[padding,gap,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
+                isCompactHeader
+                  ? 'py-1.5 gap-1.5 mb-3 xl:py-2.5 xl:gap-2.5 xl:mb-4'
+                  : 'py-2.5 gap-2.5 mb-4'
+              } ${
                 isRoomDrawerOpen || isExternalModalOpen
                   ? 'opacity-0 pointer-events-none'
-                  : isTopHeaderVisible
-                  ? 'opacity-100 pointer-events-auto lg:translate-y-0'
-                  : 'opacity-100 pointer-events-auto lg:-translate-y-3 lg:opacity-0 lg:pointer-events-none'
+                  : 'opacity-100 pointer-events-auto'
               }`}
             >
-              <div className="order-1 flex items-center gap-2.5 min-w-0">
+              <div className="order-1 flex items-center gap-2 min-w-0">
                 <button
                   onClick={handleUiBackToHome}
                   type="button"
-                  className="flex items-center gap-1 px-2 py-1.5 -ml-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-[#C4C7C5] dark:hover:text-[#E3E3E3] dark:hover:bg-[#282A2C] font-semibold text-xs sm:text-sm transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                  className="flex items-center gap-1 px-2 py-1 -ml-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-[#C4C7C5] dark:hover:text-[#E3E3E3] dark:hover:bg-[#282A2C] font-semibold text-xs sm:text-sm transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   <ChevronLeft className="w-4 h-4 stroke-[2.25] pointer-events-none" />
                   <span className="pointer-events-none">หน้าหลัก</span>
@@ -4711,33 +5320,41 @@ export default function App() {
 
               {isSearchableSubView && (
                 <>
-                  <div className="order-4 w-full xl:order-3 xl:flex-1 xl:min-w-[200px] xl:max-w-[300px] flex items-center gap-1.5 min-w-0">
-                    <div className="relative flex-1 min-w-0">
-                      <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#8E918F]" />
-                      <input
-                        type="text"
-                        value={subViewSearchQuery}
-                        onChange={(e) => setSubViewSearchQuery(e.target.value)}
-                        placeholder={searchPlaceholder}
-                        className="w-full h-8.5 pl-8.5 pr-8 rounded-xl bg-slate-100/80 dark:bg-[#1E1F20] border border-transparent focus:border-slate-300 dark:focus:border-white/20 text-slate-900 dark:text-[#E3E3E3] text-xs font-medium outline-none transition placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
-                      />
-                      {subViewSearchQuery && (
-                        <button
-                          type="button"
-                          onClick={() => setSubViewSearchQuery('')}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-[#E3E3E3] cursor-pointer"
-                          aria-label="ล้างคำค้นหา"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                  {/* Collapsible Search Row on Mobile Scroll Down (always visible on xl+ single-row bar) */}
+                  <div
+                    data-open={isTopHeaderVisible ? 'true' : 'false'}
+                    className="order-4 w-full xl:order-3 xl:flex-1 xl:min-w-[200px] xl:max-w-[300px] collapsible-grid xl:!grid-rows-[1fr] xl:!opacity-100 xl:!transform-none"
+                  >
+                    <div className="collapsible-inner">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="relative flex-1 min-w-0">
+                          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#A3A8AE]" />
+                          <input
+                            type="text"
+                            value={subViewSearchQuery}
+                            onChange={(e) => setSubViewSearchQuery(e.target.value)}
+                            placeholder={searchPlaceholder}
+                            className="w-full h-8.5 pl-8.5 pr-8 rounded-xl bg-slate-100/80 dark:bg-[#1E1F20] border border-transparent focus:border-slate-300 dark:focus:border-white/20 text-slate-900 dark:text-[#E3E3E3] text-[13px] font-medium outline-none transition placeholder:text-slate-400 dark:placeholder:text-[#A3A8AE]"
+                          />
+                          {subViewSearchQuery && (
+                            <button
+                              type="button"
+                              onClick={() => setSubViewSearchQuery('')}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-[#E3E3E3] cursor-pointer"
+                              aria-label="ล้างคำค้นหา"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <div ref={handleSubViewFilterHostRef} className="shrink-0 flex items-center" />
+                      </div>
                     </div>
-                    <div ref={handleSubViewFilterHostRef} className="shrink-0 flex items-center" />
                   </div>
 
                   <div
                     ref={handleSubViewActionsHostRef}
-                    className="order-5 w-full xl:w-auto xl:order-4 flex items-center justify-between xl:justify-end gap-2 flex-wrap xl:flex-nowrap min-w-0 shrink-0"
+                    className="order-5 w-full xl:w-auto xl:order-4 flex items-center justify-between xl:justify-end gap-1.5 sm:gap-2 flex-nowrap min-w-0 shrink-0"
                   />
                 </>
               )}
@@ -4747,7 +5364,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setIsAdminCenterOpen(true)}
-                    className="flex h-8.5 px-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-transparent hover:bg-slate-100 dark:hover:bg-[#282A2C] text-slate-700 dark:text-[#C4C7C5] items-center justify-center gap-1.5 font-semibold text-xs transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                    className="flex h-8 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#1E1F20] dark:hover:bg-[#282A2C] text-slate-700 dark:text-[#C4C7C5] items-center justify-center gap-1.5 font-semibold text-xs transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                     title="ศูนย์ควบคุมหลังบ้าน (Admin Center)"
                     aria-label="ศูนย์ควบคุมหลังบ้าน"
                   >
@@ -4773,9 +5390,11 @@ export default function App() {
           );
         })()}
 
+        <NetworkStatusBanner />
+
         {/* 1. HOME DASHBOARD */}
         {currentView === 'home' && (
-          <div key="home" className="animate-fade-in">
+          <div key="home" className="view-enter">
             <ModernDashboard
               currentUser={currentUser}
               drugs={drugs}
@@ -4844,7 +5463,7 @@ export default function App() {
 
         {/* 2. DRUG & INVENTORY CHECK */}
         {currentView === 'drug_check' && (
-          <div key="drug_check" className="animate-fade-in">
+          <div key="drug_check" className="view-enter">
             <DrugInventoryView
               currentUser={currentUser}
               onBack={handleUiBackToHome}
@@ -4879,6 +5498,8 @@ export default function App() {
               onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('drug', week, itemTargets)}
               onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
               onZoomImage={(imgUrl) => setZoomedImgUrl(imgUrl)}
+              onSaveItemToDb={handleSaveSingleDrugToDb}
+              onSaveAllToDb={handleSaveAllDrugsToDb}
               filterHost={subViewFilterHost}
               actionsHost={subViewActionsHost}
             />
@@ -4887,7 +5508,7 @@ export default function App() {
 
         {/* 3. EMERGENCY BAG CHECK (กระเป๋าฉุกเฉิน Checklist View) */}
         {currentView === 'bag_check' && (
-          <div key="bag_check" className="animate-fade-in">
+          <div key="bag_check" className="view-enter">
             <EmergencyChecklistView
               type="bag"
               title="ตรวจเช็กกระเป๋าฉุกเฉิน (Emergency Bag)"
@@ -4918,13 +5539,14 @@ export default function App() {
               isSavingReport={isSavingReport}
               onClearAll={handleClearInventory}
               onResetBagToStandard22={canEditStructure ? handleResetBagToStandard22 : undefined}
-              isVisible={isBottomBarVisible}
               canDelete={canDelete}
               canEditStructure={canEditStructure}
               focusItemRequest={pendingFocusAlertItem}
               onFocusItemHandled={() => setPendingFocusAlertItem(null)}
               searchQuery={subViewSearchQuery}
               onSearchQueryChange={setSubViewSearchQuery}
+              onSaveItemToDb={(item) => handleSaveSingleChecklistItemToDb('bag', item)}
+              onSaveAllToDb={() => handleSaveAllChecklistToDb('bag')}
               filterHost={subViewFilterHost}
               actionsHost={subViewActionsHost}
             />
@@ -4933,7 +5555,7 @@ export default function App() {
 
         {/* 4. CRASH CART CHECK (รถฉุกเฉิน Checklist View) */}
         {currentView === 'cart_check' && (
-          <div key="cart_check" className="animate-fade-in">
+          <div key="cart_check" className="view-enter">
             <EmergencyChecklistView
               type="cart"
               title="ตรวจเช็กรถฉุกเฉิน (Crash Cart)"
@@ -4964,13 +5586,14 @@ export default function App() {
               isSavingReport={isSavingReport}
               onClearAll={handleClearInventory}
               onResetCartToStandard44={handleResetCartToStandard44}
-              isVisible={isBottomBarVisible}
               canDelete={canDelete}
               canEditStructure={canEditStructure}
               focusItemRequest={pendingFocusAlertItem}
               onFocusItemHandled={() => setPendingFocusAlertItem(null)}
               searchQuery={subViewSearchQuery}
               onSearchQueryChange={setSubViewSearchQuery}
+              onSaveItemToDb={(item) => handleSaveSingleChecklistItemToDb('cart', item)}
+              onSaveAllToDb={() => handleSaveAllChecklistToDb('cart')}
               filterHost={subViewFilterHost}
               actionsHost={subViewActionsHost}
             />
@@ -4979,7 +5602,7 @@ export default function App() {
 
         {/* 5. ROOM EQUIPMENT CHECK (ผังห้องผ่าตัด FLOOR MAP - Clean Unified Layout) */}
         {(currentView === 'room_check' || currentView === 'eq_overview') && (
-          <div key="room_check" className="space-y-4 animate-fade-in">
+          <div key="room_check" className="space-y-4 view-enter">
             <FloorMap
               rooms={ROOMS}
               selectedRoomId={selectedRoomId}
@@ -4998,33 +5621,27 @@ export default function App() {
               canEditStructure={canEditStructure}
               onDeleteEquipment={canDelete ? handleDeleteRoomEquipment : undefined}
               onClearAllEquipment={canDelete ? () => handleClearInventory('ครุภัณฑ์') : undefined}
+              onPassAllEquipment={handlePassAllEquipmentThisRound}
+              onClearAllEquipmentChecks={handleClearAllEquipmentChecks}
               onResetEquipmentToStandard={
                 canEditStructure || hasAdminAccess ? handleResetEquipmentToStandard : undefined
               }
+              onSaveItemToDb={handleSaveSingleEquipmentToDb}
+              onSaveAllToDb={handleSaveAllEquipmentToDb}
             />
           </div>
         )}
       </main>
 
       {/* Interactive Bottom Sheet on Mobile, Slide-in Right Drawer Panel on Tablet/Desktop */}
-      {shouldRenderDrawer && (() => {
-        const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 768;
-        const mobileDragStyle: React.CSSProperties | undefined =
-          isDrawerMounted && isMobileViewport && (isDraggingDrawer || drawerDragOffset > 0)
-            ? {
-                transform: `translate3d(0, ${Math.max(0, Math.round(drawerDragOffset))}px, 0)`,
-                ...(isDraggingDrawer ? { transition: 'none' } : {}),
-              }
-            : undefined;
-
-        return (
+      {shouldRenderDrawer && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center md:items-stretch md:justify-end pointer-events-none"
         >
           {/* Separate Solid Dimming Backdrop (never shares opacity with sheet panel) */}
           <div
             aria-hidden="true"
-            className={`fixed inset-0 bg-black/55 transition-opacity duration-300 ease-out ${
+            className={`fixed inset-0 bg-black/55 transition-opacity duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
               isDrawerMounted
                 ? 'opacity-100 pointer-events-auto'
                 : 'opacity-0 pointer-events-none'
@@ -5037,12 +5654,12 @@ export default function App() {
           />
 
           <div
-            className={`relative z-10 w-full max-w-lg md:max-w-[400px] md:w-[380px] max-h-[88dvh] md:h-full md:max-h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-[2rem] flex flex-col border-t border-x md:border-t-0 md:border-l md:border-y-0 shadow-2xl overflow-hidden transition-transform duration-300 ease-out will-change-transform select-none pointer-events-auto bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 ${
+            ref={drawerPanelRef}
+            className={`relative z-10 w-full max-w-lg md:max-w-[400px] md:w-[380px] h-[88dvh] max-h-[88dvh] md:h-full md:max-h-full rounded-t-[2rem] md:rounded-t-none md:rounded-l-[2rem] flex flex-col border-t border-x md:border-t-0 md:border-l md:border-y-0 shadow-2xl overflow-hidden transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform select-none pointer-events-auto bg-white dark:bg-[#141416] border-neutral-200 dark:border-white/[0.08] text-neutral-900 dark:text-[#E3E3E3] ${
               isDrawerMounted
                 ? 'translate-y-0 md:translate-x-0'
                 : 'translate-y-full md:translate-y-0 md:translate-x-full'
             }`}
-            style={mobileDragStyle}
             onClick={(e) => e.stopPropagation()}
             onTouchStart={handleTouchStartDrawer}
             onTouchMove={handleTouchMoveDrawer}
@@ -5050,88 +5667,46 @@ export default function App() {
             onMouseDown={handleMouseDownDrawer}
           >
             {/* Interactive Drag Handle + Header */}
-            <div className="md:cursor-default cursor-grab active:cursor-grabbing flex-none bg-white dark:bg-slate-900">
-              <div className="md:hidden w-full pt-3 pb-1 flex justify-center touch-none select-none bg-white dark:bg-slate-900">
-                <div className="w-11 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700 transition-colors" />
+            <div className="md:cursor-default cursor-grab active:cursor-grabbing flex-none bg-white dark:bg-[#141416]">
+              <div className="md:hidden w-full pt-3 pb-1 flex justify-center touch-none select-none bg-white dark:bg-[#141416]">
+                <div className="w-11 h-1.5 rounded-full bg-neutral-300 dark:bg-white/20 transition-colors" />
               </div>
 
-              {/* Bottom Sheet Header - Fixed (flex-none) */}
-              <div className="flex justify-between items-center px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-                {drawerView === 'friends' ? (
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setDrawerView('main');
-                      }}
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer active:scale-95 shrink-0 bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
-                    >
-                      <ArrowLeft size={15} />
-                      <span>ย้อนกลับ</span>
-                    </button>
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Users size={16} className="text-slate-700 dark:text-slate-300 shrink-0" />
-                      <h3 className="text-sm font-bold truncate text-slate-900 dark:text-white">
-                        เพื่อนในวอร์ด ({wardMembers.length})
-                      </h3>
+              {/* Bottom Sheet Header - Static Profile Header Across All Views */}
+              <div className="flex justify-between items-center px-5 py-3 border-b border-neutral-200/70 dark:border-white/[0.06] bg-white dark:bg-[#141416]">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsSettingsOpen(true);
+                  }}
+                  className="flex items-center gap-3 p-1.5 -m-1.5 rounded-2xl transition-colors cursor-pointer text-left group active:opacity-80 hover:bg-neutral-100 dark:hover:bg-[#1C1D1F]"
+                  title="คลิกเพื่อแก้ไขรูปโปรไฟล์และข้อมูลผู้ใช้"
+                >
+                  <div className="relative">
+                    <div className="w-10 h-10 rounded-full font-bold flex items-center justify-center text-sm overflow-hidden bg-neutral-900 text-white dark:bg-[#25262A]">
+                      {currentUser?.avatarUrl || currentUser?.avatar ? (
+                        <img
+                          src={(currentUser.avatarUrl || currentUser.avatar) as string}
+                          alt={currentUser?.displayName || currentUser?.name || 'User'}
+                          className="w-full h-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        (currentUser?.displayName || currentUser?.name)?.charAt(0) || 'A'
+                      )}
                     </div>
+                    <div className="absolute -bottom-0.5 -right-0.5 w-3 h-3 bg-emerald-400 border-2 rounded-full border-white dark:border-[#141416]" />
                   </div>
-                ) : drawerView === 'cloud' ? (
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setDrawerView('main');
-                      }}
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer active:scale-95 shrink-0 bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
-                    >
-                      <ArrowLeft size={15} />
-                      <span>ย้อนกลับ</span>
-                    </button>
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Cloud size={16} className="text-slate-700 dark:text-slate-300 shrink-0" />
-                      <h3 className="text-sm font-bold truncate text-slate-900 dark:text-white">
-                        ระบบ Cloud & การเชื่อมต่อ
-                      </h3>
-                    </div>
+                  <div>
+                    <h3 className="text-[15px] font-bold leading-none text-neutral-900 dark:text-[#E3E3E3]">
+                      {currentUser?.displayName || currentUser?.name || 'ผู้ใช้งาน'}
+                    </h3>
+                    <span className="text-xs font-medium inline-block mt-1 text-neutral-500 dark:text-[#A3A8AE]">
+                      แก้ไขโปรไฟล์
+                    </span>
                   </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setIsSettingsOpen(true);
-                    }}
-                    className="flex items-center gap-3 p-1.5 -m-1.5 rounded-2xl transition-colors cursor-pointer text-left group active:opacity-80 hover:bg-slate-100 dark:hover:bg-slate-800"
-                    title="คลิกเพื่อแก้ไขรูปโปรไฟล์และข้อมูลผู้ใช้"
-                  >
-                    <div className="relative">
-                      <div className="w-10 h-10 rounded-full font-bold flex items-center justify-center text-sm overflow-hidden border bg-zinc-900 border-zinc-800 text-white dark:bg-zinc-800 dark:border-slate-700">
-                        {currentUser?.avatarUrl || currentUser?.avatar ? (
-                          <img
-                            src={(currentUser.avatarUrl || currentUser.avatar) as string}
-                            alt={currentUser?.displayName || currentUser?.name || 'User'}
-                            className="w-full h-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
-                        ) : (
-                          (currentUser?.displayName || currentUser?.name)?.charAt(0) || 'A'
-                        )}
-                      </div>
-                      <div className="absolute -bottom-0.5 -right-0.5 w-3 h-3 bg-emerald-400 border-2 rounded-full border-white dark:border-slate-900" />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold leading-none text-slate-900 dark:text-white">
-                        {currentUser?.displayName || currentUser?.name || 'ผู้ใช้งาน'}
-                      </h3>
-                      <span className="text-[11px] font-medium inline-block mt-1 text-slate-500 dark:text-slate-400">
-                        แก้ไขโปรไฟล์
-                      </span>
-                    </div>
-                  </button>
-                )}
+                </button>
 
                 <button
                   type="button"
@@ -5139,7 +5714,7 @@ export default function App() {
                     e.stopPropagation();
                     setIsDrawerOpen(false);
                   }}
-                  className="w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300"
+                  className="hidden md:flex w-8 h-8 rounded-full items-center justify-center transition-colors cursor-pointer shrink-0 bg-neutral-100 hover:bg-neutral-200 text-neutral-600 dark:bg-[#1C1D1F] dark:hover:bg-[#25262A] dark:text-[#C4C7C5]"
                   title="ปิด"
                 >
                   <X size={16} />
@@ -5147,591 +5722,587 @@ export default function App() {
               </div>
             </div>
 
-            {/* Menu Content - Solid Opaque Scrollable Body */}
-            {drawerView === 'main' ? (
+            {/* Menu Content - Two-Pane Horizontal Sliding Track */}
+            <div className="flex-1 min-h-0 overflow-hidden relative bg-white dark:bg-[#141416]">
               <div
-                ref={drawerBodyScrollRef}
-                className="p-5 overflow-y-auto flex-1 overscroll-contain space-y-2.5 bg-white dark:bg-slate-900"
+                className={`absolute inset-0 flex w-[200%] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
+                  drawerView === 'main' ? 'translate-x-0' : '-translate-x-1/2'
+                }`}
               >
-                {/* เพื่อนในวอร์ด (Ward Members & Online Presence) */}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setDrawerView('friends');
-                  }}
-                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-all duration-200 cursor-pointer active:scale-[0.98] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
+                {/* Pane 0: Main Menu */}
+                <div
+                  ref={drawerBodyScrollRef}
+                  aria-hidden={drawerView !== 'main'}
+                  className="w-1/2 h-full p-5 overflow-y-auto overscroll-contain touch-pan-y space-y-2.5 shrink-0"
                 >
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="p-2 rounded-xl border shrink-0 bg-white border-slate-200 text-slate-700 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
-                      <Users size={18} />
-                    </div>
-                    <div className="text-left min-w-0">
-                      <div className="truncate">เพื่อนในวอร์ด</div>
-                      <div className="text-[11px] font-normal truncate text-slate-500 dark:text-slate-400">
-                        ดูผู้ใช้ออนไลน์และสมาชิกห้องวอร์ด
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 tabular-nums text-slate-700 dark:text-slate-300">
-                      <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                      <span>ออนไลน์ {wardOnlineCount}</span>
-                    </span>
-                    <ChevronRight size={18} className="text-slate-400 dark:text-slate-500 shrink-0" />
-                  </div>
-                </button>
-
-                {/* 3. หัวข้อหลัก Cloud สำหรับกดเข้าไปดูรายละเอียด & เชื่อมต่อ */}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setDrawerView('cloud');
-                    if (!firebaseTestResult) {
-                      void handleTestFirebaseConnection();
-                    } else {
-                      void fetchStorageUsage();
-                    }
-                  }}
-                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-all duration-200 cursor-pointer active:scale-[0.98] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
-                >
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="p-2 rounded-xl border shrink-0 bg-white border-slate-200 text-slate-700 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
-                      <Cloud size={18} />
-                    </div>
-                    <div className="text-left min-w-0">
-                      <div className="truncate">ระบบคลาวด์ (Cloud)</div>
-                      <div className="text-[11px] font-normal truncate text-slate-500 dark:text-slate-400">
-                        วอร์ดกลาง {activeChannelId} · ซิงค์ Real-time
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span
-                      className={`inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap ${
-                        firebaseTestResult?.status === 'offline' || firebaseTestResult?.status === 'error'
-                          ? 'text-rose-500 dark:text-rose-400'
-                          : 'text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      <span
-                        className={`w-2 h-2 rounded-full ${
-                          firebaseTestResult?.status === 'offline' || firebaseTestResult?.status === 'error'
-                            ? 'bg-rose-400'
-                            : 'bg-emerald-400'
-                        }`}
-                      />
-                      <span>
-                        {firebaseTestResult?.status === 'offline' || firebaseTestResult?.status === 'error'
-                          ? 'Offline'
-                          : 'Online'}
-                      </span>
-                    </span>
-                    <ChevronRight size={18} className="text-slate-400 dark:text-slate-500 shrink-0" />
-                  </div>
-                </button>
-
-                {/* เครื่องมือและรายงาน (Tools & Export) */}
-                <div className="pt-2 pb-1">
-                  <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider px-1">
-                    เครื่องมือและรายงาน (Tools & Export)
-                  </span>
-                </div>
-
-                {/* Barcode Scan */}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setIsDrawerOpen(false);
-                    setIsBarcodeScannerOpen(true);
-                  }}
-                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-all duration-200 cursor-pointer active:scale-[0.98] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
-                >
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="p-2 rounded-xl border shrink-0 bg-white border-slate-200 text-slate-700 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
-                      <Barcode size={18} />
-                    </div>
-                    <div className="text-left min-w-0">
-                      <div className="truncate">สแกนบาร์โค้ดด่วน</div>
-                      <div className="text-[11px] font-normal truncate text-slate-500 dark:text-slate-400">
-                        สแกนรหัสเวชภัณฑ์และครุภัณฑ์
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight size={18} className="text-slate-400 dark:text-slate-500 shrink-0" />
-                </button>
-
-                {/* PDF Report */}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setIsDrawerOpen(false);
-                    setReportCategory('eq');
-                    setIsOfficialReportOpen(true);
-                  }}
-                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-all duration-200 cursor-pointer active:scale-[0.98] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
-                >
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="p-2 rounded-xl border shrink-0 bg-white border-slate-200 text-slate-700 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
-                      <FileText size={18} />
-                    </div>
-                    <div className="text-left min-w-0">
-                      <div className="truncate">รายงาน PDF / พรีวิว</div>
-                      <div className="text-[11px] font-normal truncate text-slate-500 dark:text-slate-400">
-                        ออกรายงานมาตรฐานและพิมพ์เอกสาร A4
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight size={18} className="text-slate-400 dark:text-slate-500 shrink-0" />
-                </button>
-
-                {/* Google Sheets */}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setIsDrawerOpen(false);
-                    if (sheetUrl?.trim()) {
-                      window.open(sheetUrl.trim(), '_blank');
-                    } else if (canAccessAdmin) {
-                      setAdminCenterInitialTab('backup');
-                      setIsAdminCenterOpen(true);
-                    } else {
-                      setDrawerView('main');
-                      setIsDrawerOpen(true);
-                    }
-                  }}
-                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold border transition-all duration-200 cursor-pointer active:scale-[0.98] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
-                >
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="p-2 rounded-xl border shrink-0 bg-white border-slate-200 text-slate-700 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200">
-                      <FileSpreadsheet size={18} />
-                    </div>
-                    <div className="text-left min-w-0">
-                      <div className="truncate">Google Sheets</div>
-                      <div className="text-[11px] font-normal truncate text-slate-500 dark:text-slate-400">
-                        เปิดชีตบันทึกข้อมูลออนไลน์
-                      </div>
-                    </div>
-                  </div>
-                  <ExternalLink size={16} className="text-slate-400 dark:text-slate-500 shrink-0" />
-                </button>
-
-                {/* 4. สลับธีม */}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    toggleTheme();
-                  }}
-                  className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-semibold border transition-all duration-200 cursor-pointer active:scale-[0.98] bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900 dark:bg-slate-800 dark:hover:bg-slate-700/80 dark:border-slate-700 dark:text-slate-100"
-                >
-                  <div className="flex items-center gap-3.5">
-                    {isDark ? <Moon size={18} className="text-slate-300" /> : <Sun size={18} className="text-slate-700" />}
-                    <span>สลับธีม ({isDark ? 'โหมดมืด' : 'โหมดสว่าง'})</span>
-                  </div>
-                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">สลับ</span>
-                </button>
-
-                {/* 5. ออกจากระบบ / เปลี่ยนผู้ใช้งาน */}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void handleLogout();
-                  }}
-                  className="w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl text-sm font-semibold border transition-all duration-200 cursor-pointer active:scale-[0.98] bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:hover:bg-rose-900/60 dark:text-rose-300 dark:border-rose-800/60"
-                >
-                  <LogOut size={18} />
-                  <span>ออกจากระบบ / เปลี่ยนผู้ใช้งาน</span>
-                </button>
-              </div>
-            ) : drawerView === 'friends' ? (
-              <div className="flex-1 flex flex-col min-h-0 bg-white dark:bg-slate-900">
-                <WardMembersPanel
-                  members={wardMembers}
-                  currentUserUid={activePresenceUid}
-                  wardName={activeChannel?.name}
-                  wardId={resolveWardId(activeChannelId)}
-                  isDark={isDark}
-                />
-              </div>
-            ) : (
-              <div
-                ref={drawerBodyScrollRef}
-                className="p-5 overflow-y-auto flex-1 overscroll-contain space-y-3.5 bg-white dark:bg-slate-900"
-              >
-                <div className="px-1">
-                  <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
-                    <div className="w-1.5 h-1.5 bg-blue-500 rounded-full shrink-0" />
-                    <span>Shared Ward Sync ({activeChannelId}) & Google Account</span>
-                  </h4>
-                </div>
-
-                {/* Optional Google Sign-In / Sign-Out Card */}
-                <div className="p-4 rounded-2xl border transition-colors bg-slate-50 border-slate-200 dark:bg-slate-800 dark:border-slate-700">
-                  {isAuthenticated && firebaseUser ? (
-                    <div className="space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          {firebaseUser.photoURL ? (
-                            <img
-                              src={firebaseUser.photoURL}
-                              alt={firebaseUser.displayName || 'Google Avatar'}
-                              className="w-8 h-8 rounded-full border border-slate-300 dark:border-slate-700 shrink-0"
-                            />
-                          ) : (
-                            <div className="w-8 h-8 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
-                              <ShieldCheck size={16} />
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold dark:text-white truncate">
-                              {firebaseUser.displayName || currentUser.name}
-                            </p>
-                            <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                              {firebaseUser.email}
-                            </p>
-                          </div>
-                        </div>
-                        <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
-                          {isAdmin ? 'Admin' : 'Google'}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={authLoading}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleLogout();
-                        }}
-                        className="w-full py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:hover:bg-rose-900/60 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60 text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
-                      >
-                        {authLoading ? 'กำลังออกจากระบบ...' : 'ออกจากระบบบัญชี Google'}
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      <div className="flex items-center gap-2.5">
-                        <div className="p-2 rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400 shrink-0">
-                          <Cloud size={16} />
-                        </div>
-                        <div>
-                          <p className="text-xs font-bold dark:text-white">
-                            เชื่อมต่อห้องวอร์ด {activeChannelId} อัตโนมัติ
-                          </p>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                            ซิงค์ Real-time ไม่บังคับล็อกอิน (ล็อกอิน Google เป็นทางเลือกสำหรับ Admin)
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={authLoading}
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          const user = await signInWithGoogle();
-                          if (user) {
-                            await handleTestFirebaseConnection();
-                          }
-                        }}
-                        className="w-full py-2 px-3 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 text-xs font-bold transition active:scale-95 cursor-pointer disabled:opacity-50"
-                      >
-                        {authLoading ? 'กำลังเชื่อมต่อ...' : 'เข้าสู่ระบบด้วย Google (ไม่บังคับ)'}
-                      </button>
-                    </div>
-                  )}
-                  {authError && (
-                    <p className="mt-2 text-[10px] font-semibold text-rose-500">{authError}</p>
-                  )}
-                </div>
-
-                {/* สถานะคลาวด์ & การซิงค์ข้อมูล */}
-                <div className="p-4 rounded-2xl border transition-colors bg-slate-50 border-slate-200 dark:bg-slate-800 dark:border-slate-700">
-                  <div className="flex items-center justify-between mb-3">
-                    <div className="flex items-center gap-2.5">
-                      <div className="p-2 rounded-xl bg-blue-500/10 text-blue-500">
-                        <RefreshCw size={18} className={isTestingFirebase ? 'animate-spin' : ''} />
-                      </div>
-                      <div>
-                        <p className="text-xs font-bold dark:text-white">สถานะคลาวด์ ({activeChannelId})</p>
-                        <p className="text-[9px] text-slate-500">Shared Ward Real-time Sync</p>
-                      </div>
-                    </div>
-                    <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        firebaseTestResult
-                          ? firebaseTestResult.ok
-                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
-                            : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
-                          : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
-                      }`}
-                    >
-                      {firebaseTestResult
-                        ? firebaseTestResult.ok
-                          ? 'Online'
-                          : firebaseTestResult.status === 'offline'
-                          ? 'Offline'
-                          : 'Error'
-                        : 'Online'}
-                    </span>
-                  </div>
-
-                  {firebaseTestResult && (
-                    <div
-                      className={`mb-2.5 p-2.5 rounded-xl text-[11px] font-bold flex items-start gap-2 ${
-                        firebaseTestResult.ok
-                          ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                          : firebaseTestResult.status === 'needs_auth'
-                          ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
-                          : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      {firebaseTestResult.ok ? (
-                        <Check size={14} className="mt-0.5 shrink-0" />
-                      ) : firebaseTestResult.status === 'needs_auth' ? (
-                        <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-                      ) : (
-                        <X size={14} className="mt-0.5 shrink-0" />
-                      )}
-                      <span>{firebaseTestResult.msg}</span>
-                    </div>
-                  )}
-
+                  {/* เพื่อนในวอร์ด (Ward Members & Online Presence) */}
                   <button
                     type="button"
-                    disabled={isTestingFirebase}
-                    onClick={handleTestFirebaseConnection}
-                    className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold transition shadow-lg shadow-blue-600/20 active:scale-95 disabled:opacity-50 cursor-pointer"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setLastSubDrawerView('friends');
+                      setDrawerView('friends');
+                    }}
+                    className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold transition-[transform,background-color,color] duration-150 cursor-pointer active:scale-[0.985] bg-gradient-to-b from-neutral-50 to-neutral-100/90 hover:from-neutral-100 hover:to-neutral-200/80 text-neutral-900 dark:from-[#1E1F22] dark:to-[#18191B] dark:hover:from-[#25272B] dark:hover:to-[#1E1F22] dark:text-[#E3E3E3] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
                   >
-                    <RefreshCw size={14} className={isTestingFirebase ? 'animate-spin' : ''} />
-                    <span>{isTestingFirebase ? 'กำลังทดสอบ...' : 'ทดสอบการเชื่อมต่อ'}</span>
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="p-2 rounded-xl shrink-0 bg-white text-neutral-700 dark:bg-[#141416] dark:text-[#C4C7C5]">
+                        <Users size={18} />
+                      </div>
+                      <div className="text-left min-w-0">
+                        <div className="truncate">เพื่อนในวอร์ด</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 tabular-nums text-neutral-700 dark:text-[#D1D5DB]">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                        <span>ออนไลน์ {wardOnlineCount}</span>
+                      </span>
+                      <ChevronRight size={18} className="text-neutral-400 dark:text-[#A3A8AE] shrink-0" />
+                    </div>
                   </button>
 
-                  <a
-                    href={`https://console.firebase.google.com/project/galvanic-crow-v83d0/firestore/databases/ai-studio-anesthesiacare-980ed80f-6020-4ed3-a9ce-1f56075434f1/data`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="mt-2 w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-white text-[11px] font-bold transition border border-slate-200 dark:border-slate-700 cursor-pointer"
-                  >
-                    <ExternalLink size={13} />
-                    <span>เปิด Firebase Console</span>
-                  </a>
-                </div>
-
-                {/* พื้นที่จัดเก็บข้อมูล (Cloud Storage): Firebase Firestore, Storage & GitHub Repository */}
-                <div className={`p-4 rounded-2xl border transition-colors space-y-3.5 ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                  {(() => {
-                    const formatStorageUsed = (bytes?: number, fallbackMB = 0) => {
-                      const safeBytes =
-                        typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0
-                          ? bytes
-                          : Math.max(0, fallbackMB * 1024 * 1024);
-                      if (safeBytes < 1024 * 1024) {
-                        return `${(safeBytes / 1024).toFixed(2)} KB`;
+                  {/* ระบบคลาวด์ */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setLastSubDrawerView('cloud');
+                      setDrawerView('cloud');
+                      if (!firebaseTestResult) {
+                        void handleTestFirebaseConnection();
+                      } else {
+                        void fetchStorageUsage();
                       }
-                      return `${(safeBytes / (1024 * 1024)).toFixed(2)} MB`;
-                    };
-
-                    const formatPercent = (pct: number) => {
-                      if (!pct || pct <= 0) return '0%';
-                      if (pct < 0.01) return `${pct.toFixed(3)}%`;
-                      return `${pct.toFixed(2)}%`;
-                    };
-
-                    const getBarColorClass = (pct: number, normalClass: string) => {
-                      if (pct > 90) return 'bg-rose-500';
-                      if (pct > 70) return 'bg-amber-500';
-                      return normalClass;
-                    };
-
-                    const fb = storageUsage?.firebase || {
-                      usedBytes: 0,
-                      usedKB: 0,
-                      usedMB: 0,
-                      totalMB: 1024,
-                      percent: 0,
-                      docCount: 0,
-                    };
-                    const fbStorage = storageUsage?.firebaseStorage || {
-                      usedBytes: 0,
-                      usedKB: 0,
-                      usedMB: 0,
-                      totalMB: 5120,
-                      percent: 0,
-                      fileCount: 0,
-                      mode: 'inline' as const,
-                      bucketAvailable: false,
-                    };
-                    const gh = storageUsage?.github || {
-                      usedBytes: 0,
-                      usedKB: 0,
-                      usedMB: 0,
-                      totalMB: 1024,
-                      percent: 0,
-                      repoName: 'time165311-bot/checktest',
-                    };
-
-                    const fbBytes = fb.usedBytes ?? Math.round((fb.usedMB || 0) * 1024 * 1024);
-                    const fbStorageBytes = fbStorage.usedBytes ?? Math.round((fbStorage.usedMB || 0) * 1024 * 1024);
-                    const isBucketAvailable = fbStorage.mode === 'bucket' && fbStorage.bucketAvailable !== false;
-                    const totalFirebaseBytes = isBucketAvailable ? fbBytes + fbStorageBytes : fbBytes;
-                    const ghBytes = gh.usedBytes ?? Math.round((gh.usedMB || 0) * 1024 * 1024);
-
-                    const fbBarColor = getBarColorClass(fb.percent, 'bg-emerald-500');
-                    const fbStorageBarColor = getBarColorClass(fbStorage.percent, 'bg-violet-500');
-                    const ghBarColor = getBarColorClass(gh.percent, 'bg-blue-500');
-
-                    return (
-                      <>
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div className={`p-2 rounded-xl shrink-0 ${isDark ? 'bg-indigo-500/15 text-indigo-400' : 'bg-indigo-100 text-indigo-600'}`}>
-                              <HardDrive size={16} />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold dark:text-white truncate">
-                                พื้นที่จัดเก็บข้อมูล (Cloud Storage)
-                              </p>
-                              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                                {storageUsage
-                                  ? `รวม Firebase: ${formatStorageUsed(totalFirebaseBytes)} • GitHub Repo`
-                                  : 'Firebase Firestore, Storage & GitHub'}
-                              </p>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={isLoadingStorage}
-                            onClick={() => void fetchStorageUsage()}
-                            className={`p-2 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-50 shrink-0 ${
-                              isDark
-                                ? 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
-                                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                            }`}
-                            title="รีเฟรชยอดความจุล่าสุด"
-                          >
-                            <RefreshCw size={13} className={isLoadingStorage ? 'animate-spin text-blue-500' : ''} />
-                          </button>
+                    }}
+                    className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold transition-[transform,background-color,color] duration-150 cursor-pointer active:scale-[0.985] bg-gradient-to-b from-neutral-50 to-neutral-100/90 hover:from-neutral-100 hover:to-neutral-200/80 text-neutral-900 dark:from-[#1E1F22] dark:to-[#18191B] dark:hover:from-[#25272B] dark:hover:to-[#1E1F22] dark:text-[#E3E3E3] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="p-2 rounded-xl shrink-0 bg-white text-neutral-700 dark:bg-[#141416] dark:text-[#C4C7C5]">
+                        <Cloud size={18} />
+                      </div>
+                      <div className="text-left min-w-0">
+                        <div className="truncate">ระบบคลาวด์</div>
+                        <div className="text-xs font-normal truncate text-neutral-500 dark:text-[#A3A8AE]">
+                          {activeChannelId}
                         </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${
+                          firebaseTestResult?.status === 'offline' || firebaseTestResult?.status === 'error'
+                            ? 'text-rose-500 dark:text-rose-400'
+                            : 'text-neutral-700 dark:text-[#D1D5DB]'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            firebaseTestResult?.status === 'offline' || firebaseTestResult?.status === 'error'
+                              ? 'bg-rose-400'
+                              : 'bg-emerald-400'
+                          }`}
+                        />
+                        <span>
+                          {firebaseTestResult?.status === 'offline' || firebaseTestResult?.status === 'error'
+                            ? 'Offline'
+                            : 'Online'}
+                        </span>
+                      </span>
+                      <ChevronRight size={18} className="text-neutral-400 dark:text-[#A3A8AE] shrink-0" />
+                    </div>
+                  </button>
 
-                        <div className="space-y-3">
-                          {/* Firebase Firestore Usage */}
-                          <div className={`p-3 rounded-xl border space-y-1.5 ${isDark ? 'bg-[#13151A] border-slate-800' : 'bg-white border-slate-200/80'}`}>
-                            <div className="flex items-center justify-between gap-2 text-[11px]">
-                              <span className="font-bold flex items-center gap-1.5 text-slate-800 dark:text-slate-100">
-                                <Database size={13} className="text-emerald-500 shrink-0" />
-                                <span>Firebase Firestore</span>
-                              </span>
-                              <span className="font-bold tabular-nums text-slate-600 dark:text-slate-300 text-right">
-                                {isLoadingStorage && !storageUsage
-                                  ? 'กำลังคำนวณ...'
-                                  : `${formatStorageUsed(fbBytes, fb.usedMB)} / ${fb.totalMB.toLocaleString()} MB (${formatPercent(fb.percent)})`}
-                              </span>
-                            </div>
-                            <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-all duration-500 ${fbBarColor}`}
-                                style={{ width: `${Math.min(100, Math.max(fbBytes > 0 ? 2 : 0, fb.percent))}%` }}
-                              />
-                            </div>
-                            <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
-                              <span className="tabular-nums">จำนวนข้อมูลทั้งหมด: {fb.docCount.toLocaleString()} รายการ</span>
-                              <span>Spark Plan (1 GB)</span>
-                            </div>
-                            {fb.percent > 90 && (
-                              <p className="text-[10px] font-bold text-rose-500">
-                                ⚠️ พื้นที่ใกล้เต็ม แนะนำให้ลดขนาดรูปภาพที่เก็บในฐานข้อมูล
-                              </p>
-                            )}
-                            {fb.error && (
-                              <p className="text-[10px] font-medium text-amber-600 dark:text-amber-400">
-                                {fb.error}
-                              </p>
-                            )}
-                          </div>
+                  {/* Barcode Scan */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setIsDrawerOpen(false);
+                      setIsBarcodeScannerOpen(true);
+                    }}
+                    className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold transition-[transform,background-color,color] duration-150 cursor-pointer active:scale-[0.985] bg-gradient-to-b from-neutral-50 to-neutral-100/90 hover:from-neutral-100 hover:to-neutral-200/80 text-neutral-900 dark:from-[#1E1F22] dark:to-[#18191B] dark:hover:from-[#25272B] dark:hover:to-[#1E1F22] dark:text-[#E3E3E3] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="p-2 rounded-xl shrink-0 bg-white text-neutral-700 dark:bg-[#141416] dark:text-[#C4C7C5]">
+                        <Barcode size={18} />
+                      </div>
+                      <div className="text-left min-w-0">
+                        <div className="truncate">สแกนบาร์โค้ด</div>
+                      </div>
+                    </div>
+                    <ChevronRight size={18} className="text-neutral-400 dark:text-[#A3A8AE] shrink-0" />
+                  </button>
 
-                          {/* Embedded Media Usage in Firestore */}
-                          <div className={`p-3 rounded-xl border space-y-1.5 ${isDark ? 'bg-[#13151A] border-slate-800' : 'bg-white border-slate-200/80'}`}>
-                            <div className="flex items-center justify-between gap-2 text-[11px]">
-                              <span className="font-bold flex items-center gap-1.5 text-slate-800 dark:text-slate-100">
-                                <ImageIcon size={13} className="text-violet-500 shrink-0" />
-                                <span>รูปภาพ & สื่อมีเดีย (Media)</span>
-                              </span>
-                              <span className="font-bold tabular-nums text-slate-600 dark:text-slate-300 text-right">
-                                {isLoadingStorage && !storageUsage
-                                  ? 'กำลังคำนวณ...'
-                                  : `${formatStorageUsed(fbStorageBytes, fbStorage.usedMB)} / ${fbStorage.totalMB.toLocaleString()} MB (${formatPercent(fbStorage.percent)})`}
-                              </span>
-                            </div>
-                            <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-all duration-500 ${fbStorageBarColor}`}
-                                style={{ width: `${Math.min(100, Math.max(fbStorageBytes > 0 ? 2 : 0, fbStorage.percent))}%` }}
-                              />
-                            </div>
-                            <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
-                              <span className="tabular-nums">ไฟล์รูปภาพ/สื่อทั้งหมด: {fbStorage.fileCount.toLocaleString()} ไฟล์</span>
-                              <span>จัดเก็บใน Firestore</span>
-                            </div>
-                            <p className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                              ✓ จัดเก็บรูปและลายเซ็นใน Firestore
-                            </p>
-                          </div>
+                  {/* PDF Report */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setIsDrawerOpen(false);
+                      setReportCategory('eq');
+                      setIsOfficialReportOpen(true);
+                    }}
+                    className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold transition-[transform,background-color,color] duration-150 cursor-pointer active:scale-[0.985] bg-gradient-to-b from-neutral-50 to-neutral-100/90 hover:from-neutral-100 hover:to-neutral-200/80 text-neutral-900 dark:from-[#1E1F22] dark:to-[#18191B] dark:hover:from-[#25272B] dark:hover:to-[#1E1F22] dark:text-[#E3E3E3] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="p-2 rounded-xl shrink-0 bg-white text-neutral-700 dark:bg-[#141416] dark:text-[#C4C7C5]">
+                        <FileText size={18} />
+                      </div>
+                      <div className="text-left min-w-0">
+                        <div className="truncate">รายงาน PDF / A4</div>
+                      </div>
+                    </div>
+                    <ChevronRight size={18} className="text-neutral-400 dark:text-[#A3A8AE] shrink-0" />
+                  </button>
 
-                          {/* GitHub Repository Usage */}
-                          <div className={`p-3 rounded-xl border space-y-1.5 ${isDark ? 'bg-[#13151A] border-slate-800' : 'bg-white border-slate-200/80'}`}>
-                            <div className="flex items-center justify-between gap-2 text-[11px]">
-                              <span className="font-bold flex items-center gap-1.5 text-slate-800 dark:text-slate-100 truncate">
-                                <GitBranch size={13} className="text-blue-500 shrink-0" />
-                                <span className="truncate">GitHub Repository</span>
-                              </span>
-                              <span className="font-bold tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
-                                {isLoadingStorage && !storageUsage
-                                  ? 'กำลังโหลด...'
-                                  : `${formatStorageUsed(ghBytes, gh.usedMB)} / ${gh.totalMB.toLocaleString()} MB (${formatPercent(gh.percent)})`}
-                              </span>
-                            </div>
-                            <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-all duration-500 ${ghBarColor}`}
-                                style={{ width: `${Math.min(100, Math.max(ghBytes > 0 ? 2 : 0, gh.percent))}%` }}
-                              />
-                            </div>
-                            <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400">
-                              <span className="truncate">{gh.repoName}</span>
-                              <span className="shrink-0">
-                                {gh.fetchedAt
-                                  ? `อัปเดต ${new Date(gh.fetchedAt).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
-                                  : 'Limit 1 GB'}
-                              </span>
-                            </div>
-                            {gh.percent > 90 && (
-                              <p className="text-[10px] font-bold text-rose-500">
-                                ⚠️ พื้นที่ GitHub ใกล้เกินขีดจำกัดแนะนำแล้วค่ะ
-                              </p>
-                            )}
-                            {gh.error && (
-                              <p className="text-[10px] font-medium text-amber-600 dark:text-amber-400">
-                                {gh.error}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                      </>
-                    );
-                  })()}
+                  {/* Google Sheets */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setIsDrawerOpen(false);
+                      if (sheetUrl?.trim()) {
+                        window.open(sheetUrl.trim(), '_blank', 'noopener,noreferrer');
+                      } else if (canAccessAdmin) {
+                        setAdminCenterInitialTab('backup');
+                        setIsAdminCenterOpen(true);
+                      } else {
+                        setDrawerView('main');
+                        setIsDrawerOpen(true);
+                      }
+                    }}
+                    className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold transition-[transform,background-color,color] duration-150 cursor-pointer active:scale-[0.985] bg-gradient-to-b from-neutral-50 to-neutral-100/90 hover:from-neutral-100 hover:to-neutral-200/80 text-neutral-900 dark:from-[#1E1F22] dark:to-[#18191B] dark:hover:from-[#25272B] dark:hover:to-[#1E1F22] dark:text-[#E3E3E3] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="p-2 rounded-xl shrink-0 bg-white text-neutral-700 dark:bg-[#141416] dark:text-[#C4C7C5]">
+                        <FileSpreadsheet size={18} />
+                      </div>
+                      <div className="text-left min-w-0">
+                        <div className="truncate">Google Sheets</div>
+                      </div>
+                    </div>
+                    <ExternalLink size={16} className="text-neutral-400 dark:text-[#A3A8AE] shrink-0" />
+                  </button>
+
+                  {/* สลับธีม */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      toggleTheme();
+                    }}
+                    className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-semibold transition-[transform,background-color,color] duration-150 cursor-pointer active:scale-[0.985] bg-gradient-to-b from-neutral-50 to-neutral-100/90 hover:from-neutral-100 hover:to-neutral-200/80 text-neutral-900 dark:from-[#1E1F22] dark:to-[#18191B] dark:hover:from-[#25272B] dark:hover:to-[#1E1F22] dark:text-[#E3E3E3] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+                  >
+                    <div className="flex items-center gap-3.5">
+                      {isDark ? <Moon size={18} className="text-[#C4C7C5]" /> : <Sun size={18} className="text-neutral-700" />}
+                      <span>สลับธีม ({isDark ? 'โหมดมืด' : 'โหมดสว่าง'})</span>
+                    </div>
+                    <span className="text-xs font-medium text-neutral-500 dark:text-[#A3A8AE]">สลับ</span>
+                  </button>
+
+                  {/* ออกจากระบบ / เปลี่ยนผู้ใช้งาน */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleLogout();
+                    }}
+                    className="w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl text-sm font-semibold transition-[transform,background-color,color] duration-150 cursor-pointer active:scale-[0.985] card-surface-bad text-rose-700 dark:text-rose-300"
+                  >
+                    <LogOut size={18} />
+                    <span>ออกจากระบบ / เปลี่ยนผู้ใช้งาน</span>
+                  </button>
                 </div>
+
+                {/* Pane 1: Subview (Friends or Cloud) */}
+                {(() => {
+                  const activeSub = drawerView === 'main' ? lastSubDrawerView : drawerView;
+                  return (
+                    <div
+                      aria-hidden={drawerView === 'main'}
+                      className="w-1/2 h-full flex flex-col min-h-0 shrink-0"
+                    >
+                      <div className="flex items-center gap-2.5 px-5 py-2.5 border-b border-neutral-200/70 dark:border-white/[0.06] shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDrawerView('main');
+                          }}
+                          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer active:scale-95 shrink-0 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 dark:bg-[#1C1D1F] dark:hover:bg-[#25262A] dark:text-[#E3E3E3]"
+                        >
+                          <ArrowLeft size={15} />
+                          <span>ย้อนกลับ</span>
+                        </button>
+                        <div className="flex items-center gap-2 min-w-0">
+                          {activeSub === 'friends' ? (
+                            <Users size={15} className="text-neutral-700 dark:text-[#C4C7C5] shrink-0" />
+                          ) : (
+                            <Cloud size={15} className="text-neutral-700 dark:text-[#C4C7C5] shrink-0" />
+                          )}
+                          <h3 className="text-xs font-bold truncate text-neutral-900 dark:text-[#E3E3E3]">
+                            {activeSub === 'friends'
+                              ? `เพื่อนในวอร์ด (${wardMembers.length})`
+                              : 'ระบบ Cloud & การเชื่อมต่อ'}
+                          </h3>
+                        </div>
+                      </div>
+
+                      {activeSub === 'friends' ? (
+                        <div className="flex-1 flex flex-col min-h-0 bg-white dark:bg-[#141416]">
+                          <WardMembersPanel
+                            members={wardMembers}
+                            currentUserUid={activePresenceUid}
+                            wardName={activeChannel?.name}
+                            wardId={resolveWardId(activeChannelId)}
+                            isDark={isDark}
+                          />
+                        </div>
+                      ) : (
+                        <div
+                          ref={drawerView === 'cloud' ? drawerBodyScrollRef : undefined}
+                          className="p-5 overflow-y-auto flex-1 min-h-0 overscroll-contain touch-pan-y space-y-3.5 bg-white dark:bg-[#141416]"
+                        >
+                          {/* Google Sign-In / Sign-Out Card */}
+                          <div className="p-4 rounded-2xl transition-colors bg-neutral-100/80 dark:bg-[#1C1D1F]">
+                            {isAuthenticated && firebaseUser ? (
+                              <div className="space-y-2.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    {firebaseUser.photoURL ? (
+                                      <img
+                                        src={firebaseUser.photoURL}
+                                        alt={firebaseUser.displayName || 'Google Avatar'}
+                                        className="w-8 h-8 rounded-full shrink-0"
+                                      />
+                                    ) : (
+                                      <div className="w-8 h-8 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                                        <ShieldCheck size={16} />
+                                      </div>
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-semibold dark:text-[#E3E3E3] truncate">
+                                        {firebaseUser.displayName || currentUser.name}
+                                      </p>
+                                      <p className="text-xs text-neutral-500 dark:text-[#A3A8AE] truncate">
+                                        {firebaseUser.email}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
+                                    {isAdmin ? 'Admin' : 'Google'}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={authLoading}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleLogout();
+                                  }}
+                                  className="w-full py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-[#221b1c] dark:hover:bg-[#2b2123] dark:text-rose-300 text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                                >
+                                  {authLoading ? 'กำลังออกจากระบบ...' : 'ออกจากระบบบัญชี Google'}
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="space-y-2.5">
+                                <div className="flex items-center gap-2.5">
+                                  <div className="p-2 rounded-xl bg-white text-neutral-700 dark:bg-[#141416] dark:text-[#C4C7C5] shrink-0">
+                                    <Cloud size={16} />
+                                  </div>
+                                  <p className="text-xs font-bold dark:text-[#E3E3E3]">
+                                    ห้องวอร์ด {activeChannelId}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={authLoading}
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    const user = await signInWithGoogle();
+                                    if (user) {
+                                      await handleTestFirebaseConnection();
+                                    }
+                                  }}
+                                  className="w-full py-2 px-3 rounded-xl bg-white hover:bg-neutral-200 dark:bg-[#282A2C] dark:hover:bg-[#333538] text-neutral-800 dark:text-[#E3E3E3] text-xs font-bold transition active:scale-95 cursor-pointer disabled:opacity-50"
+                                >
+                                  {authLoading ? 'กำลังเชื่อมต่อ...' : 'เข้าสู่ระบบด้วย Google'}
+                                </button>
+                              </div>
+                            )}
+                            {authError && (
+                              <p className="mt-2 text-xs font-semibold text-rose-500">{authError}</p>
+                            )}
+                          </div>
+
+                          {/* สถานะคลาวด์ & การซิงค์ข้อมูล */}
+                          <div className="p-4 rounded-2xl transition-colors bg-neutral-100/80 dark:bg-[#1C1D1F]">
+                            <div className="flex items-center justify-between mb-3">
+                              <div className="flex items-center gap-2.5">
+                                <div className="p-2 rounded-xl bg-white text-neutral-700 dark:bg-[#141416] dark:text-[#C4C7C5]">
+                                  <RefreshCw size={18} className={isTestingFirebase ? 'animate-spin' : ''} />
+                                </div>
+                                <p className="text-xs font-bold dark:text-[#E3E3E3]">สถานะคลาวด์ ({activeChannelId})</p>
+                              </div>
+                              <span
+                                className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                                  firebaseTestResult
+                                    ? firebaseTestResult.ok
+                                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                      : 'bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'
+                                    : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                }`}
+                              >
+                                {firebaseTestResult
+                                  ? firebaseTestResult.ok
+                                    ? 'Online'
+                                    : firebaseTestResult.status === 'offline'
+                                    ? 'Offline'
+                                    : 'Error'
+                                  : 'Online'}
+                              </span>
+                            </div>
+
+                            {firebaseTestResult && (
+                              <div
+                                className={`mb-2.5 p-2.5 rounded-xl text-xs font-bold flex items-start gap-2 ${
+                                  firebaseTestResult.ok
+                                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                                    : firebaseTestResult.status === 'needs_auth'
+                                    ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                                    : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {firebaseTestResult.ok ? (
+                                  <Check size={14} className="mt-0.5 shrink-0" />
+                                ) : firebaseTestResult.status === 'needs_auth' ? (
+                                  <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                                ) : (
+                                  <X size={14} className="mt-0.5 shrink-0" />
+                                )}
+                                <span>{firebaseTestResult.msg}</span>
+                              </div>
+                            )}
+
+                            <button
+                              type="button"
+                              disabled={isTestingFirebase}
+                              onClick={handleTestFirebaseConnection}
+                              className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] text-white dark:text-[#E3E3E3] text-xs font-bold transition active:scale-95 disabled:opacity-50 cursor-pointer"
+                            >
+                              <RefreshCw size={14} className={isTestingFirebase ? 'animate-spin' : ''} />
+                              <span>{isTestingFirebase ? 'กำลังทดสอบ...' : 'ทดสอบการเชื่อมต่อ'}</span>
+                            </button>
+
+                            <a
+                              href={`https://console.firebase.google.com/project/galvanic-crow-v83d0/firestore/databases/ai-studio-anesthesiacare-980ed80f-6020-4ed3-a9ce-1f56075434f1/data`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="mt-2 w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-white dark:bg-[#141416] hover:bg-neutral-200 dark:hover:bg-[#25262A] text-neutral-700 dark:text-[#D1D5DB] text-xs font-bold transition cursor-pointer"
+                            >
+                              <ExternalLink size={13} />
+                              <span>เปิด Firebase Console</span>
+                            </a>
+                          </div>
+
+                          {/* พื้นที่จัดเก็บข้อมูล (Cloud Storage) */}
+                          <div className={`p-4 rounded-2xl transition-colors space-y-3.5 ${isDark ? 'bg-[#1C1D1F]' : 'bg-neutral-100/80'}`}>
+                            {(() => {
+                              const formatStorageUsed = (bytes?: number, fallbackMB = 0) => {
+                                const safeBytes =
+                                  typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0
+                                    ? bytes
+                                    : Math.max(0, fallbackMB * 1024 * 1024);
+                                if (safeBytes < 1024 * 1024) {
+                                  return `${(safeBytes / 1024).toFixed(2)} KB`;
+                                }
+                                return `${(safeBytes / (1024 * 1024)).toFixed(2)} MB`;
+                              };
+
+                              const formatPercent = (pct: number) => {
+                                if (!pct || pct <= 0) return '0%';
+                                if (pct < 0.01) return `${pct.toFixed(3)}%`;
+                                return `${pct.toFixed(2)}%`;
+                              };
+
+                              const getBarColorClass = (pct: number, normalClass: string) => {
+                                if (pct > 90) return 'bg-rose-500';
+                                if (pct > 70) return 'bg-amber-500';
+                                return normalClass;
+                              };
+
+                              const fb = storageUsage?.firebase || {
+                                usedBytes: 0,
+                                usedKB: 0,
+                                usedMB: 0,
+                                totalMB: 1024,
+                                percent: 0,
+                                docCount: 0,
+                              };
+                              const fbStorage = storageUsage?.firebaseStorage || {
+                                usedBytes: 0,
+                                usedKB: 0,
+                                usedMB: 0,
+                                totalMB: 5120,
+                                percent: 0,
+                                fileCount: 0,
+                                mode: 'inline' as const,
+                                bucketAvailable: false,
+                              };
+                              const gh = storageUsage?.github || {
+                                usedBytes: 0,
+                                usedKB: 0,
+                                usedMB: 0,
+                                totalMB: 1024,
+                                percent: 0,
+                                repoName: 'time165311-bot/checktest',
+                              };
+
+                              const fbBytes = fb.usedBytes ?? Math.round((fb.usedMB || 0) * 1024 * 1024);
+                              const fbStorageBytes = fbStorage.usedBytes ?? Math.round((fbStorage.usedMB || 0) * 1024 * 1024);
+                              const isBucketAvailable = fbStorage.mode === 'bucket' && fbStorage.bucketAvailable !== false;
+                              const totalFirebaseBytes = isBucketAvailable ? fbBytes + fbStorageBytes : fbBytes;
+                              const ghBytes = gh.usedBytes ?? Math.round((gh.usedMB || 0) * 1024 * 1024);
+
+                              const fbBarColor = getBarColorClass(fb.percent, 'bg-emerald-500/80');
+                              const fbStorageBarColor = getBarColorClass(fbStorage.percent, 'bg-neutral-500 dark:bg-[#8E918F]');
+                              const ghBarColor = getBarColorClass(gh.percent, 'bg-neutral-700 dark:bg-[#C4C7C5]');
+
+                              return (
+                                <>
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <div className={`p-2 rounded-xl shrink-0 ${isDark ? 'bg-[#141416] text-[#C4C7C5]' : 'bg-white text-neutral-700'}`}>
+                                        <HardDrive size={16} />
+                                      </div>
+                                      <div className="min-w-0">
+                                        <p className="text-xs font-bold dark:text-[#E3E3E3] truncate">
+                                          พื้นที่จัดเก็บข้อมูล
+                                        </p>
+                                        <p className="text-xs text-neutral-500 dark:text-[#A3A8AE] truncate tabular-nums">
+                                          {storageUsage ? `Firebase ${formatStorageUsed(totalFirebaseBytes)}` : 'Firestore & GitHub'}
+                                        </p>
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={isLoadingStorage}
+                                      onClick={() => void fetchStorageUsage()}
+                                      className={`p-2 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-50 shrink-0 ${
+                                        isDark
+                                          ? 'bg-[#141416] text-[#C4C7C5] hover:bg-[#25262A]'
+                                          : 'bg-white text-neutral-600 hover:bg-neutral-200'
+                                      }`}
+                                      title="รีเฟรชยอดความจุล่าสุด"
+                                    >
+                                      <RefreshCw size={13} className={isLoadingStorage ? 'animate-spin' : ''} />
+                                    </button>
+                                  </div>
+
+                                  <div className="space-y-3">
+                                    <div className={`p-3 rounded-xl space-y-1.5 ${isDark ? 'bg-[#141416]' : 'bg-white'}`}>
+                                      <div className="flex items-center justify-between gap-2 text-xs">
+                                        <span className="font-bold flex items-center gap-1.5 text-neutral-800 dark:text-[#E3E3E3]">
+                                          <Database size={13} className="text-emerald-500 shrink-0" />
+                                          <span>Firestore</span>
+                                        </span>
+                                        <span className="font-bold tabular-nums text-neutral-600 dark:text-[#D1D5DB] text-right">
+                                          {isLoadingStorage && !storageUsage
+                                            ? 'กำลังคำนวณ...'
+                                            : `${formatStorageUsed(fbBytes, fb.usedMB)} / ${fb.totalMB.toLocaleString()} MB (${formatPercent(fb.percent)})`}
+                                        </span>
+                                      </div>
+                                      <div className="w-full h-1.5 rounded-full bg-neutral-200 dark:bg-white/10 overflow-hidden">
+                                        <div
+                                          className={`h-full rounded-full transition-[width] duration-300 ${fbBarColor}`}
+                                          style={{ width: `${Math.min(100, Math.max(fbBytes > 0 ? 2 : 0, fb.percent))}%` }}
+                                        />
+                                      </div>
+                                      <div className="flex items-center justify-between text-xs text-neutral-500 dark:text-[#A3A8AE]">
+                                        <span className="tabular-nums">{fb.docCount.toLocaleString()} รายการ</span>
+                                        <span>1 GB</span>
+                                      </div>
+                                      {fb.error && (
+                                        <p className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                                          {fb.error}
+                                        </p>
+                                      )}
+                                    </div>
+
+                                    <div className={`p-3 rounded-xl space-y-1.5 ${isDark ? 'bg-[#141416]' : 'bg-white'}`}>
+                                      <div className="flex items-center justify-between gap-2 text-xs">
+                                        <span className="font-bold flex items-center gap-1.5 text-neutral-800 dark:text-[#E3E3E3]">
+                                          <ImageIcon size={13} className="text-neutral-500 dark:text-[#A3A8AE] shrink-0" />
+                                          <span>Media</span>
+                                        </span>
+                                        <span className="font-bold tabular-nums text-neutral-600 dark:text-[#D1D5DB] text-right">
+                                          {isLoadingStorage && !storageUsage
+                                            ? 'กำลังคำนวณ...'
+                                            : `${formatStorageUsed(fbStorageBytes, fbStorage.usedMB)} / ${fbStorage.totalMB.toLocaleString()} MB (${formatPercent(fbStorage.percent)})`}
+                                        </span>
+                                      </div>
+                                      <div className="w-full h-1.5 rounded-full bg-neutral-200 dark:bg-white/10 overflow-hidden">
+                                        <div
+                                          className={`h-full rounded-full transition-[width] duration-300 ${fbStorageBarColor}`}
+                                          style={{ width: `${Math.min(100, Math.max(fbStorageBytes > 0 ? 2 : 0, fbStorage.percent))}%` }}
+                                        />
+                                      </div>
+                                      <div className="flex items-center justify-between text-xs text-neutral-500 dark:text-[#A3A8AE]">
+                                        <span className="tabular-nums">{fbStorage.fileCount.toLocaleString()} ไฟล์</span>
+                                        <span>Firestore</span>
+                                      </div>
+                                    </div>
+
+                                    <div className={`p-3 rounded-xl space-y-1.5 ${isDark ? 'bg-[#141416]' : 'bg-white'}`}>
+                                      <div className="flex items-center justify-between gap-2 text-xs">
+                                        <span className="font-bold flex items-center gap-1.5 text-neutral-800 dark:text-[#E3E3E3] truncate">
+                                          <GitBranch size={13} className="text-neutral-500 dark:text-[#A3A8AE] shrink-0" />
+                                          <span className="truncate">GitHub</span>
+                                        </span>
+                                        <span className="font-bold tabular-nums text-neutral-600 dark:text-[#D1D5DB] shrink-0">
+                                          {isLoadingStorage && !storageUsage
+                                            ? 'กำลังโหลด...'
+                                            : `${formatStorageUsed(ghBytes, gh.usedMB)} / ${gh.totalMB.toLocaleString()} MB (${formatPercent(gh.percent)})`}
+                                        </span>
+                                      </div>
+                                      <div className="w-full h-1.5 rounded-full bg-neutral-200 dark:bg-white/10 overflow-hidden">
+                                        <div
+                                          className={`h-full rounded-full transition-[width] duration-300 ${ghBarColor}`}
+                                          style={{ width: `${Math.min(100, Math.max(ghBytes > 0 ? 2 : 0, gh.percent))}%` }}
+                                        />
+                                      </div>
+                                      <div className="flex items-center justify-between gap-2 text-xs text-neutral-500 dark:text-[#A3A8AE]">
+                                        <span className="truncate">{gh.repoName}</span>
+                                        <span className="shrink-0">
+                                          {gh.fetchedAt
+                                            ? `${new Date(gh.fetchedAt).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}`
+                                            : '1 GB'}
+                                        </span>
+                                      </div>
+                                      {gh.error && (
+                                        <p className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                                          {gh.error}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+                                </>
+                              );
+                            })()}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
-            )}
+            </div>
           </div>
         </div>
-        );
-      })()}
+      )}
 
       {/* ONE UI BOTTOM NAVIGATION BAR */}
       <BottomBar
@@ -5767,7 +6338,7 @@ export default function App() {
       {/* FULLSCREEN IMAGE LIGHTBOX PREVIEW MODAL */}
       {previewImage && (
         <div
-          className="fixed inset-0 z-[60] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
+          className="fixed inset-0 z-[60] bg-black/92 flex items-center justify-center p-4 animate-in fade-in"
           onClick={() => setPreviewImage(null)}
         >
           {/* Top Bar: Counter / Label & Close X */}
@@ -5960,7 +6531,7 @@ export default function App() {
 
       {/* ⚠️ Bulk Clear Inventory Confirmation Modal */}
       {pendingClearCategory && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 animate-in fade-in duration-150">
           <div className="w-full max-w-md bg-white dark:bg-[#1E2024] rounded-3xl p-6 pb-7 shadow-2xl border border-rose-500/30 space-y-4">
             <div className="flex items-center gap-3 text-rose-500">
               <div className="p-3 rounded-2xl bg-rose-500/10">
@@ -5977,7 +6548,7 @@ export default function App() {
             <div className="flex gap-3 pt-2">
               <button
                 onClick={() => setPendingClearCategory(null)}
-                className="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                className="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 ยกเลิก
               </button>
@@ -5988,7 +6559,7 @@ export default function App() {
                     void executeClearInventory(targetCat);
                   });
                 }}
-                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold transition shadow-lg shadow-rose-600/30 cursor-pointer"
+                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold transition-colors shadow-lg shadow-rose-600/30 cursor-pointer"
               >
                 ยืนยันการลบ
               </button>
@@ -5999,17 +6570,17 @@ export default function App() {
 
       {/* 📱 Barcode Quick Action Sheet Modal */}
       {scannedItemResult && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="w-full max-w-lg bg-white dark:bg-[#1C1F26] rounded-3xl p-6 pb-7 shadow-2xl border border-blue-500/20 space-y-5">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 animate-in fade-in duration-150">
+          <div className="w-full max-w-lg bg-white dark:bg-[#18191b] rounded-3xl p-6 pb-7 shadow-2xl border border-neutral-200 dark:border-white/10 space-y-5">
             {/* Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between pb-3 border-b border-neutral-200 dark:border-white/[0.08]">
               <div className="flex items-center gap-3">
-                <div className="p-2.5 rounded-2xl bg-blue-500/10 text-blue-500">
+                <div className="p-2.5 rounded-2xl bg-neutral-100 dark:bg-[#25262A] text-neutral-700 dark:text-[#C4C7C5]">
                   <Barcode className="w-6 h-6" />
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                    <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-full bg-neutral-100 dark:bg-[#25262A] text-neutral-600 dark:text-[#C4C7C5]">
                       {scannedItemResult.code}
                     </span>
                     {scannedItemResult.found ? (
@@ -6022,14 +6593,14 @@ export default function App() {
                       </span>
                     )}
                   </div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white mt-1">
+                  <h3 className="text-base font-bold text-neutral-900 dark:text-[#E3E3E3] mt-1">
                     ผลการสแกนบาร์โค้ด
                   </h3>
                 </div>
               </div>
               <button
                 onClick={() => setScannedItemResult(null)}
-                className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
+                className="p-2 hover:bg-neutral-100 dark:hover:bg-[#25262A] rounded-full text-neutral-400 hover:text-neutral-600 dark:hover:text-[#E3E3E3] transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -6038,25 +6609,25 @@ export default function App() {
             {/* Content when Found */}
             {scannedItemResult.found ? (
               <div className="space-y-4">
-                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200/60 dark:border-slate-800">
+                <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-[#141416] border border-neutral-200/80 dark:border-white/[0.07]">
                   <div className="flex items-center gap-2 mb-1.5">
-                    <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-600 dark:text-blue-400">
+                    <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-neutral-200/70 text-neutral-800 dark:bg-[#25262A] dark:text-[#E3E3E3]">
                       {scannedItemResult.type === 'drug' && '💊 คลังยาและสารน้ำ'}
                       {scannedItemResult.type === 'equipment' && `🩺 ครุภัณฑ์ประจำห้อง (${scannedItemResult.roomId?.toUpperCase()})`}
                       {scannedItemResult.type === 'bag' && '🎒 กระเป๋าฉุกเฉิน'}
                       {scannedItemResult.type === 'cart' && '🛒 รถฉุกเฉิน'}
                     </span>
                     {scannedItemResult.groupName && (
-                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                      <span className="text-xs text-neutral-500 dark:text-[#A3A8AE]">
                         • {scannedItemResult.groupName}
                       </span>
                     )}
                   </div>
-                  <h4 className="text-lg font-bold text-slate-900 dark:text-white">
+                  <h4 className="text-lg font-bold text-neutral-900 dark:text-[#E3E3E3]">
                     {scannedItemResult.item?.name}
                   </h4>
                   {scannedItemResult.item?.spec && (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    <p className="text-xs text-neutral-500 dark:text-[#A3A8AE] mt-0.5">
                       ขนาด/สเปก: {scannedItemResult.item.spec}
                     </p>
                   )}
@@ -6071,17 +6642,17 @@ export default function App() {
                 {scannedItemResult.type === 'drug' && (
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                      <span className="text-sm font-bold text-neutral-700 dark:text-[#D1D5DB]">
                         ปรับปรุงจำนวนคงเหลือ:
                       </span>
-                      <span className="text-xs text-slate-400">
+                      <span className="text-xs text-neutral-500 dark:text-[#A3A8AE]">
                         หน่วย: {scannedItemResult.item?.unit || 'ชิ้น'}
                       </span>
                     </div>
-                    <div className="flex items-center justify-center gap-4 p-3 bg-slate-100 dark:bg-slate-800/80 rounded-2xl">
+                    <div className="flex items-center justify-center gap-4 p-3 bg-neutral-100 dark:bg-[#141416] border border-neutral-200/70 dark:border-white/[0.07] rounded-2xl">
                       <button
                         onClick={() => setScannedDrugQty((prev) => Math.max(0, prev - 1))}
-                        className="w-12 h-12 rounded-xl bg-white dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-800 dark:text-white font-bold text-xl flex items-center justify-center shadow-sm transition active:scale-95 cursor-pointer"
+                        className="w-12 h-12 rounded-xl bg-white dark:bg-[#25262A] hover:bg-neutral-200 dark:hover:bg-[#303236] text-neutral-800 dark:text-[#E3E3E3] font-bold text-xl flex items-center justify-center shadow-sm transition active:scale-95 cursor-pointer"
                       >
                         -
                       </button>
@@ -6090,11 +6661,11 @@ export default function App() {
                         min="0"
                         value={scannedDrugQty}
                         onChange={(e) => setScannedDrugQty(Math.max(0, parseInt(e.target.value) || 0))}
-                        className="w-24 text-center text-2xl font-black bg-transparent text-blue-600 dark:text-blue-400 focus:outline-none"
+                        className="w-24 text-center text-2xl font-black bg-transparent text-neutral-900 dark:text-[#E3E3E3] focus:outline-none"
                       />
                       <button
                         onClick={() => setScannedDrugQty((prev) => prev + 1)}
-                        className="w-12 h-12 rounded-xl bg-white dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-800 dark:text-white font-bold text-xl flex items-center justify-center shadow-sm transition active:scale-95 cursor-pointer"
+                        className="w-12 h-12 rounded-xl bg-white dark:bg-[#25262A] hover:bg-neutral-200 dark:hover:bg-[#303236] text-neutral-800 dark:text-[#E3E3E3] font-bold text-xl flex items-center justify-center shadow-sm transition active:scale-95 cursor-pointer"
                       >
                         +
                       </button>
@@ -6106,13 +6677,13 @@ export default function App() {
                           handleSaveScannedDrug();
                           changeView('drug_check');
                         }}
-                        className="flex-1 py-3 px-4 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                        className="flex-1 py-3 px-4 rounded-xl bg-neutral-200 dark:bg-[#1C1D1F] hover:bg-neutral-300 dark:hover:bg-[#25262A] dark:border dark:border-white/[0.08] text-neutral-800 dark:text-[#C4C7C5] font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                       >
                         <ExternalLink className="w-4 h-4" /> ดูในคลังยา
                       </button>
                       <button
                         onClick={handleSaveScannedDrug}
-                        className="flex-1 py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-lg shadow-blue-600/30 transition active:scale-95 cursor-pointer"
+                        className="flex-1 py-3 px-4 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-bold text-xs transition active:scale-95 cursor-pointer"
                       >
                         บันทึกจำนวนคงเหลือ
                       </button>
@@ -6123,26 +6694,26 @@ export default function App() {
                 {/* Equipment / Bag / Cart Check Quick Action */}
                 {scannedItemResult.type !== 'drug' && (
                   <div className="space-y-3">
-                    <span className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                    <span className="text-sm font-bold text-neutral-700 dark:text-[#C4C7C5]">
                       ลงผลการตรวจเช็ก:
                     </span>
                     <div className="grid grid-cols-2 gap-3">
                       <button
                         onClick={() => setScannedCheckResult('ปกติ')}
-                        className={`py-3 px-4 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 border-2 transition cursor-pointer ${
+                        className={`py-3 px-4 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 border transition cursor-pointer ${
                           scannedCheckResult === 'ปกติ'
-                            ? 'bg-emerald-500/15 border-emerald-500 text-emerald-600 dark:text-emerald-400'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            ? 'bg-emerald-50/40 dark:bg-[#1b211d] border-emerald-600/50 dark:border-emerald-400/45 text-emerald-700 dark:text-emerald-300'
+                            : 'border-neutral-200 dark:border-white/10 text-neutral-600 dark:text-[#C4C7C5] hover:bg-neutral-100 dark:hover:bg-[#25262A]'
                         }`}
                       >
                         <Check className="w-4 h-4" /> ปกติ
                       </button>
                       <button
                         onClick={() => setScannedCheckResult('ผิดปกติ')}
-                        className={`py-3 px-4 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 border-2 transition cursor-pointer ${
+                        className={`py-3 px-4 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 border transition cursor-pointer ${
                           scannedCheckResult === 'ผิดปกติ'
-                            ? 'bg-rose-500/15 border-rose-500 text-rose-600 dark:text-rose-400'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            ? 'bg-rose-50/45 dark:bg-[#221b1c] border-rose-500/60 dark:border-rose-400/45 text-rose-700 dark:text-rose-300'
+                            : 'border-neutral-200 dark:border-white/10 text-neutral-600 dark:text-[#C4C7C5] hover:bg-neutral-100 dark:hover:bg-[#25262A]'
                         }`}
                       >
                         <X className="w-4 h-4" /> ผิดปกติ
@@ -6154,12 +6725,12 @@ export default function App() {
                         placeholder="หมายเหตุเพิ่มเติม (ถ้ามี)..."
                         value={scannedNote}
                         onChange={(e) => setScannedNote(e.target.value)}
-                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                        className="w-full px-3 py-2.5 rounded-xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#141416] text-neutral-900 dark:text-[#E3E3E3] text-xs focus:border-neutral-400 dark:focus:border-white/30 focus:outline-none"
                       />
                     </div>
                     <button
                       onClick={handleSaveScannedCheck}
-                      className="w-full py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-lg shadow-blue-600/30 transition active:scale-95 cursor-pointer"
+                      className="w-full py-3 px-4 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-bold text-sm transition active:scale-95 cursor-pointer"
                     >
                       บันทึกผลการตรวจสอบทันที
                     </button>
@@ -6173,11 +6744,11 @@ export default function App() {
                   <Barcode className="w-8 h-8 opacity-60" />
                 </div>
                 <div>
-                  <h4 className="text-base font-bold text-slate-900 dark:text-white">
+                  <h4 className="text-base font-bold text-neutral-900 dark:text-[#E3E3E3]">
                     ไม่พบรายการที่มีรหัสนี้ในระบบ
                   </h4>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    รหัสบาร์โค้ด: <span className="font-mono font-bold text-slate-700 dark:text-slate-300">{scannedItemResult.code}</span>
+                  <p className="text-xs text-neutral-500 dark:text-[#A3A8AE] mt-1">
+                    รหัสบาร์โค้ด: <span className="font-mono font-bold text-neutral-700 dark:text-[#C4C7C5]">{scannedItemResult.code}</span>
                   </p>
                 </div>
                 <div className="flex flex-col sm:flex-row gap-2 pt-2">
@@ -6186,7 +6757,7 @@ export default function App() {
                       setScannedItemResult(null);
                       changeView('drug_check');
                     }}
-                    className="flex-1 py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md transition cursor-pointer"
+                    className="flex-1 py-3 px-4 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-bold text-xs transition cursor-pointer"
                   >
                     ➕ เพิ่มเข้าคลังยาใหม่
                   </button>
@@ -6195,7 +6766,7 @@ export default function App() {
                       setScannedItemResult(null);
                       setIsBarcodeScannerOpen(true);
                     }}
-                    className="flex-1 py-3 px-4 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs transition cursor-pointer"
+                    className="flex-1 py-3 px-4 rounded-xl bg-neutral-200 dark:bg-[#1C1D1F] hover:bg-neutral-300 dark:hover:bg-[#25262A] dark:border dark:border-white/[0.08] text-neutral-800 dark:text-[#C4C7C5] font-bold text-xs transition cursor-pointer"
                   >
                     🔄 ลองสแกนใหม่
                   </button>
@@ -6469,6 +7040,7 @@ export default function App() {
         onImportBackupJson={handleImportBackupJson}
         onResetBagToStandard22={canEditStructure || hasAdminAccess ? handleResetBagToStandard22 : undefined}
         onResetCartToStandard44={canEditStructure || hasAdminAccess ? handleResetCartToStandard44 : undefined}
+        onResetDrugsToStandard47={canEditStructure || hasAdminAccess ? handleResetDrugsToStandard47 : undefined}
         onResetEquipmentToStandard={
           canEditStructure || hasAdminAccess ? handleResetEquipmentToStandard : undefined
         }
@@ -6614,7 +7186,7 @@ export default function App() {
           key={gameToast.id}
           className="fixed inset-0 z-[12000] pointer-events-none flex items-center justify-center px-4"
         >
-          <div className="animate-game-toast flex items-center gap-2.5 px-5 py-3 rounded-2xl bg-slate-900/95 dark:bg-[#1E1F20]/95 text-white border border-emerald-400/40 shadow-[0_14px_40px_rgba(0,0,0,0.45)] backdrop-blur-md">
+          <div className="animate-game-toast flex items-center gap-2.5 px-5 py-3 rounded-2xl bg-slate-900 dark:bg-[#1E1F20] text-white border border-emerald-400/40 shadow-xl">
             <span className="w-6 h-6 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-400 flex items-center justify-center shrink-0">
               <Check size={14} strokeWidth={3} />
             </span>

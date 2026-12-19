@@ -84,7 +84,7 @@ function getShortCategoryName(category: ExpiryAlertItem['category']): string {
   return 'อุปกรณ์ฉุกเฉิน';
 }
 
-export const NotificationModal: React.FC<NotificationModalProps> = ({
+export const NotificationModal: React.FC<NotificationModalProps> = React.memo(({
   isOpen,
   currentUser,
   onClose,
@@ -238,8 +238,8 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
         isOpen={isOpen}
         onClose={onClose}
         zIndexClass="z-50"
-        backdropClassName="items-end sm:items-center justify-center p-2.5 sm:p-4 bg-black/30"
-        panelClassName="backdrop-blur-2xl bg-[#F7F8FA]/95 dark:bg-[#1C1C1E]/85 border border-black/[0.04] dark:border-white/[0.08] rounded-[32px] w-full max-w-lg max-h-[88dvh] flex flex-col shadow-[0_24px_64px_rgba(0,0,0,0.18)] dark:shadow-[0_24px_64px_rgba(0,0,0,0.55)] overflow-hidden relative"
+        backdropClassName="items-end sm:items-center justify-center p-2.5 sm:p-4 bg-black/45"
+        panelClassName="bg-[#F7F8FA] dark:bg-[#1C1C1E] border border-black/[0.06] dark:border-white/[0.1] rounded-[32px] w-full max-w-lg max-h-[88dvh] flex flex-col shadow-[0_24px_64px_rgba(0,0,0,0.22)] dark:shadow-[0_24px_64px_rgba(0,0,0,0.55)] overflow-hidden relative"
       >
         {/* Mobile grab handle */}
         <div className="w-9 h-1 rounded-full bg-black/15 dark:bg-white/20 mx-auto mt-2.5 sm:hidden shrink-0" />
@@ -364,7 +364,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
                           ? 0
                           : 1 - Math.min(Math.abs(offset) / 200, 0.7),
                       }}
-                      className="rounded-[26px] px-4 py-3.5 bg-white shadow-[0_2px_10px_rgba(0,0,0,0.03)] hover:shadow-[0_4px_16px_rgba(0,0,0,0.06)] active:scale-[0.985] dark:bg-[#2C2C2E]/85 dark:hover:bg-[#3A3A3C]/90 dark:shadow-none transition-all duration-150 flex items-center gap-3.5 cursor-pointer relative overflow-hidden"
+                      className="list-card-perf rounded-[26px] px-4 py-3.5 bg-white shadow-[0_2px_10px_rgba(0,0,0,0.03)] hover:bg-slate-50 active:scale-[0.985] dark:bg-[#2C2C2E] dark:hover:bg-[#3A3A3C] dark:shadow-none transition-[transform,background-color,border-color,opacity] duration-150 flex items-center gap-3.5 cursor-pointer relative overflow-hidden"
                       role="button"
                       tabIndex={0}
                       onKeyDown={(e) => {
@@ -397,7 +397,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
                             {alert.item.name}
                           </span>
                           {alert.subItemLabel && (
-                            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#EEF0F4] dark:bg-white/[0.12] text-slate-700 dark:text-slate-100 shrink-0 whitespace-nowrap">
+                            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-[#EEF0F4] dark:bg-white/[0.12] text-slate-700 dark:text-slate-100 shrink-0 whitespace-nowrap">
                               {alert.subItemLabel}
                             </span>
                           )}
@@ -422,9 +422,9 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
                       </div>
 
                       {/* Right Column: Short date + small > chevron */}
-                      <div className="flex items-center gap-1 shrink-0 text-slate-400 dark:text-slate-500">
+                      <div className="flex items-center gap-1 shrink-0 text-slate-500 dark:text-[#A3A8AE]">
                         {shortDate && (
-                          <span className="text-[11px] font-medium tabular-nums whitespace-nowrap">
+                          <span className="text-xs font-medium tabular-nums whitespace-nowrap">
                             {shortDate}
                           </span>
                         )}
@@ -509,14 +509,14 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
                           transform: `translateX(${offset}px)`,
                           opacity: 1 - Math.min(Math.abs(offset) / 200, 0.7),
                         }}
-                        className="rounded-[26px] px-4 py-3.5 bg-white shadow-[0_2px_10px_rgba(0,0,0,0.03)] dark:bg-[#2C2C2E]/85 transition-all duration-150 space-y-1"
+                        className="list-card-perf rounded-[26px] px-4 py-3.5 bg-white shadow-[0_2px_10px_rgba(0,0,0,0.03)] dark:bg-[#2C2C2E] transition-[transform,background-color,opacity] duration-150 space-y-1"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[13px] font-bold text-slate-900 dark:text-white truncate">
                             {log.name}
                           </span>
                           <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            <span className="text-xs font-semibold text-slate-500 dark:text-[#A3A8AE]">
                               {log.action}
                             </span>
                             {onDeleteSingleLog && (
@@ -534,7 +534,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
                         <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
                           {log.details}
                         </p>
-                        <div className="flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500 pt-0.5">
+                        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-[#A3A8AE] pt-0.5">
                           <span>{log.location || 'ระบบทั่วไป'}</span>
                           <span className="tabular-nums">{log.time || log.timestamp || ''}</span>
                         </div>
@@ -566,7 +566,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
               <button
                 type="button"
                 onClick={handleAcknowledgeAll}
-                className="px-5 py-2.5 rounded-full bg-blue-600 hover:bg-blue-500 dark:bg-[#0A84FF] dark:hover:bg-[#3399FF] text-white text-[13px] font-bold transition cursor-pointer active:scale-95 whitespace-nowrap shadow-[0_2px_10px_rgba(37,99,235,0.2)]"
+                className="px-5 py-2.5 rounded-full bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] text-[13px] font-bold transition cursor-pointer active:scale-95 whitespace-nowrap"
               >
                 รับทราบทั้งหมด
               </button>
@@ -585,7 +585,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
       {/* Confirmation Modal for Single Log Deletion (Admin) */}
       {logToDelete && (
         <div
-          className="fixed inset-0 z-60 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
+          className="fixed inset-0 z-60 bg-black/55 flex items-center justify-center p-4 animate-in fade-in"
           onClick={(e) => {
             e.stopPropagation();
             setLogToDelete(null);
@@ -593,7 +593,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="backdrop-blur-2xl bg-white/90 dark:bg-[#2C2C2E]/95 rounded-[28px] p-5 max-w-sm w-full shadow-2xl space-y-3"
+            className="bg-white dark:bg-[#2C2C2E] border border-black/[0.06] dark:border-white/[0.08] rounded-[28px] p-5 max-w-sm w-full shadow-2xl space-y-3"
           >
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
               ยืนยันลบประวัตินี้?
@@ -622,4 +622,4 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
       )}
     </>
   );
-};
+});

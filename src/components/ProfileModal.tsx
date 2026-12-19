@@ -26,41 +26,7 @@ import {
   saveCachedUserProfileForUid,
 } from '../utils/wardUtils';
 import { compressImageForFirestore } from '../utils/helpers';
-
-const PRESET_AVATARS = [
-  {
-    label: 'แพทย์',
-    url: 'https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&w=200&q=80',
-  },
-  {
-    label: 'พยาบาล',
-    url: 'https://images.unsplash.com/photo-1576765608535-5f04d1e3f289?auto=format&fit=crop&w=200&q=80',
-  },
-  {
-    label: 'ผ่าตัด',
-    url: 'https://images.unsplash.com/photo-1551076805-e1869033e561?auto=format&fit=crop&w=200&q=80',
-  },
-  {
-    label: 'สเตทโทสโคป',
-    url: 'https://images.unsplash.com/photo-1584982751601-97dcc096659c?auto=format&fit=crop&w=200&q=80',
-  },
-  {
-    label: 'พยาบาลหญิง',
-    url: 'https://images.unsplash.com/photo-1559839734-2b71ea197ec2?auto=format&fit=crop&w=200&q=80',
-  },
-  {
-    label: 'เครื่องมือ',
-    url: 'https://images.unsplash.com/photo-1583912267670-6575ad472688?auto=format&fit=crop&w=200&q=80',
-  },
-  {
-    label: 'ดมยา',
-    url: 'https://images.unsplash.com/photo-1516549655169-df83a0774514?auto=format&fit=crop&w=200&q=80',
-  },
-  {
-    label: 'ไซริงค์',
-    url: 'https://images.unsplash.com/photo-1584017911766-d451b3d0e843?auto=format&fit=crop&w=200&q=80',
-  },
-];
+import { PRESET_AVATARS } from '../utils/presetAvatars';
 
 const POSITION_OPTIONS = [
   'พยาบาลวิสัญญี',
@@ -159,7 +125,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     const savedSig = currentUser?.signatureDataUrl ?? currentUser?.signature ?? '';
 
     setTempName(activeName);
-    setTempPosition(POSITION_OPTIONS.includes(activePos) ? activePos : 'พยาบาลวิสัญญี');
+    setTempPosition(activePos.trim() || 'พยาบาลวิสัญญี');
     setAvatar(initialAvatar || '');
     setSignature(savedSig || '');
     setShowAvatarPicker(false);
@@ -190,8 +156,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       void fetchUserProfileFromFirebase(uid).then((fsProfile) => {
         if (cancelled || !fsProfile?.exists) return;
         if (fsProfile.displayName) setTempName(fsProfile.displayName);
-        if (fsProfile.position && POSITION_OPTIONS.includes(fsProfile.position)) {
-          setTempPosition(fsProfile.position);
+        if (fsProfile.position && fsProfile.position.trim()) {
+          setTempPosition(fsProfile.position.trim());
         }
         setAvatar(fsProfile.avatarUrl || '');
         const remoteSig = fsProfile.signatureDataUrl || '';
@@ -481,7 +447,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/50 backdrop-blur-xs select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 select-none"
       onClick={onClose}
     >
       <form
@@ -539,7 +505,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </div>
 
               <div className="flex-1 min-w-0 space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-500 dark:text-[#8E918F]">
+                <label className="block text-xs font-semibold text-slate-500 dark:text-[#A3A8AE]">
                   ชื่อผู้ปฏิบัติงาน
                 </label>
                 <input
@@ -704,7 +670,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                           className="w-10 h-10 rounded-full object-cover"
                           loading="lazy"
                         />
-                        <span className="text-[10px] text-slate-600 dark:text-[#C4C7C5] truncate w-full text-center">
+                        <span className="text-[11px] text-slate-600 dark:text-[#D1D5DB] truncate w-full text-center">
                           {p.label}
                         </span>
                       </button>
@@ -715,9 +681,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             )}
           </div>
 
-          {/* Section 2: Position (4 Clean Pills Only) */}
+          {/* Section 2: Position (Quick Picks + Custom Input) */}
           <div className="py-4 border-b border-gray-100 dark:border-white/5 space-y-2.5">
-            <label className="block text-xs font-semibold text-slate-500 dark:text-[#8E918F]">
+            <label className="block text-xs font-semibold text-slate-500 dark:text-[#A3A8AE]">
               ตำแหน่ง
             </label>
             <div className="flex flex-wrap gap-2">
@@ -739,12 +705,19 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 );
               })}
             </div>
+            <input
+              type="text"
+              value={tempPosition}
+              onChange={(e) => setTempPosition(e.target.value)}
+              placeholder="หรือระบุตำแหน่งอื่น..."
+              className="w-full px-3.5 py-2 rounded-xl border border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#131314] text-xs text-neutral-900 dark:text-[#E3E3E3] outline-none focus:border-neutral-500 dark:focus:border-white/30 transition"
+            />
           </div>
 
           {/* Section 3: Digital Signature A4 */}
-          <div className="py-4 border-b border-gray-100 dark:border-white/5 space-y-2.5">
+          <div className="py-4 border-b border-neutral-100 dark:border-white/5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-semibold text-slate-500 dark:text-[#8E918F]">
+              <label className="text-xs font-semibold text-neutral-500 dark:text-[#A3A8AE]">
                 ลายเซ็นดิจิทัล A4
               </label>
 
@@ -753,26 +726,26 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setPenColor('#000000')}
-                  className={`w-4 h-4 rounded-full bg-black transition cursor-pointer ${
-                    penColor === '#000000' ? 'ring-2 ring-offset-1 ring-blue-500' : 'opacity-60'
+                  className={`w-4 h-4 rounded-full bg-black border border-neutral-300 dark:border-white/40 transition cursor-pointer ${
+                    penColor === '#000000' ? 'ring-2 ring-offset-1 ring-neutral-700 dark:ring-neutral-300 dark:ring-offset-[#131314]' : 'opacity-60'
                   }`}
                   title="หมึกสีดำ"
                 />
                 <button
                   type="button"
                   onClick={() => setPenColor('#002B49')}
-                  className={`w-4 h-4 rounded-full bg-[#002B49] transition cursor-pointer ${
-                    penColor === '#002B49' ? 'ring-2 ring-offset-1 ring-blue-500' : 'opacity-60'
+                  className={`w-4 h-4 rounded-full bg-[#002B49] border border-neutral-300 dark:border-white/40 transition cursor-pointer ${
+                    penColor === '#002B49' ? 'ring-2 ring-offset-1 ring-neutral-700 dark:ring-neutral-300 dark:ring-offset-[#131314]' : 'opacity-60'
                   }`}
                   title="หมึกสีน้ำเงิน"
                 />
 
-                <span className="h-3.5 w-px bg-gray-200 dark:bg-white/10" />
+                <span className="h-3.5 w-px bg-neutral-200 dark:bg-white/10" />
 
                 <button
                   type="button"
                   onClick={handleClearSignaturePad}
-                  className="text-xs text-slate-500 hover:text-slate-800 dark:text-[#8E918F] dark:hover:text-white flex items-center gap-1 cursor-pointer"
+                  className="text-xs text-neutral-500 hover:text-neutral-900 dark:text-[#A3A8AE] dark:hover:text-white flex items-center gap-1 cursor-pointer"
                 >
                   <Eraser className="w-3.5 h-3.5" />
                   <span>ล้าง</span>
@@ -788,7 +761,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <button
                   type="button"
                   onClick={() => signFileRef.current?.click()}
-                  className="text-xs text-blue-600 dark:text-[#A8C7FA] hover:underline flex items-center gap-1 cursor-pointer"
+                  className="text-xs text-neutral-700 dark:text-[#E3E3E3] hover:underline flex items-center gap-1 cursor-pointer font-medium"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>อัปโหลดรูป</span>
@@ -796,7 +769,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </div>
             </div>
 
-            <div className="rounded-xl bg-white dark:bg-zinc-100 border border-gray-200 dark:border-zinc-300 overflow-hidden">
+            <div className="relative rounded-xl keep-white-surface bg-[#F8F8F6] border border-neutral-200 dark:border-white/20 overflow-hidden shadow-xs">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute left-5 right-5 bottom-6 border-b border-dashed border-neutral-300"
+              />
               <canvas
                 ref={signCanvasRef}
                 width={420}
@@ -808,7 +785,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 onTouchStart={handleStartSign}
                 onTouchMove={handleDrawSign}
                 onTouchEnd={handleEndSign}
-                className="w-full h-28 touch-none cursor-crosshair block bg-white dark:bg-zinc-100"
+                className="relative z-10 w-full h-28 touch-none cursor-crosshair block bg-transparent"
               />
             </div>
           </div>

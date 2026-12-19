@@ -852,39 +852,37 @@ export const DEFAULT_LISTS: Record<'bag' | 'cart' | string, ListConfig> = {
 };
 
 export const GAS_SCRIPT_V5 = `/* ============================================================
-   ระบบตรวจเช็กอุปกรณ์วิสัญญี — Google Apps Script (V5)
+   ระบบตรวจเช็กอุปกรณ์วิสัญญี — Google Apps Script (V5.2)
    คุณสมบัติ:
-   1. เพิ่ม เมนู Quick Jump บนหน้า Google Sheets สำหรับวาร์ปไปแท็บต่างๆ
-   2. บันทึกข้อมูลแยกแท็บตามรอบวันครบทั้ง 4 หมวด (ครุภัณฑ์, กระเป๋า, รถ, ยา)
-   3. สร้างฟอร์มพิมพ์ A4 ทางการ 14 คอลัมน์ และบันทึก Audit Log อัตโนมัติ
+   1. ปฏิทิน Quick Jump รายเดือน กดเลือกวันที่เพื่อดูว่าวันนั้นบันทึกหมวดใดไว้บ้าง (ครุภัณฑ์/กระเป๋า/รถ/คลังยา) แล้ววาร์ปไปชีตนั้นทันที
+   2. จัดรูปแบบชีตทั้ง 4 หมวดให้ตรงกับไฟล์ PDF 100% (ฟอนต์ Sarabun คมชัด, ซ่อนเส้นกริดขาวเวลา Ctrl+P, ผสานเซลล์ครบทุกแถวหัว-ท้าย, หมายเลขพัสดุ/จำนวนตั้งต้นบรรทัดเดียว)
+   3. บันทึก Audit Log อัตโนมัติเมื่อส่งข้อมูลจากหน้าเว็บ
    ============================================================ */
 
 var WORKBOOK_MODE = 'SEPARATE_SHEETS';
 
 var CFG = {
   font: 'Sarabun',
-  bodySize: 11,
-  rowHeight: 56,
+  fallbackFont: 'Sarabun',
+  bodySize: 10,
   minRows: 10,
-  colWidths: [40, 110, 95, 110, 160, 85, 70, 48, 42, 80, 110, 50, 50, 50]
+  // 14 คอลัมน์: ลำดับ | หมายเลขพัสดุ (ยาวบรรทัดเดียว) | SAP | รายการ | สเปก | แหล่งเงิน | ว/ด/ป | จำนวน | ภาษี% | ราคา | สถานที่ตั้ง | ใช้งานได้ | ใช้งานไม่ได้ | ไม่พบรายการ
+  colWidths: [50, 166, 78, 122, 134, 66, 72, 56, 50, 94, 92, 62, 58, 68]
 };
 var NCOL = 14;
-var HR = 7;
+var HR = 6;
 var SHEET_AUDIT = 'Audit Log';
 var AUDIT_HEAD = ['เวลาบันทึก (Timestamp)', 'บัญชีผู้ใช้ (Username)', 'ชื่อ-นามสกุล', 'การกระทำ (Action)', 'รายละเอียด / ไอเทมที่แก้ไข', 'สถานที่ / ห้อง'];
 
-// ----------------- 1. เมนู Quick Jump & เมนูระบบบน Google Sheets -----------------
+// ----------------- 1. เมนูระบบ & ปฏิทิน Quick Jump (ข้างเมนูความช่วยเหลือ) -----------------
 function onOpen() {
   try {
     var ui = SpreadsheetApp.getUi();
-    
-    // เมนูหลัก
     var mainMenu = ui.createMenu('🏥 ระบบงานวิสัญญี');
-    mainMenu.addItem('🖨️ ตั้งค่าพิมพ์ฟอร์ม A4 แนวนอน (Page Setup)', 'setupActiveSheetA4Landscape');
+    mainMenu.addItem('📅 ปฏิทิน Quick Jump (ดูย้อนหลังรายวัน)', 'openQuickJumpDialog');
     mainMenu.addSeparator();
 
-    // เมนูย่อย Quick Jump วาร์ปไปยังแท็บต่างๆ ด่วน
-    var jumpMenu = ui.createMenu('🚀 Quick Jump (ไปยังชีตด่วน)');
+    var jumpMenu = ui.createMenu('⚡ วาร์ปชีตล่าสุดตามหมวด');
     jumpMenu.addItem('🏢 ชีตล่าสุด: ครุภัณฑ์', 'jumpToLatestEquipment');
     jumpMenu.addItem('🎒 ชีตล่าสุด: กระเป๋า Emergency', 'jumpToLatestBag');
     jumpMenu.addItem('🛒 ชีตล่าสุด: รถ Emergency', 'jumpToLatestCart');
@@ -897,7 +895,6 @@ function onOpen() {
   } catch (e) {}
 }
 
-// ฟังก์ชัน Quick Jump วาร์ปไปยังแท็บล่าสุดของแต่ละหมวด
 function jumpToLatestEquipment() { jumpToCategorySheet_('ครุภัณฑ์'); }
 function jumpToLatestBag() { jumpToCategorySheet_('กระเป๋า'); }
 function jumpToLatestCart() { jumpToCategorySheet_('รถ'); }
@@ -913,15 +910,12 @@ function jumpToCategorySheet_(keyword) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheets = ss.getSheets();
   var targetSheet = null;
-  
-  // ค้นหาชีตที่ชื่อขึ้นต้นด้วย keyword ล่าสุด
   for (var i = sheets.length - 1; i >= 0; i--) {
     if (sheets[i].getName().indexOf(keyword) === 0) {
       targetSheet = sheets[i];
       break;
     }
   }
-  
   if (targetSheet) {
     ss.setActiveSheet(targetSheet);
     ss.toast('วาร์ปไปยัง: ' + targetSheet.getName(), 'Quick Jump', 2);
@@ -930,24 +924,321 @@ function jumpToCategorySheet_(keyword) {
   }
 }
 
-function setupActiveSheetA4Landscape() {
+function getJumpSheetCatalog() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sh = ss.getActiveSheet();
-  if (!sh) return;
-  try {
-    sh.setPageSetUp(SpreadsheetApp.PageSize.A4, SpreadsheetApp.Orientation.LANDSCAPE);
-    try { sh.setHideGridlines(false); } catch(ge) {}
-    ss.toast('ตั้งค่าชีตเป็นฟอร์มพิมพ์ A4 แนวนอนเรียบร้อยแล้ว (กด Ctrl + P ได้ทันที)', 'สำเร็จ', 3);
-  } catch(e) {
-    SpreadsheetApp.getUi().alert('การตั้งค่าหน้ากระดาษ: ' + e.message);
+  var sheets = ss.getSheets();
+  var props = null;
+  try { props = PropertiesService.getDocumentProperties(); } catch (e) {}
+  var out = [];
+
+  for (var i = 0; i < sheets.length; i++) {
+    var sh = sheets[i];
+    var name = sh.getName();
+    var category = 'other';
+    if (name.indexOf('กระเป๋า') === 0) category = 'bag';
+    else if (name.indexOf('รถ') === 0) category = 'cart';
+    else if (name.indexOf('คลังยา') === 0) category = 'drug';
+    else if (name.indexOf('ครุภัณฑ์') === 0) category = 'eq';
+    else if (name === SHEET_AUDIT) category = 'audit';
+
+    var isoDate = '';
+    try {
+      if (props) {
+        var savedIso = props.getProperty('SHEET_DATE_' + name);
+        if (savedIso) isoDate = savedIso;
+      }
+    } catch (pe) {}
+
+    if (!isoDate) {
+      var m = name.match(/(\\d{2})(\\d{2})(\\d{4})(?:_รอบ\\d+)?$/);
+      if (m) {
+        var dd = m[1];
+        var mm = m[2];
+        var yyyy = parseInt(m[3], 10);
+        if (yyyy > 2400) yyyy -= 543;
+        isoDate = yyyy + '-' + mm + '-' + dd;
+      }
+    }
+
+    out.push({
+      name: name,
+      category: category,
+      isoDate: isoDate
+    });
   }
+  return out.reverse();
+}
+
+function activateSheetFromQuickJump(sheetName) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(sheetName);
+  if (!sh) return { ok: false, message: 'ไม่พบชีต: ' + sheetName };
+  ss.setActiveSheet(sh);
+  ss.toast('เปิดชีต: ' + sheetName, 'Quick Jump', 2);
+  return { ok: true, name: sheetName };
+}
+
+function openQuickJumpDialog() {
+  var catalogJson = JSON.stringify(getJumpSheetCatalog());
+  var todayIso = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
+  var htmlStr = ''
+    + '<!DOCTYPE html><html><head><meta charset="utf-8">'
+    + '<style>'
+    + '*{box-sizing:border-box;font-family:"Sarabun","Noto Sans Thai",Arial,sans-serif;}'
+    + 'body{margin:0;padding:14px;background:#f8fafc;color:#0f172a;}'
+    + '.card{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:14px;box-shadow:0 2px 10px rgba(15,23,42,.05);}'
+    + '.cal-top{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:10px;}'
+    + '.cal-mid{display:flex;align-items:center;gap:6px;flex:1;justify-content:center;}'
+    + '.cal-sel{padding:6px 8px;border:1px solid #cbd5e1;border-radius:9px;background:#fff;color:#0f172a;font-size:13px;font-weight:800;cursor:pointer;outline:none;}'
+    + '.cal-sel:focus{border-color:#0f172a;}'
+    + '.nav-btn{padding:6px 10px;border:1px solid #cbd5e1;border-radius:9px;background:#fff;color:#334155;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;}'
+    + '.nav-btn:hover{background:#f1f5f9;}'
+    + '.legend{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;font-size:11px;color:#475569;align-items:center;}'
+    + '.lg-item{display:inline-flex;align-items:center;gap:4px;}'
+    + '.dot{width:8px;height:8px;border-radius:999px;display:inline-block;}'
+    + '.dot-eq{background:#2563eb;}.dot-bag{background:#f59e0b;}.dot-cart{background:#e11d48;}.dot-drug{background:#10b981;}'
+    + '.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-bottom:12px;}'
+    + '.dow{text-align:center;font-size:11px;font-weight:700;color:#64748b;padding:4px 0;}'
+    + '.day-cell{min-height:46px;border:1px solid #e2e8f0;border-radius:9px;padding:4px 3px;background:#fff;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:space-between;transition:all .12s;}'
+    + '.day-cell:hover{border-color:#94a3b8;background:#f8fafc;}'
+    + '.day-cell.empty-pad{border-color:transparent;background:transparent;cursor:default;}'
+    + '.day-cell.has-data{background:#f8fafc;border-color:#cbd5e1;}'
+    + '.day-cell.is-today{border-color:#3b82f6;}'
+    + '.day-cell.is-selected{background:#0f172a;border-color:#0f172a;color:#fff;}'
+    + '.day-num{font-size:12px;font-weight:700;line-height:1.1;}'
+    + '.dots-row{display:flex;gap:3px;flex-wrap:wrap;justify-content:center;min-height:8px;}'
+    + '.panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;}'
+    + '.panel-title{font-size:13px;font-weight:800;color:#0f172a;}'
+    + '.tab-btn{padding:4px 9px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;color:#334155;font-size:11.5px;font-weight:700;cursor:pointer;}'
+    + '.tab-btn.active{background:#0f172a;color:#fff;border-color:#0f172a;}'
+    + '.list{max-height:178px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:10px;background:#fff;}'
+    + '.item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border-bottom:1px solid #f1f5f9;cursor:pointer;font-size:12.5px;}'
+    + '.item:last-child{border-bottom:none;}'
+    + '.item:hover{background:#f1f5f9;}'
+    + '.item-left{display:flex;align-items:center;gap:8px;min-width:0;flex:1;}'
+    + '.item-name{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}'
+    + '.badge{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;white-space:nowrap;}'
+    + '.b-eq{background:#dbeafe;color:#1d4ed8;}.b-bag{background:#fef3c7;color:#b45309;}.b-cart{background:#ffe4e6;color:#be123c;}.b-drug{background:#d1fae5;color:#047857;}.b-audit{background:#e2e8f0;color:#334155;}.b-other{background:#f1f5f9;color:#475569;}'
+    + '.empty{padding:22px 12px;text-align:center;color:#64748b;font-size:12.5px;}'
+    + '.status{margin-top:8px;font-size:12px;font-weight:700;color:#047857;min-height:18px;}'
+    + '</style></head><body>'
+    + '<div class="card">'
+    + '  <div class="cal-top">'
+    + '    <button type="button" id="prevMonBtn" class="nav-btn" title="เดือนก่อน">◀</button>'
+    + '    <div class="cal-mid">'
+    + '      <select id="monthSelect" class="cal-sel"></select>'
+    + '      <select id="yearSelect" class="cal-sel"></select>'
+    + '    </div>'
+    + '    <button type="button" id="nextMonBtn" class="nav-btn" title="เดือนถัดไป">▶</button>'
+    + '    <button type="button" id="todayBtn" class="nav-btn">วันนี้</button>'
+    + '  </div>'
+    + '  <div class="legend">'
+    + '    <span class="lg-item"><span class="dot dot-eq"></span>ครุภัณฑ์</span>'
+    + '    <span class="lg-item"><span class="dot dot-bag"></span>กระเป๋า</span>'
+    + '    <span class="lg-item"><span class="dot dot-cart"></span>รถ E-Cart</span>'
+    + '    <span class="lg-item"><span class="dot dot-drug"></span>คลังยา</span>'
+    + '    <button type="button" id="auditJumpBtn" class="tab-btn" style="margin-left:auto;">📋 Audit Log</button>'
+    + '  </div>'
+    + '  <div id="calGrid" class="cal-grid"></div>'
+    + '  <div class="panel-head">'
+    + '    <div id="selectedDateLabel" class="panel-title"></div>'
+    + '    <button type="button" id="toggleAllBtn" class="tab-btn">ดูชีตทั้งหมด</button>'
+    + '  </div>'
+    + '  <div id="sheetList" class="list"></div>'
+    + '  <div id="statusMsg" class="status"></div>'
+    + '</div>'
+    + '<script>'
+    + 'var ALL_SHEETS = ' + catalogJson + ';'
+    + 'var TODAY_ISO = "' + todayIso + '";'
+    + 'var THAI_MONTHS = ["มกราคม","กุมภาพันธ์","มีนาคม","เมษายน","พฤษภาคม","มิถุนายน","กรกฎาคม","สิงหาคม","กันยายน","ตุลาคม","พฤศจิกายน","ธันวาคม"];'
+    + 'var DOW_LABELS = ["อา.","จ.","อ.","พ.","พฤ.","ศ.","ส."];'
+    + 'var catLabels = { eq:"ครุภัณฑ์", bag:"กระเป๋า", cart:"รถ E-Cart", drug:"คลังยา", audit:"Audit Log", other:"ชีต" };'
+    + 'var badgeClasses = { eq:"b-eq", bag:"b-bag", cart:"b-cart", drug:"b-drug", audit:"b-audit", other:"b-other" };'
+    + 'var byDate = {};'
+    + 'var latestRecordedIso = "";'
+    + 'var todayYear = parseInt(TODAY_ISO.split("-")[0], 10) || 2026;'
+    + 'var minYear = todayYear - 10;'
+    + 'var maxYear = todayYear + 40;'
+    + 'for(var i=0;i<ALL_SHEETS.length;i++){'
+    + '  var s = ALL_SHEETS[i];'
+    + '  if(s.isoDate){'
+    + '    if(!byDate[s.isoDate]) byDate[s.isoDate] = [];'
+    + '    byDate[s.isoDate].push(s);'
+    + '    if(!latestRecordedIso || s.isoDate > latestRecordedIso) latestRecordedIso = s.isoDate;'
+    + '    var yVal = parseInt(s.isoDate.split("-")[0], 10);'
+    + '    if(yVal && yVal < minYear) minYear = yVal;'
+    + '    if(yVal && yVal > maxYear) maxYear = yVal;'
+    + '  }'
+    + '}'
+    + 'var selectedDate = byDate[TODAY_ISO] ? TODAY_ISO : (latestRecordedIso || TODAY_ISO);'
+    + 'var initParts = selectedDate.split("-");'
+    + 'var viewYear = parseInt(initParts[0], 10);'
+    + 'var viewMonth = parseInt(initParts[1], 10) - 1;'
+    + 'var showAllMode = false;'
+    + 'function initMonthYearSelects(){'
+    + '  var mSel = document.getElementById("monthSelect");'
+    + '  mSel.innerHTML = "";'
+    + '  for(var m=0;m<12;m++){'
+    + '    var opt = document.createElement("option");'
+    + '    opt.value = String(m);'
+    + '    opt.textContent = THAI_MONTHS[m];'
+    + '    mSel.appendChild(opt);'
+    + '  }'
+    + '  rebuildYearOptions();'
+    + '}'
+    + 'function rebuildYearOptions(){'
+    + '  if(viewYear < minYear) minYear = viewYear;'
+    + '  if(viewYear > maxYear) maxYear = viewYear;'
+    + '  var ySel = document.getElementById("yearSelect");'
+    + '  ySel.innerHTML = "";'
+    + '  for(var y=minYear;y<=maxYear;y++){'
+    + '    var opt = document.createElement("option");'
+    + '    opt.value = String(y);'
+    + '    opt.textContent = "พ.ศ. " + (y + 543);'
+    + '    ySel.appendChild(opt);'
+    + '  }'
+    + '}'
+    + 'function pad2(n){ return n < 10 ? "0" + n : String(n); }'
+    + 'function formatThaiDate(iso){'
+    + '  if(!iso) return "ทุกวันที่";'
+    + '  var p = iso.split("-");'
+    + '  if(p.length !== 3) return iso;'
+    + '  return parseInt(p[2], 10) + " " + THAI_MONTHS[parseInt(p[1], 10) - 1] + " " + (parseInt(p[0], 10) + 543);'
+    + '}'
+    + 'function goSheet(name){'
+    + '  var st = document.getElementById("statusMsg");'
+    + '  st.style.color = "#047857";'
+    + '  st.textContent = "กำลังเปิดชีต " + name + "...";'
+    + '  google.script.run.withSuccessHandler(function(res){'
+    + '    if(res && res.ok){ google.script.host.close(); }'
+    + '    else { st.style.color="#dc2626"; st.textContent = (res && res.message) || "ไม่สามารถเปิดชีตได้"; }'
+    + '  }).activateSheetFromQuickJump(name);'
+    + '}'
+    + 'function renderCalendar(){'
+    + '  if(viewYear < minYear || viewYear > maxYear) rebuildYearOptions();'
+    + '  document.getElementById("monthSelect").value = String(viewMonth);'
+    + '  document.getElementById("yearSelect").value = String(viewYear);'
+    + '  var grid = document.getElementById("calGrid");'
+    + '  grid.innerHTML = "";'
+    + '  for(var d=0; d<7; d++){'
+    + '    var h = document.createElement("div");'
+    + '    h.className = "dow";'
+    + '    h.textContent = DOW_LABELS[d];'
+    + '    grid.appendChild(h);'
+    + '  }'
+    + '  var firstDow = new Date(viewYear, viewMonth, 1).getDay();'
+    + '  var daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();'
+    + '  for(var p=0; p<firstDow; p++){'
+    + '    var pad = document.createElement("div");'
+    + '    pad.className = "day-cell empty-pad";'
+    + '    grid.appendChild(pad);'
+    + '  }'
+    + '  for(var day=1; day<=daysInMonth; day++){'
+    + '    (function(dayNum){'
+    + '      var iso = viewYear + "-" + pad2(viewMonth + 1) + "-" + pad2(dayNum);'
+    + '      var daySheets = byDate[iso] || [];'
+    + '      var cell = document.createElement("div");'
+    + '      var cls = "day-cell";'
+    + '      if(daySheets.length > 0) cls += " has-data";'
+    + '      if(iso === TODAY_ISO) cls += " is-today";'
+    + '      if(!showAllMode && iso === selectedDate) cls += " is-selected";'
+    + '      cell.className = cls;'
+    + '      var numEl = document.createElement("div");'
+    + '      numEl.className = "day-num";'
+    + '      numEl.textContent = String(dayNum);'
+    + '      cell.appendChild(numEl);'
+    + '      var dots = document.createElement("div");'
+    + '      dots.className = "dots-row";'
+    + '      var seenCat = {};'
+    + '      var order = ["eq","bag","cart","drug"];'
+    + '      for(var k=0;k<daySheets.length;k++){ seenCat[daySheets[k].category] = true; }'
+    + '      for(var c=0;c<order.length;c++){'
+    + '        if(seenCat[order[c]]){'
+    + '          var dot = document.createElement("span");'
+    + '          dot.className = "dot dot-" + order[c];'
+    + '          dots.appendChild(dot);'
+    + '        }'
+    + '      }'
+    + '      cell.appendChild(dots);'
+    + '      cell.onclick = function(){'
+    + '        showAllMode = false;'
+    + '        selectedDate = iso;'
+    + '        renderAll();'
+    + '      };'
+    + '      grid.appendChild(cell);'
+    + '    })(day);'
+    + '  }'
+    + '}'
+    + 'function renderList(){'
+    + '  var listEl = document.getElementById("sheetList");'
+    + '  var labelEl = document.getElementById("selectedDateLabel");'
+    + '  var toggleBtn = document.getElementById("toggleAllBtn");'
+    + '  toggleBtn.className = showAllMode ? "tab-btn active" : "tab-btn";'
+    + '  listEl.innerHTML = "";'
+    + '  var items = showAllMode ? ALL_SHEETS : (byDate[selectedDate] || []);'
+    + '  if(showAllMode){'
+    + '    labelEl.textContent = "ชีตทั้งหมด (" + items.length + ")";'
+    + '  } else {'
+    + '    labelEl.textContent = "บันทึกวันที่ " + formatThaiDate(selectedDate) + " (" + items.length + ")";'
+    + '  }'
+    + '  if(items.length === 0){'
+    + '    var emptyDiv = document.createElement("div");'
+    + '    emptyDiv.className = "empty";'
+    + '    emptyDiv.textContent = "ยังไม่มีการบันทึกข้อมูลในวันที่นี้";'
+    + '    listEl.appendChild(emptyDiv);'
+    + '    return;'
+    + '  }'
+    + '  for(var i=0;i<items.length;i++){'
+    + '    (function(it){'
+    + '      var row = document.createElement("div");'
+    + '      row.className = "item";'
+    + '      var left = document.createElement("div");'
+    + '      left.className = "item-left";'
+    + '      var badge = document.createElement("span");'
+    + '      badge.className = "badge " + (badgeClasses[it.category] || "b-other");'
+    + '      badge.textContent = catLabels[it.category] || "ชีต";'
+    + '      var nameSpan = document.createElement("span");'
+    + '      nameSpan.className = "item-name";'
+    + '      nameSpan.textContent = it.name;'
+    + '      left.appendChild(badge);'
+    + '      left.appendChild(nameSpan);'
+    + '      var goLbl = document.createElement("span");'
+    + '      goLbl.style.fontSize = "11px";'
+    + '      goLbl.style.fontWeight = "700";'
+    + '      goLbl.style.color = "#64748b";'
+    + '      goLbl.textContent = "เปิด →";'
+    + '      row.appendChild(left);'
+    + '      row.appendChild(goLbl);'
+    + '      row.onclick = function(){ goSheet(it.name); };'
+    + '      listEl.appendChild(row);'
+    + '    })(items[i]);'
+    + '  }'
+    + '}'
+    + 'function renderAll(){ renderCalendar(); renderList(); }'
+    + 'initMonthYearSelects();'
+    + 'document.getElementById("monthSelect").onchange = function(){ viewMonth = parseInt(this.value, 10); renderAll(); };'
+    + 'document.getElementById("yearSelect").onchange = function(){ viewYear = parseInt(this.value, 10); renderAll(); };'
+    + 'document.getElementById("prevMonBtn").onclick = function(){ viewMonth--; if(viewMonth < 0){ viewMonth = 11; viewYear--; } renderAll(); };'
+    + 'document.getElementById("nextMonBtn").onclick = function(){ viewMonth++; if(viewMonth > 11){ viewMonth = 0; viewYear++; } renderAll(); };'
+    + 'document.getElementById("todayBtn").onclick = function(){'
+    + '  showAllMode = false; selectedDate = TODAY_ISO;'
+    + '  var tp = TODAY_ISO.split("-"); viewYear = parseInt(tp[0], 10); viewMonth = parseInt(tp[1], 10) - 1;'
+    + '  renderAll();'
+    + '};'
+    + 'document.getElementById("toggleAllBtn").onclick = function(){ showAllMode = !showAllMode; renderAll(); };'
+    + 'document.getElementById("auditJumpBtn").onclick = function(){ goSheet("Audit Log"); };'
+    + 'renderAll();'
+    + '</script></body></html>';
+
+  var html = HtmlService.createHtmlOutput(htmlStr).setWidth(560).setHeight(590);
+  SpreadsheetApp.getUi().showModalDialog(html, '📅 ปฏิทิน Quick Jump — เลือกวันที่เพื่อดูบันทึกและเปิดชีต');
 }
 
 // ----------------- 2. Webhook Handlers (doGet / doPost) -----------------
 function doGet(e) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  return json_({ 
-    status: 'ok', 
+  return json_({
+    status: 'ok',
     message: ss ? ('เชื่อมต่อสำเร็จ - ไฟล์: ' + ss.getName()) : 'สคริปต์ยังไม่ได้ผูกกับ Google Sheet',
     spreadsheetUrl: ss ? ss.getUrl() : '',
     spreadsheetName: ss ? ss.getName() : ''
@@ -966,7 +1257,6 @@ function doPost(e) {
     var act = String(data.a || data.action || '');
     if (act === 'audit') return doAuditLog_(ss, data);
 
-    // รับบันทึกข้อมูลจากหน้าเว็บ
     var res = doLog_(ss, data);
     doAuditLog_(ss, {
       user: data.user || 'system',
@@ -976,7 +1266,6 @@ function doPost(e) {
       location: data.title || data.location || '-'
     });
     return res;
-
   } catch (err) {
     return fail_(String(err));
   } finally {
@@ -1018,7 +1307,7 @@ function doAuditLog_(ss, d) {
   if (!sh) {
     sh = ss.insertSheet(SHEET_AUDIT);
     sh.getRange(1, 1, 1, AUDIT_HEAD.length).setValues([AUDIT_HEAD])
-      .setFontFamily(CFG.font).setFontWeight('bold').setBackground('#f1f5f9');
+      .setFontFamily(CFG.fallbackFont).setFontWeight('bold').setBackground('#f1f5f9');
     sh.setFrozenRows(1);
     sh.setColumnWidth(1, 160);
     sh.setColumnWidth(2, 120);
@@ -1057,13 +1346,12 @@ function doAuditLog_(ss, d) {
 function doLog_(ss, d) {
   var rows = d.rows || [];
   var typeKey = String(d.type || '').toLowerCase();
-  
+
   if (typeKey === 'drug' || typeKey === 'ยา' || typeKey === 'คลังยา') {
     writeDrugReport_(ss, d);
   } else if (typeKey === 'bag' || typeKey === 'กระเป๋า' || typeKey === 'cart' || typeKey === 'รถ' || typeKey === 'รถฉุกเฉิน') {
     writeEmergencyReport_(ss, d);
   } else {
-    // บันทึก ครุภัณฑ์ (equipment), eq, หรือหมวดอื่นใด
     writeReport_(ss, d);
   }
   return ok_({ count: rows.length, type: typeKey });
@@ -1098,7 +1386,7 @@ function computeSheetName_(d) {
   } else if (typeKey === 'cart' || typeKey === 'รถ' || typeKey === 'รถฉุกเฉิน') {
     return 'รถ_EMER_' + dateCode;
   } else if (typeKey === 'drug' || typeKey === 'ยา' || typeKey === 'คลังยา') {
-    var catSub = d.category === 'quarterly' ? '3เดือน' : d.category === 'adhoc' ? 'ครั้งคราว' : 'เดือน';
+    var catSub = d.category === 'quarterly' ? '3เดือน' : d.category === 'adhoc' ? 'ครั้งคราว' : d.category === 'all' ? 'ทั้งหมด' : 'เดือน';
     return 'คลังยา_' + catSub + '_' + dateCode;
   } else {
     return 'ครุภัณฑ์_' + locCode + '_' + dateCode;
@@ -1115,7 +1403,24 @@ function getUniqueSheet_(ss, baseName) {
   return ss.insertSheet(targetName);
 }
 
-function getOrUpsertSheet_(ss, baseName, reportKey) {
+function saveSheetMetadata_(sheetName, dateStr) {
+  try {
+    var isoMatch = String(dateStr || '').match(/^(\\d{4}-\\d{2}-\\d{2})/);
+    if (isoMatch) {
+      PropertiesService.getDocumentProperties().setProperty('SHEET_DATE_' + sheetName, isoMatch[1]);
+    }
+  } catch (e) {}
+}
+
+function clearAndUnmergeSheet_(sh) {
+  try {
+    sh.getRange(1, 1, Math.max(sh.getMaxRows(), 1), Math.max(sh.getMaxColumns(), 1)).breakApart();
+  } catch (be) {}
+  sh.clear();
+}
+
+function getOrUpsertSheet_(ss, baseName, reportKey, dateStr) {
+  var targetSheet = null;
   if (reportKey) {
     try {
       var props = PropertiesService.getDocumentProperties();
@@ -1123,76 +1428,97 @@ function getOrUpsertSheet_(ss, baseName, reportKey) {
       if (mappedName) {
         var existingMapped = ss.getSheetByName(mappedName);
         if (existingMapped) {
-          existingMapped.clear();
-          return existingMapped;
+          clearAndUnmergeSheet_(existingMapped);
+          targetSheet = existingMapped;
         }
       }
     } catch (e) {}
-    var existingByBase = ss.getSheetByName(baseName);
-    if (existingByBase) {
-      existingByBase.clear();
-      try {
-        PropertiesService.getDocumentProperties().setProperty('RK_' + reportKey, existingByBase.getName());
-      } catch (e) {}
-      return existingByBase;
+    if (!targetSheet) {
+      var existingByBase = ss.getSheetByName(baseName);
+      if (existingByBase) {
+        clearAndUnmergeSheet_(existingByBase);
+        try {
+          PropertiesService.getDocumentProperties().setProperty('RK_' + reportKey, existingByBase.getName());
+        } catch (e) {}
+        targetSheet = existingByBase;
+      }
     }
   }
-  var created = getUniqueSheet_(ss, baseName);
-  if (reportKey) {
-    try {
-      PropertiesService.getDocumentProperties().setProperty('RK_' + reportKey, created.getName());
-    } catch (e) {}
+  if (!targetSheet) {
+    targetSheet = getUniqueSheet_(ss, baseName);
+    if (reportKey) {
+      try {
+        PropertiesService.getDocumentProperties().setProperty('RK_' + reportKey, targetSheet.getName());
+      } catch (e) {}
+    }
   }
-  return created;
+  saveSheetMetadata_(targetSheet.getName(), dateStr);
+  return targetSheet;
 }
 
-// ----------------- 3. เขียนชีตรายงานตาราง A4 -----------------
+function applyA4PrintStyle_(sheet, frozenHeaderRows, exactCols, exactLastRow) {
+  try { sheet.setPageSetUp(SpreadsheetApp.PageSize.A4, SpreadsheetApp.Orientation.LANDSCAPE); } catch (pe) {}
+  try { sheet.setHideGridlines(true); } catch (ge) {}
+  try {
+    if (frozenHeaderRows && frozenHeaderRows > 0) {
+      sheet.setFrozenRows(frozenHeaderRows);
+    }
+  } catch (fe) {}
+  try {
+    if (exactCols && sheet.getMaxColumns() > exactCols) {
+      sheet.deleteColumns(exactCols + 1, sheet.getMaxColumns() - exactCols);
+    }
+  } catch (ce) {}
+  try {
+    if (exactLastRow && sheet.getMaxRows() > exactLastRow) {
+      sheet.deleteRows(exactLastRow + 1, sheet.getMaxRows() - exactLastRow);
+    }
+  } catch (re) {}
+}
+
+// ----------------- 3. เขียนชีตรายงานครุภัณฑ์ (14 คอลัมน์ ตรง PDF 100%) -----------------
 function writeReport_(ss, data) {
   var baseSheetName = computeSheetName_(data);
-  var sheet = getOrUpsertSheet_(ss, baseSheetName, data.reportKey);
+  var sheet = getOrUpsertSheet_(ss, baseSheetName, data.reportKey, data.date);
 
   if (sheet.getMaxColumns() < NCOL) {
     sheet.insertColumnsAfter(sheet.getMaxColumns(), NCOL - sheet.getMaxColumns());
   }
 
-  try {
-    sheet.setPageSetUp(SpreadsheetApp.PageSize.A4, SpreadsheetApp.Orientation.LANDSCAPE);
-  } catch (pe) {}
-
-  var maxRows = sheet.getMaxRows();
-  sheet.setRowHeights(1, maxRows, 22);
-  sheet.getRange(1, 1, maxRows, sheet.getMaxColumns())
-       .setFontFamily(CFG.font).setFontSize(CFG.bodySize).setVerticalAlignment('middle');
-
   for (var c = 0; c < NCOL; c++) sheet.setColumnWidth(c + 1, CFG.colWidths[c]);
 
-  var clinic = data.title || 'คลินิกงานบริการผู้ป่วยในวิสัญญี';
+  var clinic = data.clinicName || 'คลินิกงานบริการผู้ป่วยในวิสัญญี';
+  var reportTitle = data.title || 'ทะเบียนรายการครุภัณฑ์และอุปกรณ์';
   var dateTh = thaiDate_(data.date);
-  var who = data.who || '';
-  var dots = new Array(35).join('.');
+  var who = data.who || '-';
 
-  var reportTitle = 'ทะเบียนรายการครุภัณฑ์และอุปกรณ์';
-  var typeStr = String(data.type || '').toLowerCase();
-  if (typeStr.indexOf('bag') > -1 || typeStr.indexOf('กระเป๋า') > -1) {
-    reportTitle = 'ตรวจสอบความพร้อม กระเป๋า Emergency';
-  } else if (typeStr.indexOf('cart') > -1 || typeStr.indexOf('รถ') > -1) {
-    reportTitle = 'ตรวจสอบความพร้อม รถ Emergency';
-  }
+  // Row 1: หัวเอกสาร
+  cell_(sheet, 'A1:N1', reportTitle, 14, true, 'center');
+  sheet.setRowHeight(1, 28);
 
-  cell_(sheet, 'E1:J1', reportTitle, 15, true, 'center');
-  sheet.setRowHeight(1, 26);
-  cell_(sheet, 'E2:J2', 'ณ วันที่ ' + dateTh, 12, false, 'center');
-  sheet.setRowHeight(2, 22);
+  // Row 2: หน่วยงาน + ณ วันที่
+  cell_(sheet, 'A2:N2', clinic + ' • ณ วันที่ ' + (dateTh || '-'), 10.5, false, 'center')
+    .setFontColor('#475569');
+  sheet.setRowHeight(2, 20);
 
-  cell_(sheet, 'A3:E3', clinic, 11, false, 'left');
-  cell_(sheet, 'I3:N3', 'วัน, เดือน, ปี ที่สำรวจ ' + (dateTh || dots), 11, false, 'right');
-  cell_(sheet, 'I4:N4', 'กรรมการผู้ตรวจ ' + (who || dots), 11, false, 'right');
+  // Row 3: แถวเว้นระยะแบบผสานเต็มแถว (ไม่มีกรอบกริดจางตอน Ctrl+P)
+  sheet.getRange('A3:N3').merge().setValue('');
+  sheet.setRowHeight(3, 8);
 
+  // Row 4: แถบเมตาซ้าย-ขวา (เหมือน PDF Preview)
+  cell_(sheet, 'A4:F4', clinic, 10.5, true, 'left');
+  cell_(sheet, 'G4:N4', 'วัน, เดือน, ปี ที่สำรวจ: ' + (dateTh || '-') + '   |   ผู้ตรวจ: ' + who, 10.5, true, 'right');
+  sheet.setRowHeight(4, 22);
+
+  // Row 5: แถวเว้นระยะแบบผสานเต็มแถว
+  sheet.getRange('A5:N5').merge().setValue('');
+  sheet.setRowHeight(5, 8);
+
+  // Row 6-8: ตาราง 14 คอลัมน์ (หัวตาราง 3 ชั้นแบบประสานเซลล์)
   var heads = [
-    'ลำดับที่', 'หมายเลขพัสดุ', 'รหัสสินทรัพย์\\nSAP', 'รายการ',
-    'มาตรฐานและ\\nคุณลักษณะเฉพาะ', 'แหล่งเงินที่มา\\n(ประเภท\\nเงินงบประมาณ)',
-    'ว/ด/ป\\nที่ได้มา', 'จำนวน\\nตามบัญชี', 'อัตราภาษี\\n(%)', 'ราคา\\n(รวมภาษี)',
-    'สถานที่ตั้ง\\nตึก / ชั้น / ห้อง'
+    'ลำดับ', 'หมายเลขพัสดุ', 'รหัส SAP', 'รายการ',
+    'มาตรฐาน/สเปก', 'แหล่งเงิน', 'ว/ด/ป ได้มา',
+    'จำนวน', 'ภาษี%', 'ราคา', 'สถานที่ตั้ง'
   ];
   for (var i = 0; i < heads.length; i++) {
     var h = sheet.getRange(HR, i + 1, 3, 1);
@@ -1201,31 +1527,40 @@ function writeReport_(ss, data) {
   }
   sheet.getRange(HR, 12, 1, 3).merge().setValue('ผลการตรวจสอบพัสดุ');
   sheet.getRange(HR + 1, 12, 1, 2).merge().setValue('พบรายการ');
-  sheet.getRange(HR + 1, 14, 2, 1).merge().setValue('ไม่พบรายการ');
+  sheet.getRange(HR + 1, 14, 2, 1).merge().setValue('ไม่พบ\\nรายการ');
   sheet.getRange(HR + 2, 12).setValue('ใช้งานได้');
   sheet.getRange(HR + 2, 13).setValue('ใช้งาน\\nไม่ได้');
 
   sheet.getRange(HR, 1, 3, NCOL)
+       .setFontFamily(CFG.font)
        .setHorizontalAlignment('center').setVerticalAlignment('middle')
-       .setWrap(true).setFontWeight('bold').setFontSize(11).setBackground('#f1f5f9');
+       .setWrap(true).setFontWeight('bold').setFontSize(10)
+       .setBackground('#f1f5f9').setFontColor('#0f172a');
+  sheet.setRowHeight(HR, 22);
+  sheet.setRowHeight(HR + 1, 20);
+  sheet.setRowHeight(HR + 2, 28);
 
   var rows = data.rows || [];
   var total = Math.max(rows.length, CFG.minRows);
   var startNo = parseInt(data.startNo, 10) || 1;
   var tax = (data.tax !== undefined && data.tax !== '') ? String(data.tax) : '7';
   var out = [];
+  var statusColors = [];
 
   for (var n = 0; n < total; n++) {
     var r = rows[n];
     if (!r) {
       out.push(['', '', '', '', '', '', '', '', '', '', '', '', '', '']);
+      statusColors.push(['#000000', '#000000', '#000000']);
       continue;
     }
     var res = String(r.res || r.status || '');
-    var ok = '', bad = '', miss = '';
-    if (res.indexOf('ไม่พบ') > -1) miss = '✓';
-    else if (res.indexOf('ไม่ได้') > -1 || res.indexOf('ชำรุด') > -1) bad = '✓';
-    else ok = '✓';
+    var noteStr = String(r.note || '');
+    var isNotFound = res.indexOf('ไม่พบ') > -1 || res.indexOf('สูญหาย') > -1 || res.indexOf('ส่งคืน') > -1 || noteStr.indexOf('สูญหาย') > -1 || noteStr.indexOf('ส่งคืน') > -1;
+    var isUnusable = !isNotFound && (res.indexOf('ไม่ได้') > -1 || res.indexOf('ชำรุด') > -1 || res.indexOf('ผิดปกติ') > -1);
+    var ok = !isNotFound && !isUnusable ? '✓' : '';
+    var bad = isUnusable ? '✓' : '';
+    var miss = isNotFound ? '✓' : '';
 
     var loc = r.location || '';
     if (r.note) loc += (loc ? '\\n' : '') + '(' + r.note + ')';
@@ -1244,164 +1579,355 @@ function writeReport_(ss, data) {
       loc || '-',
       ok, bad, miss
     ]);
+    statusColors.push(['#15803d', '#b91c1c', '#b45309']);
   }
 
   var ds = HR + 3;
+  var signRow = ds + total + 2;
+  if (sheet.getMaxRows() < signRow + 2) {
+    sheet.insertRowsAfter(sheet.getMaxRows(), (signRow + 2) - sheet.getMaxRows());
+  }
+
   var body = sheet.getRange(ds, 1, total, NCOL);
   body.setNumberFormat('@');
   body.setValues(out);
-  body.setWrap(true).setVerticalAlignment('top').setFontSize(CFG.bodySize).setHorizontalAlignment('center');
-  sheet.getRange(ds, 12, total, 3).setVerticalAlignment('middle').setFontSize(13);
+  body.setFontFamily(CFG.font).setWrap(true).setVerticalAlignment('middle').setFontSize(9.5).setHorizontalAlignment('center');
+  // ให้หมายเลขพัสดุและราคาเรียงบรรทัดเดียวไม่ห่อบรรทัด
+  sheet.getRange(ds, 2, total, 1).setWrap(false).setHorizontalAlignment('center');
+  sheet.getRange(ds, 3, total, 1).setWrap(false).setHorizontalAlignment('center');
+  sheet.getRange(ds, 4, total, 2).setHorizontalAlignment('left');
+  sheet.getRange(ds, 10, total, 1).setWrap(false).setHorizontalAlignment('right');
+  sheet.getRange(ds, 11, total, 1).setHorizontalAlignment('left');
+  sheet.getRange(ds, 12, total, 3).setFontSize(12).setFontWeight('bold').setFontColors(statusColors);
+
+  // วาดเส้นขอบสีขาวให้พื้นที่นอกตารางทั้งหมดก่อน เพื่อไม่ให้เกิดเส้นตารางสีเทาจางเวลา Ctrl+P
+  sheet.getRange(1, 1, signRow + 1, NCOL)
+       .setBorder(true, true, true, true, true, true, '#ffffff', SpreadsheetApp.BorderStyle.SOLID);
 
   sheet.getRange(HR, 1, 3 + total, NCOL)
        .setBorder(true, true, true, true, true, true, '#000000', SpreadsheetApp.BorderStyle.SOLID);
 
-  var signRow = ds + total + 2;
-  if (sheet.getMaxRows() < signRow + 3) {
-    sheet.insertRowsAfter(sheet.getMaxRows(), 4);
-  }
-  sheet.getRange(signRow, 2, 1, 6).merge().setValue('ลงชื่อ .................................................... ผู้ตรวจสอบ');
-  sheet.getRange(signRow + 1, 2, 1, 6).merge().setValue('(' + (who || '....................................................') + ')');
+  // ผสานแถวเว้นระยะก่อนลายเซ็น + แถวลายเซ็นเต็มความกว้าง 14 คอลัมน์
+  sheet.getRange(ds + total, 1, 1, NCOL).merge().setValue('');
+  sheet.getRange(ds + total + 1, 1, 1, NCOL).merge().setValue('');
+  sheet.getRange(signRow, 1, 1, 7).merge().setValue('ลงชื่อ .................................................... ผู้ตรวจสอบ');
+  sheet.getRange(signRow + 1, 1, 1, 7).merge().setValue('(' + (who !== '-' ? who : '....................................................') + ')');
   sheet.getRange(signRow, 8, 1, 7).merge().setValue('ลงชื่อ .................................................... หัวหน้างาน');
   sheet.getRange(signRow + 1, 8, 1, 7).merge().setValue('(....................................................)');
   sheet.getRange(signRow, 1, 2, NCOL)
-       .setFontFamily(CFG.font).setFontSize(10.5)
+       .setFontFamily(CFG.font).setFontSize(10)
        .setHorizontalAlignment('center').setVerticalAlignment('middle').setWrap(false);
+
+  applyA4PrintStyle_(sheet, HR + 2, NCOL, signRow + 1);
   return sheet;
 }
 
+// ----------------- 4. เขียนชีตกระเป๋า / รถ Emergency (ตรง PDF 100% + ประสานเซลล์หมวดหมู่ + 4-5 สัปดาห์ + ผู้ตรวจสอบ 1-2) -----------------
 function writeEmergencyReport_(ss, data) {
   var isCart = String(data.type || '').toLowerCase().indexOf('cart') > -1 || String(data.type || '').indexOf('รถ') > -1;
   var baseName = computeSheetName_(data);
-  var sheet = getOrUpsertSheet_(ss, baseName, data.reportKey);
-  var nCols = 8;
+  var sheet = getOrUpsertSheet_(ss, baseName, data.reportKey, data.date);
+
+  var totalWk = parseInt(data.totalWednesdays, 10) || (data.isBlankForm ? 5 : 4);
+  if (totalWk < 4) totalWk = 4;
+  if (totalWk > 5) totalWk = 5;
+  var nCols = 3 + totalWk; // รายการ + จำนวนตั้งต้น + (4 or 5 weeks) + EXP
+
   if (sheet.getMaxColumns() < nCols) {
     sheet.insertColumnsAfter(sheet.getMaxColumns(), nCols - sheet.getMaxColumns());
   }
 
-  try {
-    sheet.setPageSetUp(SpreadsheetApp.PageSize.A4, SpreadsheetApp.Orientation.LANDSCAPE);
-  } catch (pe) {}
-  try { sheet.setHideGridlines(false); } catch(ge) {}
+  sheet.setColumnWidth(1, totalWk === 4 ? 265 : 235);
+  sheet.setColumnWidth(2, 116); // กว้างพอให้ "จำนวนตั้งต้น" อยู่บรรทัดเดียวเสมอ
+  for (var wCol = 1; wCol <= totalWk; wCol++) {
+    sheet.setColumnWidth(2 + wCol, 76);
+  }
+  sheet.setColumnWidth(nCols, 165);
 
-  var colWidths = [280, 60, 75, 75, 75, 75, 75, 100];
-  for (var c = 0; c < nCols; c++) sheet.setColumnWidth(c + 1, colWidths[c]);
-
-  var clinic = data.title || 'คลินิกงานบริการผู้ป่วยในวิสัญญี';
+  var clinic = data.clinicName || 'คลินิกงานบริการผู้ป่วยในวิสัญญี';
   var dateTh = thaiDate_(data.date);
   var who = data.who || '';
   var activeWk = parseInt(data.week, 10) || 1;
+  var isBlankForm = !!data.isBlankForm;
+  var monthYearText = data.monthYear || (dateTh || '-');
 
-  var mainTitle = isCart
-    ? 'ตารางตรวจเช็ครถ Emergency ประจำเดือน ' + (data.monthYear || ('ณ วันที่ ' + dateTh)) + '  หน่วยงาน: ' + clinic
-    : 'ตารางตรวจเช็คกระเป๋ายา Emergency ประจำเดือน ' + (data.monthYear || ('ณ วันที่ ' + dateTh));
+  var mainTitle = data.title || (isCart
+    ? 'ตารางตรวจเช็ครถ Emergency ประจำเดือน ' + monthYearText
+    : 'ตารางตรวจเช็คกระเป๋า Emergency ประจำเดือน ' + monthYearText);
+
+  sheet.getRange(1, 1, 1, nCols).merge().setValue(mainTitle)
+    .setFontFamily(CFG.font).setFontSize(14).setFontWeight('bold')
+    .setHorizontalAlignment('center').setVerticalAlignment('middle');
+  sheet.setRowHeight(1, 28);
+
+  var leftMetaCols = Math.max(2, Math.floor(nCols / 2));
+  var rightMetaCols = nCols - leftMetaCols;
+  sheet.getRange(2, 1, 1, leftMetaCols).merge()
+    .setValue('หน่วยงาน/วอร์ด: ' + (isBlankForm ? '....................................................' : clinic))
+    .setFontFamily(CFG.font).setFontSize(10.5).setFontWeight('bold').setHorizontalAlignment('left').setVerticalAlignment('middle');
+  sheet.getRange(2, leftMetaCols + 1, 1, rightMetaCols).merge()
+    .setValue('ประจำเดือน: ' + monthYearText + (!isBlankForm && who ? '   |   ผู้ตรวจ: ' + who : ''))
+    .setFontFamily(CFG.font).setFontSize(10.5).setFontWeight('normal').setHorizontalAlignment('right').setVerticalAlignment('middle');
+  sheet.setRowHeight(2, 22);
+
+  // แถว 3: ผสานเซลล์เว้นระยะเต็มความกว้าง (ไม่ให้เกิดกรอบขาว/กริดจางเวลา Ctrl+P)
+  sheet.getRange(3, 1, 1, nCols).merge().setValue('');
+  sheet.setRowHeight(3, 8);
+
+  // Header 2 rows (Row 4-5)
+  sheet.getRange(4, 1, 2, 1).merge().setValue('รายการ');
+  sheet.getRange(4, 2, 2, 1).merge().setValue('จำนวนตั้งต้น');
+  sheet.getRange(4, 3, 1, totalWk).merge().setValue('สัปดาห์ที่ตรวจ');
+  sheet.getRange(4, nCols, 2, 1).merge().setValue('วันหมดอายุ (EXP)');
+
+  for (var w = 1; w <= totalWk; w++) {
+    var dateLabel = (data.weekDates && data.weekDates[w])
+      ? data.weekDates[w]
+      : (isBlankForm ? '.../.../...' : (activeWk === w && dateTh ? dateTh : 'ว/ด/ป'));
+    var wkCell = sheet.getRange(5, 2 + w);
+    wkCell.setValue('สัปดาห์ที่ ' + w + '\\n' + dateLabel);
+    if (!isBlankForm && activeWk === w) {
+      wkCell.setBackground('#eff6ff').setFontColor('#1e3a8a');
+    }
+  }
+
+  sheet.getRange(4, 1, 2, nCols)
+       .setFontFamily(CFG.font).setHorizontalAlignment('center').setVerticalAlignment('middle')
+       .setWrap(true).setFontWeight('bold').setFontSize(10).setBackground('#f1f5f9').setFontColor('#0f172a');
+  // บังคับให้ "จำนวนตั้งต้น" อยู่บรรทัดเดียวเสมอ
+  sheet.getRange(4, 2, 2, 1).setWrap(false);
+  if (!isBlankForm && activeWk >= 1 && activeWk <= totalWk) {
+    sheet.getRange(5, 2 + activeWk).setBackground('#eff6ff').setFontColor('#1e3a8a');
+  }
+  sheet.setRowHeight(4, 22);
+  sheet.setRowHeight(5, 28);
+
+  // Build body rows with Group Banners (merged across nCols)
+  var rows = data.rows || [];
+  var startRow = 6;
+  var renderedRows = [];
+  var groupBannerIndices = [];
+  var expRedIndices = [];
+  var badWeekCoords = [];
+  var lastGroup = null;
+
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r) continue;
+    var gName = String(r.group || 'เวชภัณฑ์และอุปกรณ์ทั่วไป').trim();
+    if (gName && gName !== '-' && gName !== lastGroup) {
+      lastGroup = gName;
+      var bannerArr = [gName];
+      for (var bc = 1; bc < nCols; bc++) bannerArr.push('');
+      groupBannerIndices.push(renderedRows.length);
+      renderedRows.push(bannerArr);
+    }
+
+    var weekVals = r.weekVals || {};
+    var rowLine = [r.name || '-', r.qty || '1'];
+    var curRowOffset = renderedRows.length;
+
+    for (var wk = 1; wk <= totalWk; wk++) {
+      var val = weekVals[wk] !== undefined ? String(weekVals[wk]) : (isBlankForm ? '' : (activeWk === wk ? String(r.val || '-') : '-'));
+      if (val === '✗' || val.toLowerCase() === 'fail' || (val.toLowerCase().indexOf('psi') > -1 && parseInt(val.replace(/\\D/g, ''), 10) < 500)) {
+        badWeekCoords.push({ rowOffset: curRowOffset, colIdx: 2 + wk });
+      }
+      rowLine.push(val);
+    }
+    rowLine.push(r.exp || '-');
+    if (r.expHasRed) expRedIndices.push(curRowOffset);
+    renderedRows.push(rowLine);
+  }
+
+  if (renderedRows.length === 0) {
+    var emptyArr = ['ไม่มีข้อมูลรายการ'];
+    for (var ec = 1; ec < nCols; ec++) emptyArr.push('');
+    renderedRows.push(emptyArr);
+  }
+
+  // Footer 2 rows: ผู้ตรวจสอบ 1 & ผู้ตรวจสอบ 2 (เหมือน PDF)
+  var insp1Offset = renderedRows.length;
+  var insp1Row = ['ผู้ตรวจสอบ 1', '-'];
+  var insp2Row = ['ผู้ตรวจสอบ 2', '-'];
+  var inspectors1Map = data.inspectors1 || {};
+  var inspectors2Map = data.inspectors2 || {};
+  for (var fw = 1; fw <= totalWk; fw++) {
+    insp1Row.push(isBlankForm ? '' : (inspectors1Map[fw] || (fw === activeWk ? who : '')));
+    insp2Row.push(isBlankForm ? '' : (inspectors2Map[fw] || ''));
+  }
+  insp1Row.push('-');
+  insp2Row.push('-');
+  renderedRows.push(insp1Row);
+  renderedRows.push(insp2Row);
+
+  var totalRowsCount = renderedRows.length;
+  var lastUsedRow = startRow + totalRowsCount - 1;
+  if (sheet.getMaxRows() < lastUsedRow) {
+    sheet.insertRowsAfter(sheet.getMaxRows(), lastUsedRow - sheet.getMaxRows());
+  }
+
+  var bodyRange = sheet.getRange(startRow, 1, totalRowsCount, nCols);
+  bodyRange.setNumberFormat('@');
+  bodyRange.setValues(renderedRows);
+  bodyRange.setFontFamily(CFG.font).setFontSize(10).setVerticalAlignment('middle').setWrap(true);
+  sheet.getRange(startRow, 1, totalRowsCount, 1).setHorizontalAlignment('left');
+  sheet.getRange(startRow, 2, totalRowsCount, nCols - 1).setHorizontalAlignment('center');
+
+  // Merge Category Banner Rows & format
+  for (var gi = 0; gi < groupBannerIndices.length; gi++) {
+    var absBannerRow = startRow + groupBannerIndices[gi];
+    var bannerRange = sheet.getRange(absBannerRow, 1, 1, nCols);
+    bannerRange.mergeAcross();
+    bannerRange.setBackground('#f1f5f9').setFontWeight('bold').setHorizontalAlignment('left').setFontColor('#0f172a');
+    sheet.setRowHeight(absBannerRow, 22);
+  }
+
+  // Highlight expiring EXP red & bad week checks red
+  for (var ei = 0; ei < expRedIndices.length; ei++) {
+    sheet.getRange(startRow + expRedIndices[ei], nCols).setFontColor('#dc2626').setFontWeight('bold');
+  }
+  for (var bi = 0; bi < badWeekCoords.length; bi++) {
+    var coord = badWeekCoords[bi];
+    sheet.getRange(startRow + coord.rowOffset, coord.colIdx).setFontColor('#be123c').setFontWeight('bold');
+  }
+
+  // Format footer Inspector 1 & 2 rows
+  var absInsp1Row = startRow + insp1Offset;
+  sheet.getRange(absInsp1Row, 1, 2, nCols).setBackground('#f8fafc').setFontWeight('bold');
+  sheet.setRowHeight(absInsp1Row, 26);
+  sheet.setRowHeight(absInsp1Row + 1, 26);
+
+  // วาดเส้นขอบสีขาวช่วงหัวด้านบน (แถว 1-3) เพื่อไม่ให้เกิดกรอบเทาจางเวลา Ctrl+P
+  sheet.getRange(1, 1, 3, nCols)
+       .setBorder(true, true, true, true, true, true, '#ffffff', SpreadsheetApp.BorderStyle.SOLID);
+
+  sheet.getRange(4, 1, 2 + totalRowsCount, nCols)
+       .setBorder(true, true, true, true, true, true, '#000000', SpreadsheetApp.BorderStyle.SOLID);
+
+  applyA4PrintStyle_(sheet, 5, nCols, lastUsedRow);
+  return sheet;
+}
+
+// ----------------- 5. เขียนชีตคลังยา & สารน้ำ (8 คอลัมน์ ตรง PDF 100%) -----------------
+function writeDrugReport_(ss, data) {
+  var baseName = computeSheetName_(data);
+  var sheet = getOrUpsertSheet_(ss, baseName, data.reportKey, data.date);
+  var drugCols = 8;
+
+  if (sheet.getMaxColumns() < drugCols) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), drugCols - sheet.getMaxColumns());
+  }
+
+  var widths = [215, 68, 92, 76, 66, 74, 80, 200];
+  for (var c = 0; c < drugCols; c++) sheet.setColumnWidth(c + 1, widths[c]);
+
+  var clinic = data.clinicName || 'คลินิกงานบริการผู้ป่วยในวิสัญญี';
+  var mainTitle = data.title || 'รายงานคลังยาและสารน้ำ';
+  var headerNote = String(data.headerNote || '').trim();
+  var dateTh = thaiDate_(data.date);
+  var who = data.who || '-';
 
   cell_(sheet, 'A1:H1', mainTitle, 14, true, 'center');
   sheet.setRowHeight(1, 28);
 
-  var subMeta = clinic + '  |  วัน, เดือน, ปี ที่สำรวจ: ' + (dateTh || '-') + '  |  ผู้ตรวจสอบ: ' + (who || '-');
-  cell_(sheet, 'A2:H2', subMeta, 10, false, 'center');
-  sheet.setRowHeight(2, 20);
-
-  // Table header: 2 rows (Row 4 & Row 5)
-  sheet.getRange(4, 1, 2, 1).merge().setValue('รายการ');
-  sheet.getRange(4, 2, 2, 1).merge().setValue('จำนวน');
-  for (var w = 1; w <= 5; w++) {
-    sheet.getRange(4, 2 + w).setValue('สัปดาห์ที่ ' + w);
-    var dateLabel = (data.weekDates && data.weekDates[w]) ? data.weekDates[w] : (activeWk === w ? (dateTh ? dateTh.split(' ')[0] + '/' + (dateTh.split(' ')[1]||'').substring(0,3) : '-') : '-');
-    sheet.getRange(5, 2 + w).setValue('ว/ด/ป: ' + dateLabel);
+  if (headerNote) {
+    cell_(sheet, 'A2:H2', headerNote, 10.5, true, 'center').setFontColor('#b45309');
+  } else {
+    cell_(sheet, 'A2:H2', '', 10, false, 'center');
   }
-  sheet.getRange(4, 8, 2, 1).merge().setValue('วันหมดอายุ (EXP)');
+  sheet.setRowHeight(2, headerNote ? 20 : 8);
 
-  sheet.getRange(4, 1, 2, nCols)
+  cell_(sheet, 'A3:C3', clinic, 10.5, true, 'left');
+  cell_(sheet, 'D3:H3', 'วัน, เดือน, ปี ที่สำรวจ: ' + (dateTh || '-') + '   |   ผู้ตรวจ: ' + who, 10.5, true, 'right');
+  sheet.setRowHeight(3, 22);
+
+  // แถว 4: ผสานเซลล์เว้นระยะเต็มความกว้าง
+  sheet.getRange('A4:H4').merge().setValue('');
+  sheet.setRowHeight(4, 8);
+
+  var drugHeads = ['ชนิดยา/สารน้ำ', 'คงเหลือ', 'วันที่รับ', 'จำนวนที่รับ', 'รวม', 'ยอดต่ำสุด', 'เบิกครั้งละ', 'หมายเหตุ'];
+  for (var i = 0; i < drugHeads.length; i++) {
+    sheet.getRange(5, i + 1).setValue(drugHeads[i]);
+  }
+  sheet.getRange(5, 1, 1, drugCols)
+       .setFontFamily(CFG.font).setFontSize(10).setFontWeight('bold')
        .setHorizontalAlignment('center').setVerticalAlignment('middle')
-       .setWrap(true).setFontWeight('bold').setFontSize(10.5).setBackground('#f1f5f9');
-  sheet.setRowHeight(4, 24);
-  sheet.setRowHeight(5, 22);
+       .setBackground('#f1f5f9').setFontColor('#0f172a').setWrap(true);
+  sheet.setRowHeight(5, 26);
 
   var rows = data.rows || [];
   var total = Math.max(rows.length, 10);
   var out = [];
-
   for (var n = 0; n < total; n++) {
     var r = rows[n];
     if (!r) {
       out.push(['', '', '', '', '', '', '', '']);
       continue;
     }
-    var weekVals = r.weekVals || {};
-    var w1 = weekVals[1] !== undefined ? weekVals[1] : (activeWk === 1 ? (r.val || (r.res && r.res.indexOf('ใช้งานได้') > -1 ? '✓' : '-')) : '-');
-    var w2 = weekVals[2] !== undefined ? weekVals[2] : (activeWk === 2 ? (r.val || (r.res && r.res.indexOf('ใช้งานได้') > -1 ? '✓' : '-')) : '-');
-    var w3 = weekVals[3] !== undefined ? weekVals[3] : (activeWk === 3 ? (r.val || (r.res && r.res.indexOf('ใช้งานได้') > -1 ? '✓' : '-')) : '-');
-    var w4 = weekVals[4] !== undefined ? weekVals[4] : (activeWk === 4 ? (r.val || (r.res && r.res.indexOf('ใช้งานได้') > -1 ? '✓' : '-')) : '-');
-    var w5 = weekVals[5] !== undefined ? weekVals[5] : (activeWk === 5 ? (r.val || (r.res && r.res.indexOf('ใช้งานได้') > -1 ? '✓' : '-')) : '-');
+    var remVal = r.remaining !== undefined && r.remaining !== null && r.remaining !== '' ? r.remaining : '-';
+    var recVal = r.receivedQty !== undefined && r.receivedQty !== null && r.receivedQty !== '' ? r.receivedQty : '-';
+    var totVal = (r.totalQty !== undefined && r.totalQty !== null)
+      ? r.totalQty
+      : (Number(r.remaining || 0) + Number(r.receivedQty || 0));
+
+    var noteDisplay = r.note || '';
+    if (!noteDisplay) {
+      var parts = [];
+      if (r.expDate && r.expDate !== '-') parts.push('Exp: ' + r.expDate);
+      noteDisplay = parts.length > 0 ? parts.join(' | ') : '-';
+    }
 
     out.push([
       r.name || '-',
-      r.qty || '1',
-      w1, w2, w3, w4, w5,
-      r.exp || '-'
+      remVal,
+      r.receivedDate || '-',
+      recVal,
+      totVal,
+      r.minStock !== undefined && r.minStock !== null && r.minStock !== '' ? r.minStock : '-',
+      r.batchRequest || '-',
+      noteDisplay
     ]);
   }
 
-  var startRow = 6;
-  var body = sheet.getRange(startRow, 1, total, nCols);
-  body.setNumberFormat('@');
-  body.setValues(out);
-  body.setFontFamily(CFG.font).setFontSize(10).setVerticalAlignment('middle');
-  sheet.getRange(startRow, 1, total, 1).setHorizontalAlignment('left');
-  sheet.getRange(startRow, 2, total, nCols - 1).setHorizontalAlignment('center');
-  sheet.setRowHeights(startRow, total, 24);
+  var ds = 6;
+  var signRow = ds + total + 2;
+  if (sheet.getMaxRows() < signRow + 2) {
+    sheet.insertRowsAfter(sheet.getMaxRows(), (signRow + 2) - sheet.getMaxRows());
+  }
 
-  sheet.getRange(4, 1, 2 + total, nCols)
+  var bodyRange = sheet.getRange(ds, 1, total, drugCols);
+  bodyRange.setNumberFormat('@');
+  bodyRange.setValues(out).setFontFamily(CFG.font).setFontSize(10).setVerticalAlignment('middle').setWrap(true);
+  sheet.getRange(ds, 1, total, 1).setHorizontalAlignment('left');
+  sheet.getRange(ds, 2, total, 6).setHorizontalAlignment('center');
+  sheet.getRange(ds, 5, total, 1).setFontWeight('bold').setFontColor('#1d4ed8');
+  sheet.getRange(ds, 8, total, 1).setHorizontalAlignment('left');
+
+  // วาดเส้นขอบสีขาวให้พื้นที่นอกตารางทั้งหมดก่อน เพื่อไม่ให้เกิดเส้นตารางสีเทาจางเวลา Ctrl+P
+  sheet.getRange(1, 1, signRow + 1, drugCols)
+       .setBorder(true, true, true, true, true, true, '#ffffff', SpreadsheetApp.BorderStyle.SOLID);
+
+  sheet.getRange(5, 1, total + 1, drugCols)
        .setBorder(true, true, true, true, true, true, '#000000', SpreadsheetApp.BorderStyle.SOLID);
 
-  return sheet;
-}
+  sheet.getRange(ds + total, 1, 1, drugCols).merge().setValue('');
+  sheet.getRange(ds + total + 1, 1, 1, drugCols).merge().setValue('');
+  sheet.getRange(signRow, 1, 1, 4).merge().setValue('ลงชื่อ .................................................... ผู้ตรวจสอบ');
+  sheet.getRange(signRow + 1, 1, 1, 4).merge().setValue('(' + (who !== '-' ? who : '....................................................') + ')');
+  sheet.getRange(signRow, 5, 1, 4).merge().setValue('ลงชื่อ .................................................... หัวหน้างาน');
+  sheet.getRange(signRow + 1, 5, 1, 4).merge().setValue('(....................................................)');
+  sheet.getRange(signRow, 1, 2, drugCols)
+       .setFontFamily(CFG.font).setFontSize(10)
+       .setHorizontalAlignment('center').setVerticalAlignment('middle').setWrap(false);
 
-function writeDrugReport_(ss, data) {
-  var baseName = computeSheetName_(data);
-  var sheet = getOrUpsertSheet_(ss, baseName, data.reportKey);
-  var drugCols = 10;
-
-  if (sheet.getMaxColumns() < drugCols) {
-    sheet.insertColumnsAfter(sheet.getMaxColumns(), drugCols - sheet.getMaxColumns());
-  }
-
-  var widths = [45, 195, 65, 85, 75, 60, 75, 80, 95, 150];
-  for (var c = 0; c < drugCols; c++) sheet.setColumnWidth(c + 1, widths[c]);
-
-  cell_(sheet, 'A1:J1', 'แบบฟอร์มเบิกจ่าย ยาและสารน้ำ', 14, true, 'center');
-  var subMeta = 'คลินิกงานบริการผู้ป่วยในวิสัญญี  |  ณ วันที่ ' + thaiDate_(data.date) + '  |  ผู้ตรวจสอบ: ' + (data.who || 'ผู้ดูแลระบบ');
-  cell_(sheet, 'A2:J2', subMeta, 10, false, 'center');
-
-  var drugHeads = ['ลำดับ', 'ชนิดยา / สารน้ำ', 'คงเหลือ', 'วันที่รับ', 'จำนวนที่รับ', 'รวม', 'ยอดต่ำสุด', 'เบิกครั้งละ', 'วันหมดอายุ (Exp)', 'หมายเหตุ'];
-  for (var i = 0; i < drugHeads.length; i++) sheet.getRange(4, i + 1).setValue(drugHeads[i]);
-  sheet.getRange(4, 1, 1, drugCols).setHorizontalAlignment('center').setFontWeight('bold').setBackground('#f1f5f9');
-
-  var rows = data.rows || [];
-  var total = Math.max(rows.length, 10);
-  var out = [];
-  for (var n = 0; n < total; n++) {
-    var r = rows[n];
-    if (!r) { out.push(['', '', '', '', '', '', '', '', '', '']); continue; }
-    out.push([
-      n + 1, r.name || '', r.remaining || '0', r.receivedDate || '-', r.receivedQty || '0',
-      (Number(r.remaining || 0) + Number(r.receivedQty || 0)), r.minStock || '0', r.batchRequest || '-', r.expDate || '-', r.note || '-'
-    ]);
-  }
-
-  var bodyRange = sheet.getRange(5, 1, total, drugCols);
-  bodyRange.setValues(out).setFontFamily(CFG.font).setFontSize(10.5).setVerticalAlignment('middle');
-
-  sheet.getRange(4, 1, total + 1, drugCols).setBorder(true, true, true, true, true, true, '#000000', SpreadsheetApp.BorderStyle.SOLID);
+  applyA4PrintStyle_(sheet, 5, drugCols, signRow + 1);
   return sheet;
 }
 
 function cell_(sheet, a1, text, size, bold, align) {
   var r = sheet.getRange(a1);
   if (a1.indexOf(':') > -1) r.merge();
-  r.setValue(text).setFontSize(size).setFontWeight(bold ? 'bold' : 'normal').setHorizontalAlignment(align).setVerticalAlignment('middle');
+  r.setValue(text).setFontFamily(CFG.font).setFontSize(size).setFontWeight(bold ? 'bold' : 'normal').setHorizontalAlignment(align).setVerticalAlignment('middle');
   return r;
 }
 
@@ -1665,12 +2191,21 @@ export function parsePipeEquipmentMasterText(rawText: string) {
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
 }
 
+const EXPECTED_STANDARD_EQUIPMENT_COUNT = parsePipeEquipmentMasterText(
+  DEFAULT_EQUIPMENT_MASTER_SEED_TEXT
+).length;
+
 export function getActiveDefaultEquipmentMasterText(): string {
   if (typeof window !== 'undefined') {
     try {
       const saved = window.localStorage.getItem(DEFAULT_EQUIPMENT_MASTER_STORAGE_KEY);
       if (saved && saved.trim()) {
-        return saved;
+        const parsedSaved = parsePipeEquipmentMasterText(saved);
+        if (parsedSaved.length >= EXPECTED_STANDARD_EQUIPMENT_COUNT) {
+          return saved;
+        }
+        // Auto-clear stale partial/placeholder master text (< 91 items) from earlier builds
+        window.localStorage.removeItem(DEFAULT_EQUIPMENT_MASTER_STORAGE_KEY);
       }
     } catch {
       // ignore localStorage read errors

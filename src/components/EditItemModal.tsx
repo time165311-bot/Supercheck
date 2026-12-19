@@ -7,6 +7,7 @@ import { compressImageForFirestore } from '../utils/helpers';
 import { MinimalExpiryDatePicker } from './MinimalExpiryDatePicker';
 import { useHistoryLayer } from '../hooks/useNavigationHistory';
 import { AnimatedModal } from './AnimatedModal';
+import { generateSafeId } from '../utils/safeUtils';
 
 export interface SubExpField {
   id: string;
@@ -87,8 +88,8 @@ function resolveExplicitNoExpFlag(rawVal?: string | null): boolean {
 
 function buildInitialSubExps(target?: EquipmentItem | null): SubExpField[] {
   const makeDefaultRows = (): SubExpField[] => [
-    { id: `sub_${Date.now()}_1`, label: 'เบอร์ 1', date: '', qty: 1, hasNoExp: false },
-    { id: `sub_${Date.now()}_2`, label: 'เบอร์ 2', date: '', qty: 1, hasNoExp: false },
+    { id: generateSafeId('sub'), label: 'เบอร์ 1', date: '', qty: 1, hasNoExp: false },
+    { id: generateSafeId('sub'), label: 'เบอร์ 2', date: '', qty: 1, hasNoExp: false },
   ];
 
   if (!target) return makeDefaultRows();
@@ -121,7 +122,7 @@ function buildInitialSubExps(target?: EquipmentItem | null): SubExpField[] {
       const isCustomNonDate = Boolean(rawDate && !isoSubDate && !isExplicitNoExp);
 
       return {
-        id: `sub_${idx}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        id: generateSafeId(`sub_${idx}`),
         label: se.label,
         date: isExplicitNoExp ? (rawDate || '-') : isCustomNonDate ? rawDate : isoSubDate,
         qty: se.qty || 1,
@@ -137,7 +138,7 @@ function buildInitialSubExps(target?: EquipmentItem | null): SubExpField[] {
       const isExplicitNoExp = resolveExplicitNoExpFlag(rawDate);
       const isCustomNonDate = Boolean(rawDate && !isoSub && !isExplicitNoExp);
       return {
-        id: `sub_${idx}_${Date.now()}_${idx}`,
+        id: generateSafeId(`sub_${idx}`),
         label: p.label || `ชิ้นที่ ${idx + 1}`,
         date: isExplicitNoExp ? (rawDate || '-') : isCustomNonDate ? rawDate : isoSub,
         qty: info.quantities[idx] || 1,
@@ -280,7 +281,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
     setSubExps((prev) => [
       ...prev,
       {
-        id: `sub_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        id: generateSafeId('sub'),
         label: `เบอร์ ${nextIndex}`,
         date: '',
         qty: 1,
@@ -451,7 +452,8 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
       onClose={onClose}
       zIndexClass="z-50"
       backdropClassName="items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60"
-      panelClassName="bg-white dark:bg-[#181A20] rounded-t-[2.5rem] sm:rounded-3xl border border-slate-200 dark:border-white/10 shadow-2xl w-full max-w-lg max-h-[90vh] sm:max-h-[88vh] flex flex-col font-sans overflow-hidden"
+      panelClassName="bg-white dark:bg-[#181A20] rounded-t-[2.5rem] sm:rounded-3xl border border-slate-200 dark:border-white/10 shadow-2xl w-full max-w-lg max-h-[90dvh] sm:max-h-[88dvh] flex flex-col font-sans overflow-hidden"
+      ariaLabel={isAddMode ? 'เพิ่มรายการอุปกรณ์' : 'แก้ไขรายการอุปกรณ์'}
     >
         {/* Mobile Pull Bar */}
         <div className="sm:hidden w-12 h-1.5 bg-slate-200 dark:bg-white/10 rounded-full mx-auto mt-3 shrink-0" />
@@ -468,7 +470,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                   ? `เพิ่มรายการอุปกรณ์ (${type === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน'})`
                   : 'แก้ไขรายการอุปกรณ์'}
               </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              <p className="text-xs text-slate-500 dark:text-slate-300 mt-0.5">
                 {isAddMode ? 'กำหนดข้อมูลและรูปแบบการตรวจเช็ก 4 สัปดาห์' : 'ปรับปรุงข้อมูลรายการอุปกรณ์และวันหมดอายุ'}
               </p>
             </div>
@@ -476,7 +478,8 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition cursor-pointer"
+            aria-label="ปิดหน้าต่าง"
+            className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition cursor-pointer tap-press"
           >
             <X size={18} />
           </button>
@@ -484,9 +487,9 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
 
         {/* Modal Body Form */}
         <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
-          <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs min-h-0">
+          <div className="flex-1 overflow-y-auto p-5 space-y-4 text-[13px] min-h-0">
             {structureLocked && (
-              <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-semibold">
+              <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-semibold">
                 ผู้ดูแลระบบเปิดล็อกโครงสร้างรายการไว้ — คุณสามารถอัปเดตวันหมดอายุ (EXP), สเปก และรูปภาพได้ตามปกติ
               </div>
             )}
@@ -555,7 +558,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                   }`}
                 >
                   <div className="flex items-center justify-between mb-1.5">
-                    <span className="font-bold text-xs flex items-center gap-1.5">
+                    <span className="font-bold text-[13px] flex items-center gap-1.5">
                       <Hash size={14} className={checkType === 'single' ? 'text-blue-600' : 'text-slate-400'} />
                       <span>แบบที่ 1: ตรวจเช็กรวม</span>
                     </span>
@@ -565,7 +568,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                       {checkType === 'single' && <div className="w-1.5 h-1.5 bg-white rounded-full" />}
                     </div>
                   </div>
-                  <p className="text-[10.5px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-300">
                     นับรวมตามยอด เช่น 4 ชิ้น (แสดงปุ่ม -, + และสถานะเป้าหมาย 4/4 ในสัปดาห์)
                   </p>
                 </button>
@@ -582,7 +585,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                   }`}
                 >
                   <div className="flex items-center justify-between mb-1.5">
-                    <span className="font-bold text-xs flex items-center gap-1.5">
+                    <span className="font-bold text-[13px] flex items-center gap-1.5">
                       <Layers size={14} className={checkType === 'sub_items' ? 'text-purple-600' : 'text-slate-400'} />
                       <span>แบบที่ 2: แยกตามชิ้นย่อย</span>
                     </span>
@@ -592,7 +595,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                       {checkType === 'sub_items' && <div className="w-1.5 h-1.5 bg-white rounded-full" />}
                     </div>
                   </div>
-                  <p className="text-[10.5px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-300">
                     แยกชิ้นย่อย/แต่ละเบอร์ 4 สัปดาห์ และระบุ EXP แยกอิสระแต่ละชิ้น
                   </p>
                 </button>
@@ -614,19 +617,19 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                   placeholder="เช่น อย่างละ 2, 1 set (1, 1, 2 อัน), 3 ขวด"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold text-sm disabled:opacity-60 disabled:cursor-not-allowed"
                 />
-                <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                <p className="text-xs text-slate-500 dark:text-slate-300">
                   * ข้อความนี้จะแสดงในคอลัมน์ "จำนวน" ของ PDF (เช่น "อย่างละ 2")
                 </p>
                 {/* Quick Unit Presets */}
                 {!structureLocked && (
-                  <div className="flex items-center gap-1 flex-wrap pt-0.5">
-                    <span className="text-[9px] text-slate-400 font-bold">ป้ายกำกับด่วน:</span>
+                  <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                    <span className="text-xs text-slate-500 dark:text-slate-400 font-bold">ป้ายกำกับด่วน:</span>
                     {['1', '2', 'อย่างละ 2', '1 set', '2 set'].map((p) => (
                       <button
                         key={p}
                         type="button"
                         onClick={() => setUnitText(p)}
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold border transition cursor-pointer ${
+                        className={`px-2 py-0.5 rounded-md text-xs font-bold border transition cursor-pointer ${
                           unitText === p
                             ? 'bg-blue-600 text-white border-blue-600'
                             : 'bg-white dark:bg-white/5 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10'
@@ -652,22 +655,23 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                     <div className="space-y-1.5">
                       <input
                         type="text"
+                        inputMode="numeric"
                         value={qty}
                         disabled={structureLocked}
                         onChange={(e) => setQty(e.target.value)}
                         placeholder="ระบุตัวเลข เช่น 1, 2, 5"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold text-sm disabled:opacity-60 disabled:cursor-not-allowed"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold text-sm tabular-nums disabled:opacity-60 disabled:cursor-not-allowed"
                       />
                       {/* Presets */}
                       {!structureLocked && (
-                        <div className="flex items-center gap-1 flex-wrap">
-                          <span className="text-[10px] text-slate-400 font-bold">ยอดด่วน:</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs text-slate-500 dark:text-slate-400 font-bold">ยอดด่วน:</span>
                           {['1', '2', '3', '4', '5', '10'].map((p) => (
                             <button
                               key={p}
                               type="button"
                               onClick={() => setQty(p)}
-                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition cursor-pointer ${
+                              className={`px-2 py-0.5 rounded-md text-xs font-bold border transition cursor-pointer ${
                                 qty === p
                                   ? 'bg-blue-600 text-white border-blue-600'
                                   : 'bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:bg-slate-200'
@@ -702,7 +706,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                       <Calendar size={13} className="text-rose-500" />
                       <span>วันหมดอายุ (EXP)</span>
                     </label>
-                    <label className="flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-bold text-blue-600 dark:text-blue-400">
+                    <label className="flex items-center gap-1.5 cursor-pointer select-none text-xs font-bold text-blue-600 dark:text-blue-400">
                       <input
                         type="checkbox"
                         checked={noExp}
@@ -721,12 +725,12 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
 
                   {noExp ? (
                     <div>
-                      <label className="text-[10px] text-slate-500 block mb-1">ระบุข้อความ EXP พิมพ์อิสระ (เช่น -, ไม่ระบุ):</label>
+                      <label className="text-xs text-slate-500 dark:text-slate-300 block mb-1">ระบุข้อความ EXP พิมพ์อิสระ (เช่น -, ไม่ระบุ):</label>
                       <input
                         type="text"
                         value={singleExp}
                         onChange={(e) => setSingleExp(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-slate-900 dark:text-white outline-none focus:border-blue-500 text-xs font-bold"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-slate-900 dark:text-white outline-none focus:border-blue-500 text-[13px] font-bold"
                         placeholder="เช่น - หรือ ไม่ระบุวันหมดอายุ"
                       />
                     </div>
@@ -745,10 +749,10 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
               <div className="space-y-3.5 p-3.5 bg-purple-50/40 dark:bg-purple-950/20 rounded-2xl border border-purple-200 dark:border-purple-500/20 shadow-2xs">
                 <div className="flex items-center justify-between flex-wrap gap-2 pb-1 border-b border-purple-200/60 dark:border-white/5">
                   <div className="flex items-center gap-1.5">
-                    <span className="font-bold text-slate-800 dark:text-white text-xs">
+                    <span className="font-bold text-slate-800 dark:text-white text-[13px]">
                       รายการชิ้นย่อย / แต่ละเบอร์
                     </span>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300 font-bold">
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300 font-bold">
                       {subExps.length} รายการ (รวม {totalSubQty} ชิ้น)
                     </span>
                   </div>
@@ -758,7 +762,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                     <button
                       type="button"
                       onClick={handleAddSubExp}
-                      className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-[11px] flex items-center gap-1.5 transition cursor-pointer shadow-xs active:scale-95"
+                      className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-xs active:scale-95"
                     >
                       <Plus size={14} className="stroke-[3]" />
                       <span>+ เพิ่มชิ้นย่อย/เบอร์</span>
@@ -766,7 +770,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                   )}
                 </div>
 
-                <p className="text-[10.5px] text-slate-500 dark:text-slate-400 font-medium leading-relaxed">
+                <p className="text-xs text-slate-500 dark:text-slate-300 font-medium leading-relaxed">
                   {structureLocked
                     ? 'สามารถอัปเดตวันหมดอายุ (EXP) และสเปกเพิ่มเติมของแต่ละชิ้นได้ตามปกติ:'
                     : 'ระบุชื่อย่อย/เบอร์, จำนวนตั้งต้นของชิ้นนั้น และวันหมดอายุ (EXP) ของแต่ละชิ้นได้แยกกันอย่างอิสระ:'}
@@ -781,7 +785,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                     >
                       {/* Sub-item Row 1: Label & Quantity Stepper */}
                       <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-bold text-purple-700 dark:text-purple-400 min-w-[20px] text-center">
+                        <span className="text-xs font-bold text-purple-700 dark:text-purple-400 min-w-[22px] text-center">
                           #{idx + 1}
                         </span>
 
@@ -791,7 +795,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                           disabled={structureLocked}
                           onChange={(e) => handleSubExpChange(sub.id, 'label', e.target.value)}
                           placeholder="ชื่อย่อย/เบอร์ เช่น เบอร์ 3.0, ชิ้นที่ 1"
-                          className="flex-1 min-w-[120px] px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-[11px] text-slate-900 dark:text-white outline-none focus:border-purple-500 font-bold disabled:opacity-60 disabled:cursor-not-allowed"
+                          className="flex-1 min-w-[120px] px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-xs text-slate-900 dark:text-white outline-none focus:border-purple-500 font-bold disabled:opacity-60 disabled:cursor-not-allowed"
                           required
                         />
 
@@ -847,7 +851,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                             value={sub.date}
                             onChange={(e) => handleSubExpChange(sub.id, 'date', e.target.value)}
                             placeholder="ระบุข้อความ EXP เช่น -, ไม่ระบุ, ดูข้างถัง"
-                            className="flex-1 min-w-[120px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-black/20 text-[11px] text-slate-700 dark:text-white outline-none focus:border-purple-500 h-8 font-bold"
+                            className="flex-1 min-w-[120px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-black/20 text-xs text-slate-700 dark:text-white outline-none focus:border-purple-500 h-8 font-bold"
                           />
                         ) : (
                           <MinimalExpiryDatePicker
@@ -860,7 +864,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                           />
                         )}
 
-                        <label className="flex items-center gap-1.5 cursor-pointer select-none text-[10.5px] font-bold text-slate-700 dark:text-slate-300 shrink-0 bg-slate-50 dark:bg-white/5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-white/10 transition">
+                        <label className="flex items-center gap-1.5 cursor-pointer select-none text-xs font-bold text-slate-700 dark:text-slate-300 shrink-0 bg-slate-50 dark:bg-white/5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-white/10 transition">
                           <input
                             type="checkbox"
                             checked={!!sub.hasNoExp}
@@ -900,7 +904,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                     value={img}
                     onChange={(e) => setImg(e.target.value)}
                     placeholder="วาง URL รูปภาพ..."
-                    className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-slate-900 dark:text-white text-[11px] outline-none focus:border-blue-500"
+                    className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-slate-900 dark:text-white text-xs outline-none focus:border-blue-500"
                   />
                   <ImageIcon size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
                 </div>
@@ -916,7 +920,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/20 text-slate-700 dark:text-white font-bold text-[11px] border border-slate-200 dark:border-white/10 flex items-center gap-1 shrink-0 transition cursor-pointer"
+                  className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/20 text-slate-700 dark:text-white font-bold text-xs border border-slate-200 dark:border-white/10 flex items-center gap-1 shrink-0 transition cursor-pointer"
                 >
                   <Upload size={14} />
                   <span>อัปโหลด</span>
@@ -926,10 +930,10 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
               {img && (
                 <div className="mt-2 flex items-center justify-between p-2.5 bg-slate-50 dark:bg-white/5 rounded-xl border border-slate-200 dark:border-white/10">
                   <div className="flex items-center gap-2.5">
-                    <img src={img} alt="Preview" className="w-10 h-10 rounded-lg object-cover border border-slate-300 dark:border-white/20 shadow-xs" />
+                    <img src={img} alt="Preview" decoding="async" className="w-10 h-10 rounded-lg object-cover border border-slate-300 dark:border-white/20 shadow-xs" />
                     <div>
-                      <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold block">✓ รูปภาพพร้อมบันทึก</span>
-                      <span className="text-[9.5px] text-slate-400">หมุน 90° เพื่อปรับทิศทางภาพ</span>
+                      <span className="text-xs text-emerald-600 dark:text-emerald-400 font-bold block">✓ รูปภาพพร้อมบันทึก</span>
+                      <span className="text-xs text-slate-500 dark:text-[#A3A8AE]">หมุน 90° เพื่อปรับทิศทางภาพ</span>
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -939,7 +943,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                         const rotated = await rotateImageBy90(img, false);
                         setImg(rotated);
                       }}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-white/10 hover:bg-slate-300 dark:hover:bg-white/20 text-slate-700 dark:text-white font-bold text-[10px] flex items-center gap-1 transition cursor-pointer"
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-white/10 hover:bg-slate-300 dark:hover:bg-white/20 text-slate-700 dark:text-white font-bold text-xs flex items-center gap-1 transition cursor-pointer"
                       title="หมุนซ้าย 90°"
                     >
                       <RotateCcw size={12} />
@@ -951,7 +955,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                         const rotated = await rotateImageBy90(img, true);
                         setImg(rotated);
                       }}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-white/10 hover:bg-slate-300 dark:hover:bg-white/20 text-slate-700 dark:text-white font-bold text-[10px] flex items-center gap-1 transition cursor-pointer"
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-white/10 hover:bg-slate-300 dark:hover:bg-white/20 text-slate-700 dark:text-white font-bold text-xs flex items-center gap-1 transition cursor-pointer"
                       title="หมุนขวา 90°"
                     >
                       <RotateCw size={12} />

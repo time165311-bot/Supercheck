@@ -2,24 +2,24 @@
 
 @custom-variant dark (&:where(.dark, .dark *, [data-theme=dark], [data-theme=dark] *));
 
+@theme {
+  --font-sans: 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
 @layer base {
-  /* Responsive root font scaling for desktop readability */
+  /* Comfortable root font scale for crisp Thai & English legibility across mobile and desktop */
   html {
     font-size: 15px;
   }
   @media (min-width: 640px) {
     html {
-      font-size: 16px;
+      font-size: 15.5px;
     }
   }
   @media (min-width: 1024px) {
     html {
-      font-size: 17px;
-    }
-  }
-  @media (min-width: 1280px) {
-    html {
-      font-size: 17.5px;
+      font-size: 16px;
     }
   }
 
@@ -43,12 +43,26 @@
   }
 
   :root {
-    --font-sans: 'TH Sarabun New', 'TH Sarabun PSK', 'Sarabun', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-sans: 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     --app-accent: #a8c7fa;
     --app-accent-hover: #8ab4f8;
     --app-accent-light: rgba(168, 199, 250, 0.15);
     --app-success: #81c995;
     --app-bg: #f8fafc;
+    /* Unified clinical motion tokens (crisp, calm, 60fps GPU-only) */
+    --motion-fast: 120ms;
+    --motion-base: 180ms;
+    --motion-smooth: 240ms;
+    --ease-clinical: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  :focus-visible {
+    outline: 2px solid rgba(100, 116, 139, 0.55);
+    outline-offset: 2px;
+  }
+  .dark :focus-visible,
+  [data-theme="dark"] :focus-visible {
+    outline-color: rgba(227, 227, 227, 0.45);
   }
 
   .dark,
@@ -58,10 +72,9 @@
 
   body {
     @apply bg-slate-50 text-slate-900 antialiased transition-colors duration-300 ease-out;
-    font-family: 'TH Sarabun New', 'TH Sarabun PSK', 'Sarabun', sans-serif !important;
-    font-weight: 500;
-    line-height: 1.5;
-    letter-spacing: -0.2px;
+    font-family: var(--font-sans);
+    font-weight: 400;
+    line-height: 1.55;
     word-break: normal;
     overflow-wrap: break-word;
     -webkit-tap-highlight-color: transparent;
@@ -73,12 +86,10 @@
     color: #e3e3e3 !important;
   }
 
-  /* Natural text wrapping & remove 300ms mobile tap delay */
+  /* Natural text wrapping without overriding font-mono or Tailwind line-height utilities */
   button, a, [role="button"], input, select, textarea, h1, h2, h3, h4, h5, h6, p, span {
-    font-family: 'TH Sarabun New', 'TH Sarabun PSK', 'Sarabun', sans-serif !important;
     word-break: normal;
     overflow-wrap: break-word;
-    line-height: normal;
   }
 
   button, a, [role="button"], input, select, textarea {
@@ -194,7 +205,7 @@
 [data-theme="dark"] .text-gray-700,
 [data-theme="dark"] .text-slate-600,
 [data-theme="dark"] .text-gray-600 {
-  color: #c4c7c5 !important;
+  color: #d1d5db !important;
 }
 
 .dark .text-slate-500,
@@ -203,7 +214,7 @@
 [data-theme="dark"] .text-slate-500,
 [data-theme="dark"] .text-gray-500,
 [data-theme="dark"] .text-slate-400 {
-  color: #8e918f !important;
+  color: #a3a8ae !important;
 }
 
 /* 4. เส้นขอบบางๆ ไม่ให้ตัดสายตา (#333537) */
@@ -253,7 +264,7 @@
 [data-theme="dark"] input:focus:not(.search-transparent),
 [data-theme="dark"] select:focus,
 [data-theme="dark"] textarea:focus {
-  border-color: #a8c7fa !important;
+  border-color: rgba(255, 255, 255, 0.28) !important;
   outline: none !important;
 }
 
@@ -267,7 +278,7 @@
 .dark textarea::placeholder,
 [data-theme="dark"] input::placeholder,
 [data-theme="dark"] textarea::placeholder {
-  color: #8e918f !important;
+  color: #a3a8ae !important;
 }
 
 /* 6. ปรับสี Badge แจ้งเตือนโทนพาสเทลนุ่มตา (Google Material Dark Tokens) */
@@ -286,36 +297,325 @@
 .dark .bg-purple-50, [data-theme="dark"] .bg-purple-50 { background-color: rgba(215, 174, 251, 0.14) !important; }
 .dark .text-purple-700, [data-theme="dark"] .text-purple-700 { color: #d7aefb !important; }
 
-/* Soft Tonal Elevation Right Inspector (#1c1d20 in Dark Mode, Crisp White in Light Mode) */
+/* Soft Tonal Elevation Right Inspector (#18191B in Dark Mode, Crisp White in Light Mode) */
 .dark [data-inspector-panel="true"] .inspector-tonal-panel,
 [data-theme="dark"] [data-inspector-panel="true"] .inspector-tonal-panel {
-  background-color: #1c1d20 !important;
-  border-color: rgba(39, 39, 42, 0.85) !important;
+  background-color: #18191b !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
   color: #e3e3e3 !important;
 }
 .dark [data-inspector-panel="true"] .inspector-tonal-header,
 [data-theme="dark"] [data-inspector-panel="true"] .inspector-tonal-header {
-  background-color: #17181b !important;
-  border-color: rgba(39, 39, 42, 0.85) !important;
+  background-color: #141517 !important;
+  border-color: rgba(255, 255, 255, 0.07) !important;
 }
 .dark [data-inspector-panel="true"] .inspector-tonal-footer,
 [data-theme="dark"] [data-inspector-panel="true"] .inspector-tonal-footer {
-  background-color: #18191c !important;
-  border-color: rgba(39, 39, 42, 0.85) !important;
+  background-color: #141517 !important;
+  border-color: rgba(255, 255, 255, 0.07) !important;
 }
 .dark .card-minimal-dark,
 [data-theme="dark"] .card-minimal-dark {
-  background-color: #1a1b1e !important;
+  background-color: #18191b !important;
 }
 
-/* 7. ยกเว้นหน้ากระดาษพิมพ์รายงาน (#printable-report) ให้เป็นสีขาวเสมอ */
+/* Keep physical paper surfaces (e.g. Digital Signature Pad) bright off-white in dark mode */
+.keep-white-surface,
+.dark .keep-white-surface,
+[data-theme="dark"] .keep-white-surface {
+  background-color: #f8f8f6 !important;
+  color-scheme: light;
+}
+
+/* =========================================================
+   BORDERLESS 2D-TACTILE MINIMALIST CARD SURFACES
+   Soft rounded gradients with delicate elevation (no grey wireframes)
+   ========================================================= */
+.card-surface-default {
+  border-color: transparent !important;
+  background-image: linear-gradient(180deg, #ffffff 0%, #f5f6f8 100%);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 20px -12px rgba(15, 23, 42, 0.14);
+}
+.card-surface-default:hover {
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06), 0 12px 26px -12px rgba(15, 23, 42, 0.18);
+}
+.dark .card-surface-default,
+[data-theme="dark"] .card-surface-default {
+  border-color: transparent !important;
+  background-image: linear-gradient(180deg, #212226 0%, #18191c 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 12px 28px -14px rgba(0, 0, 0, 0.72);
+}
+.dark .card-surface-default:hover,
+[data-theme="dark"] .card-surface-default:hover {
+  background-image: linear-gradient(180deg, #26272c 0%, #1b1c20 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 14px 30px -14px rgba(0, 0, 0, 0.78);
+}
+
+.card-surface-selected {
+  border-color: transparent !important;
+  background-image: linear-gradient(145deg, #f3f5f8 0%, #e7ebf0 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 10px 24px -12px rgba(15, 23, 42, 0.22);
+}
+.dark .card-surface-selected,
+[data-theme="dark"] .card-surface-selected {
+  border-color: transparent !important;
+  background-image: linear-gradient(145deg, #2b2d33 0%, #202226 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 14px 30px -14px rgba(0, 0, 0, 0.8);
+}
+
+/* Checked / ใช้งานได้ — Minimalist Sage Emerald Full-Card Wash */
+.card-surface-ok {
+  border-color: transparent !important;
+  background-image: linear-gradient(145deg, #edf6f1 0%, #e3f0e8 52%, #d7e9df 100%);
+  color: #163726;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 8px 20px -12px rgba(22, 101, 52, 0.24);
+}
+.dark .card-surface-ok,
+[data-theme="dark"] .card-surface-ok {
+  border-color: transparent !important;
+  background-image: linear-gradient(145deg, #1b2c24 0%, #16231d 52%, #111b16 100%);
+  color: #dcf0e4;
+  box-shadow: inset 0 1px 0 rgba(142, 214, 174, 0.16), 0 12px 28px -14px rgba(0, 0, 0, 0.78);
+}
+
+/* Defective / ชำรุด — Minimalist Muted Rose Terracotta Full-Card Wash */
+.card-surface-bad {
+  border-color: transparent !important;
+  background-image: linear-gradient(145deg, #fbf0f0 0%, #f6e4e5 52%, #f0d7d8 100%);
+  color: #5c1f24;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.68), 0 8px 20px -12px rgba(159, 18, 57, 0.22);
+}
+.dark .card-surface-bad,
+[data-theme="dark"] .card-surface-bad {
+  border-color: transparent !important;
+  background-image: linear-gradient(145deg, #311d20 0%, #27171a 52%, #1e1215 100%);
+  color: #f4d6d9;
+  box-shadow: inset 0 1px 0 rgba(244, 160, 168, 0.16), 0 12px 28px -14px rgba(0, 0, 0, 0.78);
+}
+
+/* Not Found / ไม่พบ — Minimalist Warm Sand Amber Full-Card Wash */
+.card-surface-missing {
+  border-color: transparent !important;
+  background-image: linear-gradient(145deg, #fcf5ea 0%, #f7ebda 52%, #eedfc8 100%);
+  color: #5c3d12;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 8px 20px -12px rgba(180, 83, 9, 0.22);
+}
+.dark .card-surface-missing,
+[data-theme="dark"] .card-surface-missing {
+  border-color: transparent !important;
+  background-image: linear-gradient(145deg, #2f2618 0%, #251e13 52%, #1c170f 100%);
+  color: #f2dec0;
+  box-shadow: inset 0 1px 0 rgba(234, 195, 122, 0.16), 0 12px 28px -14px rgba(0, 0, 0, 0.78);
+}
+
+/* Soft Tonal Header/Card Container Elevation */
+.panel-surface-minimal {
+  border-color: transparent !important;
+  background-image: linear-gradient(180deg, #ffffff 0%, #f8f9fb 100%);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -14px rgba(15, 23, 42, 0.14);
+}
+.dark .panel-surface-minimal,
+[data-theme="dark"] .panel-surface-minimal {
+  border-color: transparent !important;
+  background-image: linear-gradient(180deg, #1f2023 0%, #17181b 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 12px 28px -14px rgba(0, 0, 0, 0.72);
+}
+
+/* 7. ยกเว้นหน้ากระดาษพิมพ์รายงาน (#printable-report) ให้คงโทนกระดาษ A4 พื้นขาว-หมึกดำคมชัด 100% ทั้ง 4 หมวดในโหมดมืด */
 .dark #printable-report,
-.dark #printable-report *,
-[data-theme="dark"] #printable-report,
-[data-theme="dark"] #printable-report * {
+[data-theme="dark"] #printable-report {
   background-color: #ffffff !important;
   color: #000000 !important;
+  color-scheme: light;
+}
+.dark #printable-report .a4-page-sheet,
+.dark #printable-report .a4-print-container,
+.dark #printable-report .bg-white,
+[data-theme="dark"] #printable-report .a4-page-sheet,
+[data-theme="dark"] #printable-report .a4-print-container,
+[data-theme="dark"] #printable-report .bg-white {
+  background-color: #ffffff !important;
+  color: #000000 !important;
+}
+.dark #printable-report .bg-slate-50,
+.dark #printable-report .bg-gray-50,
+.dark #printable-report .hover\:bg-slate-50:hover,
+[data-theme="dark"] #printable-report .bg-slate-50,
+[data-theme="dark"] #printable-report .bg-gray-50,
+[data-theme="dark"] #printable-report .hover\:bg-slate-50:hover {
+  background-color: #f8fafc !important;
+}
+.dark #printable-report .bg-slate-100,
+.dark #printable-report .bg-gray-100,
+.dark #printable-report .bg-neutral-100,
+.dark #printable-report .hover\:bg-slate-100:hover,
+[data-theme="dark"] #printable-report .bg-slate-100,
+[data-theme="dark"] #printable-report .bg-gray-100,
+[data-theme="dark"] #printable-report .bg-neutral-100,
+[data-theme="dark"] #printable-report .hover\:bg-slate-100:hover {
+  background-color: #f1f5f9 !important;
+}
+.dark #printable-report .bg-slate-200,
+.dark #printable-report .bg-gray-200,
+.dark #printable-report .hover\:bg-neutral-200:hover,
+.dark #printable-report .hover\:bg-slate-200:hover,
+[data-theme="dark"] #printable-report .bg-slate-200,
+[data-theme="dark"] #printable-report .bg-gray-200,
+[data-theme="dark"] #printable-report .hover\:bg-neutral-200:hover,
+[data-theme="dark"] #printable-report .hover\:bg-slate-200:hover {
+  background-color: #e2e8f0 !important;
+}
+.dark #printable-report .bg-slate-800,
+.dark #printable-report .bg-slate-900,
+.dark #printable-report .bg-neutral-900,
+[data-theme="dark"] #printable-report .bg-slate-800,
+[data-theme="dark"] #printable-report .bg-slate-900,
+[data-theme="dark"] #printable-report .bg-neutral-900 {
+  background-color: #1e293b !important;
+  color: #ffffff !important;
+}
+.dark #printable-report .bg-emerald-50,
+[data-theme="dark"] #printable-report .bg-emerald-50 {
+  background-color: #ecfdf5 !important;
+}
+.dark #printable-report .text-emerald-700,
+.dark #printable-report .text-emerald-800,
+[data-theme="dark"] #printable-report .text-emerald-700,
+[data-theme="dark"] #printable-report .text-emerald-800 {
+  color: #047857 !important;
+}
+.dark #printable-report .bg-amber-50,
+[data-theme="dark"] #printable-report .bg-amber-50 {
+  background-color: #fffbeb !important;
+}
+.dark #printable-report .text-amber-700,
+.dark #printable-report .text-amber-800,
+[data-theme="dark"] #printable-report .text-amber-700,
+[data-theme="dark"] #printable-report .text-amber-800 {
+  color: #92400e !important;
+}
+.dark #printable-report .bg-blue-50,
+.dark #printable-report .bg-blue-50\/80,
+.dark #printable-report .bg-blue-50\/40,
+[data-theme="dark"] #printable-report .bg-blue-50,
+[data-theme="dark"] #printable-report .bg-blue-50\/80,
+[data-theme="dark"] #printable-report .bg-blue-50\/40 {
+  background-color: #eff6ff !important;
+}
+.dark #printable-report .text-blue-900,
+[data-theme="dark"] #printable-report .text-blue-900 {
+  color: #1e3a8a !important;
+}
+.dark #printable-report .text-black,
+[data-theme="dark"] #printable-report .text-black {
+  color: #000000 !important;
+}
+.dark #printable-report .text-slate-900,
+.dark #printable-report .text-gray-900,
+.dark #printable-report .text-neutral-900,
+.dark #printable-report .text-slate-800,
+.dark #printable-report .text-gray-800,
+.dark #printable-report .text-neutral-800,
+[data-theme="dark"] #printable-report .text-slate-900,
+[data-theme="dark"] #printable-report .text-gray-900,
+[data-theme="dark"] #printable-report .text-neutral-900,
+[data-theme="dark"] #printable-report .text-slate-800,
+[data-theme="dark"] #printable-report .text-gray-800,
+[data-theme="dark"] #printable-report .text-neutral-800 {
+  color: #1e293b !important;
+}
+.dark #printable-report .bg-slate-800.text-white,
+.dark #printable-report .bg-neutral-900.text-white,
+.dark #printable-report .text-white,
+[data-theme="dark"] #printable-report .bg-slate-800.text-white,
+[data-theme="dark"] #printable-report .bg-neutral-900.text-white,
+[data-theme="dark"] #printable-report .text-white {
+  color: #ffffff !important;
+}
+.dark #printable-report .text-slate-700,
+.dark #printable-report .text-gray-700,
+.dark #printable-report .text-neutral-700,
+[data-theme="dark"] #printable-report .text-slate-700,
+[data-theme="dark"] #printable-report .text-gray-700,
+[data-theme="dark"] #printable-report .text-neutral-700 {
+  color: #334155 !important;
+}
+.dark #printable-report .text-slate-600,
+.dark #printable-report .text-gray-600,
+[data-theme="dark"] #printable-report .text-slate-600,
+[data-theme="dark"] #printable-report .text-gray-600 {
+  color: #475569 !important;
+}
+.dark #printable-report .text-slate-500,
+.dark #printable-report .text-gray-500,
+[data-theme="dark"] #printable-report .text-slate-500,
+[data-theme="dark"] #printable-report .text-gray-500 {
+  color: #64748b !important;
+}
+.dark #printable-report .text-slate-400,
+.dark #printable-report .text-gray-400,
+[data-theme="dark"] #printable-report .text-slate-400,
+[data-theme="dark"] #printable-report .text-gray-400 {
+  color: #94a3b8 !important;
+}
+.dark #printable-report .text-slate-300,
+[data-theme="dark"] #printable-report .text-slate-300 {
+  color: #cbd5e1 !important;
+}
+.dark #printable-report .text-red-600,
+.dark #printable-report .text-rose-600,
+[data-theme="dark"] #printable-report .text-red-600,
+[data-theme="dark"] #printable-report .text-rose-600 {
+  color: #dc2626 !important;
+}
+.dark #printable-report .text-rose-700,
+[data-theme="dark"] #printable-report .text-rose-700 {
+  color: #be123c !important;
+}
+.dark #printable-report .border,
+.dark #printable-report .border-slate-300,
+.dark #printable-report .border-gray-300,
+[data-theme="dark"] #printable-report .border,
+[data-theme="dark"] #printable-report .border-slate-300,
+[data-theme="dark"] #printable-report .border-gray-300 {
   border-color: #cbd5e1 !important;
+}
+.dark #printable-report .border-slate-200,
+.dark #printable-report .border-gray-200,
+[data-theme="dark"] #printable-report .border-slate-200,
+[data-theme="dark"] #printable-report .border-gray-200 {
+  border-color: #e2e8f0 !important;
+}
+.dark #printable-report .border-slate-400,
+.dark #printable-report .border-gray-400,
+[data-theme="dark"] #printable-report .border-slate-400,
+[data-theme="dark"] #printable-report .border-gray-400 {
+  border-color: #94a3b8 !important;
+}
+.dark #printable-report .border-emerald-200,
+[data-theme="dark"] #printable-report .border-emerald-200 {
+  border-color: #a7f3d0 !important;
+}
+.dark #printable-report thead tr,
+[data-theme="dark"] #printable-report thead tr {
+  background-color: #f1f5f9 !important;
+  color: #000000 !important;
+}
+.dark #printable-report input:not([type="checkbox"]):not([type="radio"]),
+[data-theme="dark"] #printable-report input:not([type="checkbox"]):not([type="radio"]) {
+  background-color: #ffffff !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+.dark #printable-report table input:not([type="checkbox"]):not([type="radio"]),
+[data-theme="dark"] #printable-report table input:not([type="checkbox"]):not([type="radio"]) {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  color: #0f172a !important;
+}
+.dark #printable-report input::placeholder,
+[data-theme="dark"] #printable-report input::placeholder {
+  color: #94a3b8 !important;
 }
 
 @media print {
@@ -379,7 +679,7 @@
 .swiper-pagination-bullet {
   width: 8px !important;
   height: 8px !important;
-  transition: all 0.3s ease !important;
+  transition: width 0.18s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.18s ease, opacity 0.18s ease !important;
   background: #94a3b8 !important;
   opacity: 0.5;
   cursor: pointer;
@@ -552,16 +852,16 @@
 .animate-ambient-glow { background-size: 200% 200%; animation: ambientGlow 8s ease infinite !important; }
 
 .smooth-modal {
-  animation: modalIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: modalIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 @keyframes modalIn {
-  from { opacity: 0; transform: scale(0.95) translateY(10px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
+  from { opacity: 0; transform: scale(0.96) translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: scale(1) translate3d(0, 0, 0); }
 }
 @keyframes panelEnterSlideUpFade {
   from {
     opacity: 0;
-    transform: translate3d(0, 12px, 0);
+    transform: translate3d(0, 10px, 0);
   }
   to {
     opacity: 1;
@@ -571,17 +871,17 @@
 @keyframes panelEnterZoomFade {
   from {
     opacity: 0;
-    transform: scale(0.95);
+    transform: scale(0.96) translateZ(0);
   }
   to {
     opacity: 1;
-    transform: scale(1);
+    transform: scale(1) translateZ(0);
   }
 }
 @keyframes panelEnterSlideRight4Fade {
   from {
     opacity: 0;
-    transform: translate3d(16px, 0, 0);
+    transform: translate3d(14px, 0, 0);
   }
   to {
     opacity: 1;
@@ -591,7 +891,7 @@
 @keyframes panelEnterSlideRightFade {
   from {
     opacity: 0;
-    transform: translate3d(24px, 0, 0);
+    transform: translate3d(20px, 0, 0);
   }
   to {
     opacity: 1;
@@ -607,22 +907,22 @@
   }
 }
 .animate-in.fade-in {
-  animation: panelEnterFade var(--tw-enter-duration, 200ms) cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: panelEnterFade var(--tw-enter-duration, 160ms) cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .animate-in.fade-in.slide-in-from-bottom-3 {
-  animation: panelEnterSlideUpFade var(--tw-enter-duration, 200ms) cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: panelEnterSlideUpFade var(--tw-enter-duration, 180ms) cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .animate-in.fade-in.slide-in-from-right-3 {
   animation: panelEnterSlideRight4Fade var(--tw-enter-duration, 150ms) cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .animate-in.fade-in.slide-in-from-right-4 {
-  animation: panelEnterSlideRight4Fade var(--tw-enter-duration, 200ms) cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: panelEnterSlideRight4Fade var(--tw-enter-duration, 180ms) cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .animate-in.fade-in.slide-in-from-right-6 {
-  animation: panelEnterSlideRightFade var(--tw-enter-duration, 250ms) cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: panelEnterSlideRightFade var(--tw-enter-duration, 200ms) cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .animate-in.fade-in.zoom-in-95 {
-  animation: panelEnterZoomFade var(--tw-enter-duration, 200ms) cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: panelEnterZoomFade var(--tw-enter-duration, 160ms) cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .duration-100 {
   --tw-enter-duration: 100ms;
@@ -634,63 +934,73 @@
   --tw-enter-duration: 200ms;
 }
 .duration-250 {
-  --tw-enter-duration: 250ms;
+  --tw-enter-duration: 240ms;
 }
 @keyframes fadeInSlide {
   from {
     opacity: 0;
-    transform: translateY(8px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 .animate-fade-in {
-  animation: fadeInSlide 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: fadeInSlide 0.14s cubic-bezier(0.16, 1, 0.3, 1);
 }
 @keyframes gameToastPop {
   0% {
     opacity: 0;
-    transform: scale(0.72) translateY(10px);
+    transform: scale(0.86) translate3d(0, 8px, 0);
   }
   14% {
     opacity: 1;
-    transform: scale(1.05) translateY(0);
+    transform: scale(1.03) translate3d(0, 0, 0);
   }
   22% {
     opacity: 1;
-    transform: scale(1) translateY(0);
+    transform: scale(1) translate3d(0, 0, 0);
   }
   78% {
     opacity: 1;
-    transform: scale(1) translateY(0);
+    transform: scale(1) translate3d(0, 0, 0);
   }
   100% {
     opacity: 0;
-    transform: scale(0.94) translateY(-6px);
+    transform: scale(0.95) translate3d(0, -6px, 0);
   }
 }
 .animate-game-toast {
-  animation: gameToastPop 1.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: gameToastPop 1.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   will-change: transform, opacity;
 }
 .smooth-drawer {
-  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .smooth-touch {
-  transition: transform 0.12s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.12s ease;
+  transition: transform 0.1s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.1s ease;
   touch-action: manipulation;
 }
 .smooth-touch:active {
-  transform: scale(0.97);
+  transform: scale(0.97) translateZ(0);
   opacity: 0.85;
 }
 .smooth-colors {
-  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .card-perf {
   contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 104px;
+}
+.list-card-perf {
+  contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 108px;
+}
+.row-perf {
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 52px;
 }
 
 .luxury-card {
@@ -708,12 +1018,206 @@
 
 .checklist-item {
   contain: layout style paint;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
 }
 .checklist-item:active {
   opacity: 0.92;
 }
 .status-btn {
-  @apply flex-1 py-3 px-4 rounded-2xl text-[11px] font-black tracking-tight transition-colors duration-150 active:scale-95 active:opacity-80 flex items-center justify-center gap-1.5 shadow-xs;
+  @apply flex-1 py-3 px-4 rounded-2xl text-xs font-bold tracking-tight transition-colors duration-150 active:scale-95 active:opacity-80 flex items-center justify-center gap-1.5 shadow-xs;
   touch-action: manipulation;
+}
+
+/* Clinical page / tab / collapsible / toast / inspector motion utilities */
+@keyframes clinicalViewEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes clinicalTabEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(14px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes clinicalToastIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -14px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+/* Directional horizontal slide-swap for desktop right inspector panel */
+@keyframes inspectorSlideInNext {
+  0% {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes inspectorSlideInPrev {
+  0% {
+    opacity: 0;
+    transform: translate3d(-20px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes inspectorSlideOutLeft {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-100%, 0, 0);
+  }
+}
+
+@keyframes inspectorSlideOutRight {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+@keyframes clinicalPopoverIn {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes clinicalShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.view-enter {
+  animation: clinicalViewEnter 280ms var(--ease-clinical) both;
+}
+
+.tab-content-enter {
+  animation: clinicalTabEnter 230ms var(--ease-clinical) both;
+}
+
+.toast-enter {
+  animation: clinicalToastIn 240ms var(--ease-clinical) both;
+}
+
+.popover-enter {
+  animation: clinicalPopoverIn 170ms var(--ease-clinical) both;
+}
+
+.inspector-in-next {
+  animation: inspectorSlideInNext 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.inspector-in-prev {
+  animation: inspectorSlideInPrev 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.inspector-out-left {
+  animation: inspectorSlideOutLeft 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.inspector-out-right {
+  animation: inspectorSlideOutRight 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.home-focus-card {
+  transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 280ms var(--ease-clinical), box-shadow 280ms var(--ease-clinical), border-color 220ms ease;
+  will-change: transform, opacity;
+}
+
+.collapsible-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows var(--motion-smooth) var(--ease-clinical), opacity var(--motion-base) var(--ease-clinical);
+}
+.collapsible-grid[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.collapsible-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.tap-press {
+  transition: transform var(--motion-fast) var(--ease-clinical), opacity var(--motion-fast) ease, background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
+  touch-action: manipulation;
+}
+.tap-press:active {
+  transform: scale(0.97) translateZ(0);
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(90deg, rgba(148, 163, 184, 0.14) 25%, rgba(148, 163, 184, 0.28) 50%, rgba(148, 163, 184, 0.14) 75%);
+  background-size: 200% 100%;
+  animation: clinicalShimmer 1.4s ease-in-out infinite;
+}
+
+/* Global print safety: repeat table headers and avoid splitting rows across pages */
+@media print {
+  thead {
+    display: table-header-group;
+  }
+  tr,
+  img {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
