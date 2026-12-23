@@ -2,17 +2,7 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import {
-  collection,
-  doc,
-  getDocs,
-  runTransaction,
-  query,
-  orderBy,
-  limit,
-} from 'firebase/firestore';
-import {
   adminDb,
-  serverDb,
   normalizeServerExpDateToIso,
   ROOT_DIR,
 } from '../lib/firebaseServer.ts';
@@ -312,59 +302,8 @@ const executeFirestoreDrugDispense = async (params: {
       if (adminErr instanceof InsufficientStockError) {
         throw adminErr;
       }
-      console.warn('[FHIR] Admin SDK Firestore unavailable in current env, trying Client SDK fallback:', adminErr?.message || adminErr);
+      console.warn('[FHIR] Admin SDK Firestore unavailable in current env:', adminErr?.message || adminErr);
     }
-  }
-
-  if (!serverDb) return result;
-
-  try {
-    const drugsColRef = collection(serverDb, 'wards', targetWardId, 'drugs');
-
-    const snap = await getDocs(drugsColRef);
-    const candidates: Array<{ id: string; data: any }> = [];
-    snap.forEach((d) => candidates.push({ id: d.id, data: d.data() }));
-
-    const matched = matchFhirDrugCandidate(candidates, params.medicationCode, params.medicationText);
-    if (!matched && params.strictStock) {
-      throw new InsufficientStockError(params.medicationText, 0, params.dispenseQty);
-    }
-
-    await runTransaction(serverDb, async (tx) => {
-      if (matched) {
-        const drugDocRef = doc(serverDb!, 'wards', targetWardId, 'drugs', matched.id);
-
-        const freshSnap = await tx.get(drugDocRef);
-        const drugData = freshSnap.exists() ? freshSnap.data() : matched.data;
-        const minStock = Number(drugData?.minStock ?? 3);
-        const parLevel = Number(drugData?.totalQty ?? Math.max(Number(drugData?.remaining ?? 10), minStock * 2, 10));
-
-        const deduction = applyFefoDeductionToDrugData(
-          drugData,
-          params.dispenseQty,
-          Boolean(params.strictStock),
-          nowIso
-        );
-
-        tx.update(drugDocRef, deduction.updatePatch);
-
-        result.matchedDrugId = matched.id;
-        result.matchedDrugName = drugData?.name || params.medicationText;
-        result.remainingAfter = deduction.remainingAfter;
-        result.parLevel = parLevel;
-        result.deductedLots = deduction.deductedLots;
-        result.isLowStock = minStock > 0 ? deduction.remainingAfter <= minStock : deduction.remainingAfter <= 3;
-      }
-
-      tx.set(doc(serverDb!, 'wards', targetWardId, 'audit_logs', safeLogId), buildAuditPayload());
-    });
-
-    result.firestoreSynced = true;
-  } catch (fsErr: any) {
-    if (fsErr instanceof InsufficientStockError) {
-      throw fsErr;
-    }
-    console.warn('[FHIR] Firestore sync skipped/fallback:', fsErr?.message || fsErr);
   }
 
   return result;
@@ -567,7 +506,6 @@ export function createFhirRouter(): express.Router {
     });
 
     const targetWardId = resolveWardIdForFhir(String(req.query?.channelId || req.query?.wardId || ''));
-    let loadedFromAdmin = false;
     if (adminDb) {
       try {
         const snap = await adminDb
@@ -577,30 +515,6 @@ export function createFhirRouter(): express.Router {
           .orderBy('timestamp', 'desc')
           .limit(50)
           .get();
-        snap.forEach((d) => {
-          const data = d.data();
-          if (
-            data?.action === 'FHIR_MEDICATION_DISPENSE' ||
-            data?.userId === 'HIS_FHIR_BRIDGE' ||
-            data?.userId === 'HOSXP_WEBHOOK'
-          ) {
-            mergedMap.set(d.id, { ...data, id: d.id });
-          }
-        });
-        loadedFromAdmin = true;
-      } catch {
-        // Fallback to client SDK below
-      }
-    }
-
-    if (!loadedFromAdmin && serverDb) {
-      try {
-        const q = query(
-          collection(serverDb, 'wards', targetWardId, 'audit_logs'),
-          orderBy('timestamp', 'desc'),
-          limit(50)
-        );
-        const snap = await getDocs(q);
         snap.forEach((d) => {
           const data = d.data();
           if (

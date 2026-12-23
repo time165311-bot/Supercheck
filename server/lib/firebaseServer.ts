@@ -5,14 +5,11 @@ import { GoogleGenAI } from '@google/genai';
 import { initializeApp as initializeAdminApp, getApps as getAdminApps, getApp as getAdminApp } from 'firebase-admin/app';
 import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
-import { initializeApp, getApps } from 'firebase/app';
-import { initializeFirestore } from 'firebase/firestore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const ROOT_DIR = path.resolve(__dirname, '../..');
 
-export let serverDb: ReturnType<typeof initializeFirestore> | null = null;
 export let adminDb: ReturnType<typeof getAdminFirestore> | null = null;
 export let adminAuth: ReturnType<typeof getAdminAuth> | null = null;
 export let serverDatabaseId = '(default)';
@@ -43,16 +40,6 @@ try {
       console.log(`[Server] Initialized Firebase Admin SDK for DB: ${serverDatabaseId}`);
     } catch (adminErr) {
       console.warn('[Server] Firebase Admin init warning:', adminErr);
-    }
-
-    if (fbConfig.apiKey) {
-      const fbApp = getApps().length === 0 ? initializeApp(fbConfig, 'server-sync') : getApps()[0];
-      serverDb = initializeFirestore(
-        fbApp,
-        { experimentalForceLongPolling: true },
-        serverDatabaseId
-      );
-      console.log(`[Server] Connected Firestore DB: ${serverDatabaseId}`);
     }
   }
 } catch (fbInitErr) {
