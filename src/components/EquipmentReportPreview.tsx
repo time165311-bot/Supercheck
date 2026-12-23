@@ -43,9 +43,29 @@ interface EquipmentPreviewRowProps {
 
 const cellBaseStyle: React.CSSProperties = {
   border: '1px solid #cbd5e1',
-  padding: '6px 4px',
+  padding: '4px 3px',
   verticalAlign: 'middle',
+  lineHeight: '1.25',
+  overflowWrap: 'anywhere',
+  wordBreak: 'break-word',
 };
+
+const EQUIPMENT_COL_WIDTHS = [
+  '3.5%',  // ลำดับ
+  '12.5%', // หมายเลขพัสดุ
+  '7.5%',  // รหัส SAP
+  '14.5%', // รายการ
+  '14.0%', // มาตรฐาน/สเปก
+  '5.8%',  // แหล่งเงิน
+  '5.7%',  // ว/ด/ป ได้มา
+  '4.3%',  // จำนวน
+  '3.7%',  // ภาษี%
+  '8.0%',  // ราคา (บาท)
+  '5.8%',  // สถานที่ตั้ง
+  '4.9%',  // ใช้งานได้
+  '4.9%',  // ใช้งานไม่ได้
+  '4.9%',  // ไม่พบรายการ
+] as const;
 
 const perfRowStyle: React.CSSProperties = {
   contentVisibility: 'auto',
@@ -62,11 +82,11 @@ const EquipmentPreviewRow = React.memo<EquipmentPreviewRowProps>(({ item, idx })
 
   return (
     <tr className="report-perf-row" style={perfRowStyle}>
-      <td style={{ ...cellBaseStyle, textAlign: 'center', fontWeight: 'bold' }}>{idx + 1}</td>
-      <td style={{ ...cellBaseStyle, textAlign: 'center', fontFamily: 'monospace', fontSize: '10px', whiteSpace: 'nowrap' }}>{item.code || '-'}</td>
-      <td style={{ ...cellBaseStyle, textAlign: 'center', fontFamily: 'monospace', fontSize: '10px', whiteSpace: 'nowrap' }}>{item.sap || '-'}</td>
-      <td style={{ ...cellBaseStyle, padding: '6px', textAlign: 'left', wordBreak: 'keep-all', fontWeight: 500 }}>
-        <div className="flex items-center gap-2">
+      <td style={{ ...cellBaseStyle, textAlign: 'center', fontWeight: 'bold', fontSize: '8.5px' }}>{idx + 1}</td>
+      <td style={{ ...cellBaseStyle, textAlign: 'center', fontFamily: 'monospace', fontSize: '7.5px', lineHeight: '1.2' }}>{item.code || '-'}</td>
+      <td style={{ ...cellBaseStyle, textAlign: 'center', fontFamily: 'monospace', fontSize: '8px' }}>{item.sap || '-'}</td>
+      <td style={{ ...cellBaseStyle, padding: '4px', textAlign: 'left', fontWeight: 500, fontSize: '8.5px' }}>
+        <div className="flex items-center gap-1.5 min-w-0">
           {itemImg && (
             <img
               src={itemImg}
@@ -74,22 +94,22 @@ const EquipmentPreviewRow = React.memo<EquipmentPreviewRowProps>(({ item, idx })
               loading="lazy"
               decoding="async"
               referrerPolicy="no-referrer"
-              className="w-8 h-8 max-w-[32px] max-h-[32px] rounded object-cover shrink-0 bg-slate-100"
+              className="w-7 h-7 max-w-[28px] max-h-[28px] rounded object-cover shrink-0 bg-slate-100"
             />
           )}
-          <span>{item.name}</span>
+          <span className="min-w-0" style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}>{item.name}</span>
         </div>
       </td>
-      <td style={{ ...cellBaseStyle, padding: '6px', textAlign: 'left', fontSize: '10px', color: '#4b5563' }}>{item.spec || '-'}</td>
-      <td style={{ ...cellBaseStyle, textAlign: 'center', fontSize: '10px' }}>{item.source || '-'}</td>
-      <td style={{ ...cellBaseStyle, textAlign: 'center', fontSize: '10px' }}>{formatAcquiredDate(item.date)}</td>
-      <td style={{ ...cellBaseStyle, textAlign: 'center', whiteSpace: 'nowrap' }}>{item.unitText || item.qty || '1'}</td>
-      <td style={{ ...cellBaseStyle, textAlign: 'center' }}>{item.tax || '7'}</td>
-      <td style={{ ...cellBaseStyle, padding: '6px', textAlign: 'right', fontWeight: 600, color: '#374151', whiteSpace: 'nowrap' }}>{formattedPrice}</td>
-      <td style={{ ...cellBaseStyle, padding: '6px', textAlign: 'left', fontSize: '10px' }}>{item.location || '-'}</td>
-      <td style={{ ...cellBaseStyle, textAlign: 'center', color: '#15803d', fontWeight: 'bold', fontSize: '14px' }}>{isUsable ? '✓' : ''}</td>
-      <td style={{ ...cellBaseStyle, textAlign: 'center', color: '#b91c1c', fontWeight: 'bold', fontSize: '14px' }}>{isUnusable ? '✓' : ''}</td>
-      <td style={{ ...cellBaseStyle, textAlign: 'center', color: '#b45309', fontWeight: 'bold', fontSize: '14px' }}>{isNotFound ? '✓' : ''}</td>
+      <td style={{ ...cellBaseStyle, padding: '4px', textAlign: 'left', fontSize: '8.5px', color: '#4b5563' }}>{item.spec || '-'}</td>
+      <td style={{ ...cellBaseStyle, textAlign: 'center', fontSize: '8px' }}>{item.source || '-'}</td>
+      <td style={{ ...cellBaseStyle, textAlign: 'center', fontSize: '8px' }}>{formatAcquiredDate(item.date)}</td>
+      <td style={{ ...cellBaseStyle, textAlign: 'center', fontSize: '8.5px' }}>{item.unitText || item.qty || '1'}</td>
+      <td style={{ ...cellBaseStyle, textAlign: 'center', fontSize: '8.5px' }}>{item.tax || '7'}</td>
+      <td style={{ ...cellBaseStyle, padding: '4px 3px', textAlign: 'right', fontWeight: 600, color: '#374151', fontSize: '8px' }}>{formattedPrice}</td>
+      <td style={{ ...cellBaseStyle, padding: '4px 3px', textAlign: 'center', fontSize: '8px' }}>{item.location || '-'}</td>
+      <td style={{ ...cellBaseStyle, textAlign: 'center', color: '#15803d', fontWeight: 'bold', fontSize: '12px' }}>{isUsable ? '✓' : ''}</td>
+      <td style={{ ...cellBaseStyle, textAlign: 'center', color: '#b91c1c', fontWeight: 'bold', fontSize: '12px' }}>{isUnusable ? '✓' : ''}</td>
+      <td style={{ ...cellBaseStyle, textAlign: 'center', color: '#b45309', fontWeight: 'bold', fontSize: '12px' }}>{isNotFound ? '✓' : ''}</td>
     </tr>
   );
 });
@@ -153,30 +173,35 @@ export const EquipmentReportPreview: React.FC<EquipmentReportPreviewProps> = Rea
       </div>
 
       {/* Lightweight Standard CSS Table (14 Columns with 3-tier Parcel Inspection Header) */}
-      <div className="rounded-lg border border-gray-300 w-full" style={{ width: '100%', boxSizing: 'border-box', overflow: 'hidden' }}>
-        <table className="w-full" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '9.5px', backgroundColor: '#fff', tableLayout: 'auto' }}>
+      <div className="rounded-lg border border-gray-300 w-full" style={{ width: '100%', boxSizing: 'border-box', overflowX: 'auto' }}>
+        <table className="w-full" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '8.5px', backgroundColor: '#fff', tableLayout: 'fixed' }}>
+          <colgroup>
+            {EQUIPMENT_COL_WIDTHS.map((w, i) => (
+              <col key={i} style={{ width: w }} />
+            ))}
+          </colgroup>
           <thead>
             <tr className="bg-slate-100 text-gray-800 font-bold">
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '28px', textAlign: 'center' }}>ลำดับ</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '68px', textAlign: 'center' }}>หมายเลขพัสดุ</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '62px', textAlign: 'center' }}>รหัส SAP</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 4px', textAlign: 'center' }}>รายการ</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 4px', textAlign: 'center' }}>มาตรฐาน/สเปก</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '50px', textAlign: 'center' }}>แหล่งเงิน</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '56px', textAlign: 'center' }}>ว/ด/ป ได้มา</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '40px', textAlign: 'center', whiteSpace: 'nowrap' }}>จำนวน</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '34px', textAlign: 'center' }}>ภาษี%</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 3px', width: '62px', textAlign: 'center' }}>ราคา (บาท)</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 3px', width: '58px', textAlign: 'center' }}>สถานที่ตั้ง</th>
-              <th colSpan={3} style={{ border: '1px solid #cbd5e1', padding: '4px 2px', textAlign: 'center' }}>ผลการตรวจสอบพัสดุ</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '4px 2px', textAlign: 'center', lineHeight: '1.2' }}>ลำดับ</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '4px 2px', textAlign: 'center', lineHeight: '1.2' }}>หมายเลขพัสดุ</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '4px 2px', textAlign: 'center', lineHeight: '1.2' }}>รหัส SAP</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '4px 3px', textAlign: 'center', lineHeight: '1.2' }}>รายการ</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '4px 3px', textAlign: 'center', lineHeight: '1.2' }}>มาตรฐาน/<br />สเปก</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '4px 2px', textAlign: 'center', lineHeight: '1.2' }}>แหล่งเงิน</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '4px 2px', textAlign: 'center', lineHeight: '1.2' }}>ว/ด/ป<br />ได้มา</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '4px 1px', textAlign: 'center', lineHeight: '1.2' }}>จำนวน</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '4px 1px', textAlign: 'center', lineHeight: '1.2' }}>ภาษี<br />%</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '4px 2px', textAlign: 'center', lineHeight: '1.2' }}>ราคา<br />(บาท)</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '4px 2px', textAlign: 'center', lineHeight: '1.2' }}>สถานที่<br />ตั้ง</th>
+              <th colSpan={3} style={{ border: '1px solid #cbd5e1', padding: '3px 2px', textAlign: 'center', lineHeight: '1.2' }}>ผลการตรวจสอบพัสดุ</th>
             </tr>
             <tr className="bg-slate-100 text-gray-800 font-bold">
-              <th colSpan={2} style={{ border: '1px solid #cbd5e1', padding: '3px 2px', textAlign: 'center' }}>พบรายการ</th>
-              <th rowSpan={2} style={{ border: '1px solid #cbd5e1', padding: '3px 2px', width: '40px', textAlign: 'center' }}>ไม่พบรายการ</th>
+              <th colSpan={2} style={{ border: '1px solid #cbd5e1', padding: '3px 1px', textAlign: 'center', fontSize: '8px', lineHeight: '1.15' }}>พบรายการ</th>
+              <th rowSpan={2} style={{ border: '1px solid #cbd5e1', padding: '3px 1px', textAlign: 'center', fontSize: '7.5px', lineHeight: '1.15' }}>ไม่พบ<br />รายการ</th>
             </tr>
             <tr className="bg-slate-100 text-gray-800 font-bold">
-              <th style={{ border: '1px solid #cbd5e1', padding: '3px 2px', width: '40px', textAlign: 'center' }}>ใช้งานได้</th>
-              <th style={{ border: '1px solid #cbd5e1', padding: '3px 2px', width: '40px', textAlign: 'center' }}>ใช้งานไม่ได้</th>
+              <th style={{ border: '1px solid #cbd5e1', padding: '3px 1px', textAlign: 'center', fontSize: '7.5px', lineHeight: '1.15' }}>ใช้งาน<br />ได้</th>
+              <th style={{ border: '1px solid #cbd5e1', padding: '3px 1px', textAlign: 'center', fontSize: '7.5px', lineHeight: '1.15' }}>ใช้งาน<br />ไม่ได้</th>
             </tr>
           </thead>
           <tbody className="text-gray-800">
@@ -262,6 +287,8 @@ export function generateEquipmentPrintHtml(
     ? rawPrintInspector
     : '....................................................';
 
+  const printColWidthsHtml = EQUIPMENT_COL_WIDTHS.map((w) => `<col style="width: ${w};" />`).join('');
+
   const rowsHtml = effectivePrintItems
     .map((item, idx) => {
       const { isUsable, isUnusable, isNotFound } = getEquipmentCheckStatus(item);
@@ -270,19 +297,19 @@ export function generateEquipmentPrintHtml(
       return `
         <tr>
           <td style="text-align: center; border: 1px solid #000;">${idx + 1}</td>
-          <td style="text-align: center; border: 1px solid #000; font-family: monospace; font-size: 9pt; white-space: nowrap;">${escapeHtml(item.code || '-')}</td>
-          <td style="text-align: center; border: 1px solid #000; font-family: monospace; font-size: 9pt; white-space: nowrap;">${escapeHtml(item.sap || '-')}</td>
-          <td style="text-align: left; border: 1px solid #000; padding-left: 5px;">${escapeHtml(item.name || '-')}</td>
-          <td style="text-align: left; border: 1px solid #000; padding-left: 5px; font-size: 9pt;">${escapeHtml(item.spec || '-')}</td>
-          <td style="text-align: center; border: 1px solid #000; font-size: 9pt;">${escapeHtml(item.source || '-')}</td>
-          <td style="text-align: center; border: 1px solid #000; font-size: 9pt;">${escapeHtml(formatAcquiredDate(item.date))}</td>
-          <td style="text-align: center; border: 1px solid #000; white-space: nowrap;">${escapeHtml(item.unitText || item.qty || '1')}</td>
+          <td style="text-align: center; border: 1px solid #000; font-family: monospace; font-size: 8.5pt; overflow-wrap: anywhere; word-break: break-word;">${escapeHtml(item.code || '-')}</td>
+          <td style="text-align: center; border: 1px solid #000; font-family: monospace; font-size: 8.5pt; overflow-wrap: anywhere; word-break: break-word;">${escapeHtml(item.sap || '-')}</td>
+          <td style="text-align: left; border: 1px solid #000; padding-left: 4px; overflow-wrap: anywhere; word-break: break-word;">${escapeHtml(item.name || '-')}</td>
+          <td style="text-align: left; border: 1px solid #000; padding-left: 4px; font-size: 9pt; overflow-wrap: anywhere; word-break: break-word;">${escapeHtml(item.spec || '-')}</td>
+          <td style="text-align: center; border: 1px solid #000; font-size: 8.5pt; overflow-wrap: anywhere; word-break: break-word;">${escapeHtml(item.source || '-')}</td>
+          <td style="text-align: center; border: 1px solid #000; font-size: 8.5pt;">${escapeHtml(formatAcquiredDate(item.date))}</td>
+          <td style="text-align: center; border: 1px solid #000; font-size: 9pt;">${escapeHtml(item.unitText || item.qty || '1')}</td>
           <td style="text-align: center; border: 1px solid #000;">${escapeHtml(item.tax || '7')}</td>
-          <td style="text-align: right; border: 1px solid #000; padding-right: 5px; font-weight: 500; white-space: nowrap;">${escapeHtml(printPrice)}</td>
-          <td style="text-align: left; border: 1px solid #000; padding-left: 5px; font-size: 9pt;">${escapeHtml(item.location || '-')}</td>
-          <td style="text-align: center; border: 1px solid #000; font-weight: bold; color: #15803d; font-size: 13pt;">${isUsable ? '✓' : ''}</td>
-          <td style="text-align: center; border: 1px solid #000; font-weight: bold; color: #b91c1c; font-size: 13pt;">${isUnusable ? '✓' : ''}</td>
-          <td style="text-align: center; border: 1px solid #000; font-weight: bold; color: #b45309; font-size: 13pt;">${isNotFound ? '✓' : ''}</td>
+          <td style="text-align: right; border: 1px solid #000; padding-right: 4px; font-weight: 500; font-size: 8.5pt; overflow-wrap: anywhere;">${escapeHtml(printPrice)}</td>
+          <td style="text-align: center; border: 1px solid #000; padding: 3px 2px; font-size: 8.5pt; overflow-wrap: anywhere; word-break: break-word;">${escapeHtml(item.location || '-')}</td>
+          <td style="text-align: center; border: 1px solid #000; font-weight: bold; color: #15803d; font-size: 12pt;">${isUsable ? '✓' : ''}</td>
+          <td style="text-align: center; border: 1px solid #000; font-weight: bold; color: #b91c1c; font-size: 12pt;">${isUnusable ? '✓' : ''}</td>
+          <td style="text-align: center; border: 1px solid #000; font-weight: bold; color: #b45309; font-size: 12pt;">${isNotFound ? '✓' : ''}</td>
         </tr>
       `;
     })
@@ -302,10 +329,10 @@ export function generateEquipmentPrintHtml(
           .title-area { text-align: center; margin-bottom: 8px; }
           .title-area h2 { margin: 0; font-size: 18pt; font-weight: bold; }
           .meta-header { display: flex; justify-content: space-between; align-items: center; font-size: 11pt; font-weight: 600; margin-bottom: 8px; }
-          table { width: 100%; border-collapse: collapse; font-size: 10.5pt; }
+          table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 9.5pt; }
           thead { display: table-header-group !important; }
           tr { page-break-inside: avoid !important; break-inside: avoid !important; }
-          th, td { border: 1px solid #000; padding: 5px 4px; vertical-align: middle; }
+          th, td { border: 1px solid #000; padding: 4px 3px; vertical-align: middle; line-height: 1.25; overflow-wrap: anywhere; word-break: break-word; }
           th { background-color: #f1f5f9; font-weight: bold; text-align: center; }
           .signature-grid { margin-top: 28px; display: flex; justify-content: space-around; align-items: flex-end; gap: 32px; page-break-inside: avoid !important; break-inside: avoid !important; font-size: 11pt; }
           .signature-col { flex: 1; text-align: center; }
@@ -327,28 +354,29 @@ export function generateEquipmentPrintHtml(
           </div>
         </div>
         <table>
+          <colgroup>${printColWidthsHtml}</colgroup>
           <thead>
             <tr>
-              <th rowspan="3" style="width: 36px;">ลำดับ</th>
-              <th rowspan="3" style="width: 92px;">หมายเลขพัสดุ</th>
-              <th rowspan="3" style="width: 84px;">รหัส SAP</th>
-              <th rowspan="3" style="min-width: 150px;">รายการ</th>
-              <th rowspan="3" style="min-width: 120px;">มาตรฐาน/สเปก</th>
-              <th rowspan="3" style="width: 74px;">แหล่งเงิน</th>
-              <th rowspan="3" style="width: 78px;">ว/ด/ป ได้มา</th>
-              <th rowspan="3" style="width: 68px; white-space: nowrap;">จำนวน</th>
-              <th rowspan="3" style="width: 48px;">ภาษี%</th>
-              <th rowspan="3" style="width: 84px;">ราคา (บาท)</th>
-              <th rowspan="3" style="width: 90px;">สถานที่ตั้ง</th>
+              <th rowspan="3">ลำดับ</th>
+              <th rowspan="3">หมายเลขพัสดุ</th>
+              <th rowspan="3">รหัส SAP</th>
+              <th rowspan="3">รายการ</th>
+              <th rowspan="3">มาตรฐาน/<br />สเปก</th>
+              <th rowspan="3">แหล่งเงิน</th>
+              <th rowspan="3">ว/ด/ป<br />ได้มา</th>
+              <th rowspan="3">จำนวน</th>
+              <th rowspan="3">ภาษี<br />%</th>
+              <th rowspan="3">ราคา<br />(บาท)</th>
+              <th rowspan="3">สถานที่<br />ตั้ง</th>
               <th colspan="3">ผลการตรวจสอบพัสดุ</th>
             </tr>
             <tr>
               <th colspan="2">พบรายการ</th>
-              <th rowspan="2" style="width: 54px;">ไม่พบรายการ</th>
+              <th rowspan="2" style="font-size: 8.5pt;">ไม่พบ<br />รายการ</th>
             </tr>
             <tr>
-              <th style="width: 54px;">ใช้งานได้</th>
-              <th style="width: 54px;">ใช้งานไม่ได้</th>
+              <th style="font-size: 8.5pt;">ใช้งาน<br />ได้</th>
+              <th style="font-size: 8.5pt;">ใช้งาน<br />ไม่ได้</th>
             </tr>
           </thead>
           <tbody>

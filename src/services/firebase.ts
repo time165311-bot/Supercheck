@@ -441,7 +441,8 @@ const EQUIPMENT_ALLOWED_KEYS = new Set([
   'location', 'img', 'no', 'exp', 'note', 'type', 'category', 'groupName', 'roomId',
   'barcode', 'serialNumber', 'subExps', 'subItemQuantities', 'checkType',
   'subItems', 'unitText', 'initialQtyText', 'channelId', 'wardId',
-  'orderNumber', 'orderNo', 'assetCode', 'sapCode', 'brandModel', 'status', 'statusNote', 'isMarked', 'updatedAt',
+  'orderNumber', 'orderNo', 'assetCode', 'sapCode', 'brandModel', 'status', 'statusNote', 'isMarked',
+  'readingUnit', 'readingMin', 'readingCount', 'readingDefault', 'updatedAt',
 ]);
 
 const DRUG_ALLOWED_KEYS = new Set([
@@ -504,6 +505,8 @@ const EQUIPMENT_STRING_LIMITS: Record<string, number> = {
   brandModel: 500,
   status: 100,
   statusNote: 500,
+  readingUnit: 30,
+  readingDefault: 200,
 };
 
 const DRUG_STRING_LIMITS: Record<string, number> = {
@@ -542,22 +545,25 @@ export function sanitizeEquipmentForFirestore(
     const val = (item as any)[key];
     if (val === undefined || typeof val === 'function') continue;
     if (key === 'isMarked') {
-      if (val === null) out.isMarked = null;
-      else out.isMarked = Boolean(val);
+      if (val !== null) out.isMarked = Boolean(val);
+    } else if (key === 'readingMin' || key === 'readingCount') {
+      if (val !== null && val !== '') {
+        const n = Number(val);
+        if (Number.isFinite(n)) out[key] = key === 'readingCount' ? Math.max(1, Math.min(12, Math.round(n))) : n;
+      }
     } else if (key === 'subItems') {
-      if (val === null) out.subItems = null;
-      else if (Array.isArray(val)) out.subItems = val.slice(0, 100).map((s) => String(s ?? '').slice(0, 200));
+      if (Array.isArray(val) && val.length > 0) {
+        out.subItems = val.slice(0, 100).map((s) => String(s ?? '').slice(0, 200));
+      }
     } else if (key === 'subItemQuantities') {
-      if (val === null) out.subItemQuantities = null;
-      else if (Array.isArray(val)) {
+      if (Array.isArray(val) && val.length > 0) {
         out.subItemQuantities = val.slice(0, 100).map((q) => {
           const n = Number(q);
           return Number.isFinite(n) ? n : 1;
         });
       }
     } else if (key === 'subExps') {
-      if (val === null) out.subExps = null;
-      else if (Array.isArray(val)) {
+      if (Array.isArray(val) && val.length > 0) {
         out.subExps = val.slice(0, 100).map((se) => {
           if (!se || typeof se !== 'object') return {};
           return {
@@ -569,12 +575,11 @@ export function sanitizeEquipmentForFirestore(
         });
       }
     } else if (key === 'img') {
-      if (val === null) out.img = null;
-      else if (typeof val === 'string') out.img = val.length <= 490000 ? val : '';
+      if (typeof val === 'string' && val.length > 0) {
+        out.img = val.length <= 490000 ? val : '';
+      }
     } else if (key in EQUIPMENT_STRING_LIMITS) {
-      if (val === null) {
-        out[key] = null;
-      } else if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+      if (val !== null && (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean')) {
         out[key] = String(val).slice(0, EQUIPMENT_STRING_LIMITS[key]);
       }
     }
@@ -1289,6 +1294,10 @@ async function commitWithWardBootstrapRetry(
     if (code !== 'permission-denied' && !msg.includes('Missing or insufficient permissions')) {
       throw err;
     }
+    // Refresh the Auth ID token once in case cached token claims (e.g. email_verified) went stale
+    if (auth.currentUser) {
+      await auth.currentUser.getIdToken(true).catch(() => {});
+    }
     verifiedServerWards.delete(resolved);
     cachedWardDocs.delete(resolved);
     const reinit = await ensureWardWorkspaceInitialized(resolved, undefined, { forceServer: true });
@@ -1305,6 +1314,10 @@ async function commitWithWardBootstrapRetry(
         ) {
           throw retryErr;
         }
+        console.warn(
+          `[firebase] Permission denied on ${resolved} even after token refresh & ward bootstrap check`,
+          { hasUser: Boolean(auth.currentUser), emailVerified: auth.currentUser?.emailVerified ?? null }
+        );
         // Ward doc already exists on server: do NOT overwrite existing data
         throw retryErr;
       }
@@ -1382,8 +1395,65 @@ export async function saveChannelEquipmentItemToFirebase(wardId: string, item: E
       }
     );
     return { ...itemWithOptimizedImg, id };
-  } catch (e) {
-    handleFirestoreError(e, OperationType.WRITE, path);
+  } catch (e: any) {
+    let errorToReport: unknown = e;
+    if (String(e?.code || '') === 'permission-denied' || String(e?.message || '').includes('Missing or insufficient permissions')) {
+      const extraKeys = Object.keys(cleanPayload).filter((k) => !EQUIPMENT_ALLOWED_KEYS.has(k));
+      const badStrings = Object.entries(EQUIPMENT_STRING_LIMITS)
+        .filter(([k, lim]) => cleanPayload[k] != null && (typeof cleanPayload[k] !== 'string' || cleanPayload[k].length > lim))
+        .map(([k]) => k);
+      const badTypes: string[] = [];
+      if (cleanPayload.updatedAt != null && (typeof cleanPayload.updatedAt !== 'string' || cleanPayload.updatedAt.length > 100)) badTypes.push('updatedAt');
+      if (cleanPayload.isMarked != null && typeof cleanPayload.isMarked !== 'boolean') badTypes.push('isMarked');
+      if (cleanPayload.readingMin != null && (typeof cleanPayload.readingMin !== 'number' || !Number.isFinite(cleanPayload.readingMin))) badTypes.push('readingMin');
+      if (cleanPayload.readingCount != null && (typeof cleanPayload.readingCount !== 'number' || !Number.isFinite(cleanPayload.readingCount))) badTypes.push('readingCount');
+      if (cleanPayload.subItems != null && (!Array.isArray(cleanPayload.subItems) || cleanPayload.subItems.length > 100)) badTypes.push('subItems');
+      if (cleanPayload.subItemQuantities != null && (!Array.isArray(cleanPayload.subItemQuantities) || cleanPayload.subItemQuantities.length > 100)) badTypes.push('subItemQuantities');
+      if (cleanPayload.subExps != null && (!Array.isArray(cleanPayload.subExps) || cleanPayload.subExps.length > 100)) badTypes.push('subExps');
+      if (cleanPayload.img != null && (typeof cleanPayload.img !== 'string' || cleanPayload.img.length > 500000)) badTypes.push('img');
+      if (typeof cleanPayload.wardId !== 'string' || cleanPayload.wardId.length > 140) badTypes.push('wardId');
+      let tokenVerified: boolean | null = null;
+      let wardExistsNow: string = 'unchecked';
+      let eqExistsNow: string = 'unchecked';
+      try {
+        if (auth.currentUser) {
+          const idTokenRes = await auth.currentUser.getIdTokenResult();
+          tokenVerified = Boolean(idTokenRes.claims?.email_verified);
+        }
+      } catch {
+        tokenVerified = null;
+      }
+      try {
+        const wSnap = await getDocFromServer(wardRef);
+        wardExistsNow = wSnap.exists() ? 'yes' : 'no';
+      } catch (wErr: any) {
+        wardExistsNow = `err:${String(wErr?.code || 'unknown')}`;
+      }
+      try {
+        const eSnap = await getDocFromServer(eqRef);
+        eqExistsNow = eSnap.exists() ? 'yes' : 'no';
+      } catch (eqErr: any) {
+        eqExistsNow = `err:${String(eqErr?.code || 'unknown')}`;
+      }
+      const diag = {
+        code: String(e?.code || ''),
+        idValid: isValidFirestoreDocId(cleanPayload.id),
+        wardValid: /^[a-zA-Z0-9_-]{2,140}$/.test(resolved),
+        wardMatch: cleanPayload.wardId === resolved,
+        wardExists: wardExistsNow,
+        eqExists: eqExistsNow,
+        tokenVerified,
+        nameLen: typeof cleanPayload.name === 'string' ? cleanPayload.name.length : -1,
+        extraKeys,
+        badStrings,
+        badTypes,
+        keys: Object.keys(cleanPayload),
+        imgLen: typeof cleanPayload.img === 'string' ? cleanPayload.img.length : 0,
+      };
+      console.warn('[firebase] equipment write rejected', { path, ...diag });
+      errorToReport = new Error(`${e instanceof Error ? e.message : String(e)} [diag:${JSON.stringify(diag)}]`);
+    }
+    handleFirestoreError(errorToReport, OperationType.WRITE, path);
     return null;
   }
 }

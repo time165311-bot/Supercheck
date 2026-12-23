@@ -871,7 +871,7 @@ export function createSystemRouter(): express.Router {
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), 40000);
     try {
       const gasRes = await fetch(validation.url.toString(), {
         method: 'POST',
@@ -901,9 +901,10 @@ export function createSystemRouter(): express.Router {
       }
 
       if (!gasRes.ok) {
+        const snippet = bodyText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180);
         return res.status(502).json({
           success: false,
-          message: `ส่งข้อมูลเข้า Google Sheet ไม่สำเร็จ (HTTP ${gasRes.status})`,
+          message: `ส่งข้อมูลเข้า Google Sheet ไม่สำเร็จ (HTTP ${gasRes.status})${snippet ? `: ${snippet}` : ''}`,
         });
       }
 
@@ -912,9 +913,12 @@ export function createSystemRouter(): express.Router {
         try {
           const json = JSON.parse(trimmed);
           if (json?.status === 'error' || json?.ok === false || json?.success === false) {
+            const detail =
+              String(json?.message || json?.error || json?.msg || json?.detail || '').trim() ||
+              trimmed.slice(0, 220);
             return res.status(502).json({
               success: false,
-              message: json?.message || 'Google Apps Script ตอบกลับสถานะผิดพลาด',
+              message: detail || 'Google Apps Script ตอบกลับสถานะผิดพลาด',
             });
           }
           return res.status(200).json({
@@ -926,6 +930,27 @@ export function createSystemRouter(): express.Router {
         }
       }
 
+      // Detect Google Apps Script HTML error responses returned with HTTP 200
+      if (
+        bodyLower.includes('exceeded maximum execution time') ||
+        bodyLower.includes('script function not found') ||
+        bodyLower.includes('sorry, unable to open the file') ||
+        bodyLower.includes('error-message') ||
+        (trimmed.startsWith('<!DOCTYPE html') && bodyLower.includes('exception:'))
+      ) {
+        const plainError = bodyText
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 220);
+        return res.status(502).json({
+          success: false,
+          message: `ส่งข้อมูลเข้า Google Sheet ไม่สำเร็จ: ${plainError || 'สคริปต์ Google Apps Script เกิดข้อผิดพลาด'}`,
+        });
+      }
+
       return res.status(200).json({
         success: true,
         message: 'ส่งข้อมูลรายงานเข้า Google Sheet เรียบร้อยแล้ว',
@@ -933,7 +958,7 @@ export function createSystemRouter(): express.Router {
     } catch (err: any) {
       const msg =
         err?.name === 'AbortError'
-          ? 'ส่งข้อมูลเข้า Google Sheet ไม่สำเร็จ: หมดเวลาการเชื่อมต่อ'
+          ? 'ส่งข้อมูลเข้า Google Sheet ไม่สำเร็จ: หมดเวลาการเชื่อมต่อ (เกิน 40 วินาที)'
           : `ส่งข้อมูลเข้า Google Sheet ไม่สำเร็จ: ${err?.message || 'Network error'}`;
       return res.status(502).json({ success: false, message: msg });
     } finally {

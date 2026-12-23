@@ -145,6 +145,7 @@ import {
   saveChannelDrugItemToFirebase,
   saveChannelBatchDrugsToFirebase,
   saveChannelDataToFirebase,
+  saveWardWorkspacePatchToFirebase,
   clearChannelDrugsInFirebase,
   saveWardMemberRole,
   saveInspectionToFirebase,
@@ -520,17 +521,16 @@ export default function App() {
       if (channelId !== activeChannelId) {
         setStored(getChannelWeekDatesKey(channelId), nextWeekDates);
       }
+      if (isDefaultWard(channelId)) {
+        setStored(STORAGE_KEYS.EMER_WEEK_DATES, nextWeekDates);
+      }
       updateChannelData((prev) => ({
         emergencyWeekDates: { ...(prev.emergencyWeekDates || {}), [category]: dates },
       }));
-      const nextDbPayload = {
-        lists: prevData.lists,
-        globalChecks: prevData.globalChecks || {},
+      // Patch ONLY emergencyWeekDates so we never overwrite concurrent globalChecks updates (e.g. pass_5_weeks)
+      void saveWardWorkspacePatchToFirebase(channelId, {
         emergencyWeekDates: nextWeekDates,
-        deletedItemIds: prevData.deletedItemIds || [],
-      };
-      setStored(getChannelDbKey(channelId), nextDbPayload);
-      void saveChannelDataToFirebase(channelId, nextDbPayload).catch((err) => {
+      }).catch((err) => {
         console.warn('handleWeekDatesChange cloud sync error:', err);
       });
     },
@@ -1941,6 +1941,10 @@ export default function App() {
       subItems?: string[];
       subItemQuantities?: number[];
       subExps?: Array<{ label?: string; exp?: string; qty?: number; hasNoExp?: boolean }>;
+      readingUnit?: string;
+      readingMin?: number;
+      readingCount?: number;
+      readingDefault?: string;
     }
   ) => {
     if (!canEditStructure) {
@@ -1976,6 +1980,10 @@ export default function App() {
       ...(newItem.subItems && newItem.subItems.length > 0 ? { subItems: newItem.subItems } : {}),
       ...(newItem.subItemQuantities && newItem.subItemQuantities.length > 0 ? { subItemQuantities: newItem.subItemQuantities } : {}),
       ...(newItem.subExps && newItem.subExps.length > 0 ? { subExps: newItem.subExps } : {}),
+      ...(newItem.readingUnit ? { readingUnit: newItem.readingUnit } : {}),
+      ...(newItem.readingMin !== undefined && newItem.readingMin !== null ? { readingMin: newItem.readingMin } : {}),
+      ...(newItem.readingCount !== undefined && newItem.readingCount !== null ? { readingCount: newItem.readingCount } : {}),
+      ...(newItem.readingDefault !== undefined && newItem.readingDefault !== null ? { readingDefault: newItem.readingDefault } : {}),
     };
 
     const persistedTombstones = removeDeletedItemIds(
@@ -2041,6 +2049,10 @@ export default function App() {
       subItems?: string[];
       subItemQuantities?: number[];
       subExps?: Array<{ label?: string; exp?: string; qty?: number; hasNoExp?: boolean }>;
+      readingUnit?: string;
+      readingMin?: number;
+      readingCount?: number;
+      readingDefault?: string;
     }
   ) => {
     if (!canEditStructure) {
@@ -4098,11 +4110,14 @@ export default function App() {
         ) {
           return;
         }
-        const itemKey = (it.id && String(it.id).trim()) || `bag_${groupName}_${idx}`;
+        const rawId = it.id ? String(it.id).trim() : '';
+        const encodedFallbackKey = `bag_${groupName}_${encodeURIComponent(String(it.name || '').trim())}`;
+        const itemKey = rawId || encodedFallbackKey;
+        const legacyIdxKey = `bag_${groupName}_${idx}`;
         if (seenKeys.has(itemKey)) return;
         seenKeys.add(itemKey);
 
-        const st = bagChecks[itemKey];
+        const st = bagChecks[itemKey] || bagChecks[encodedFallbackKey] || bagChecks[legacyIdxKey];
         const cleanWeekVals: { [w: number]: string } = {};
         if (st?.weekVals) {
           Object.entries(st.weekVals).forEach(([wk, v]) => {
@@ -4132,6 +4147,10 @@ export default function App() {
           weekVals: cleanWeekVals,
           checkType: it.checkType,
           subItems: it.subItems,
+          readingUnit: it.readingUnit,
+          readingMin: it.readingMin,
+          readingCount: it.readingCount,
+          readingDefault: it.readingDefault,
         };
         if (it.subItemQuantities && it.subItemQuantities.length > 0) {
           rowObj.subItemQuantities = it.subItemQuantities;
@@ -4164,11 +4183,14 @@ export default function App() {
         ) {
           return;
         }
-        const itemKey = (it.id && String(it.id).trim()) || `cart_${groupName}_${idx}`;
+        const rawId = it.id ? String(it.id).trim() : '';
+        const encodedFallbackKey = `cart_${groupName}_${encodeURIComponent(String(it.name || '').trim())}`;
+        const itemKey = rawId || encodedFallbackKey;
+        const legacyIdxKey = `cart_${groupName}_${idx}`;
         if (seenKeys.has(itemKey)) return;
         seenKeys.add(itemKey);
 
-        const st = cartChecks[itemKey];
+        const st = cartChecks[itemKey] || cartChecks[encodedFallbackKey] || cartChecks[legacyIdxKey];
         const cleanWeekVals: { [w: number]: string } = {};
         if (st?.weekVals) {
           Object.entries(st.weekVals).forEach(([wk, v]) => {
@@ -4198,6 +4220,10 @@ export default function App() {
           weekVals: cleanWeekVals,
           checkType: it.checkType,
           subItems: it.subItems,
+          readingUnit: it.readingUnit,
+          readingMin: it.readingMin,
+          readingCount: it.readingCount,
+          readingDefault: it.readingDefault,
         };
         if (it.subItemQuantities && it.subItemQuantities.length > 0) {
           rowObj.subItemQuantities = it.subItemQuantities;

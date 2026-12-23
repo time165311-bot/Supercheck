@@ -407,15 +407,117 @@ export function getItemSubItemsInfo(item: EquipmentItem): ItemSubItemsResult {
  * - O2 tank: "2000, 2000" (PSI)
  * - Single item: "1" (or its target single quantity)
  */
-export function getRealTargetCheckValue(item: EquipmentItem): string {
-  const name = (item.name || '').toLowerCase();
+export interface ItemReadingConfig {
+  unit: string;
+  min: number | null;
+  count: number;
+  defaultVal: string;
+}
 
-  // O2 tank special case: full pressure 2000 PSI per tank
-  if (
-    (name.includes('o2') || name.includes('oxygen') || name.includes('ออกซิเจน')) &&
-    (name.includes('tank') || name.includes('ถัง'))
-  ) {
-    return '2000, 2000';
+export function isO2TankItem(item?: Pick<EquipmentItem, 'name'> | null): boolean {
+  const rawName = String(item?.name || '');
+  const lowerName = rawName.toLowerCase();
+  const isO2 = lowerName.includes('o2') || lowerName.includes('oxygen') || rawName.includes('ออกซิเจน');
+  const isTank = lowerName.includes('tank') || rawName.includes('ถัง');
+  const isAccessory =
+    lowerName.includes('cannula') ||
+    lowerName.includes('mask') ||
+    rawName.includes('หน้ากาก') ||
+    rawName.includes('สาย');
+  return isO2 && isTank && !isAccessory;
+}
+
+/**
+ * Returns custom numeric/unit reading configuration for items like O2 tank (PSI),
+ * temperature monitors (°C), vacuum gauges (mmHg), or battery %.
+ * Prefers explicit item.readingUnit / readingMin / readingCount / readingDefault fields,
+ * falling back to standard O2 tank defaults (2 tanks, psi, min 500).
+ */
+export function getItemReadingConfig(item?: EquipmentItem | null): ItemReadingConfig | null {
+  if (!item) return null;
+  const explicitUnit = typeof item.readingUnit === 'string' ? item.readingUnit.trim() : '';
+
+  if (explicitUnit) {
+    const rawCount = Number(item.readingCount);
+    const count = Number.isFinite(rawCount) && rawCount >= 1 ? Math.min(12, Math.round(rawCount)) : (isO2TankItem(item) ? 2 : 1);
+    const rawMin = item.readingMin !== undefined && item.readingMin !== null && String(item.readingMin) !== ''
+      ? Number(item.readingMin)
+      : NaN;
+    const min = Number.isFinite(rawMin) ? rawMin : null;
+    const explicitDefault = typeof item.readingDefault === 'string' ? item.readingDefault.trim() : '';
+    const defaultVal =
+      explicitDefault ||
+      (isO2TankItem(item) ? Array(count).fill('2000').join(', ') : '');
+    return { unit: explicitUnit, min, count, defaultVal };
+  }
+
+  if (isO2TankItem(item)) {
+    const qtyNum = parseInt(String(item.qty || '').replace(/\D/g, ''), 10);
+    const count = Number.isFinite(qtyNum) && qtyNum >= 1 && qtyNum <= 12 ? qtyNum : 2;
+    const specMatch = String(item.spec || '').match(/(\d{3,4}(?:\s*,\s*\d{3,4})+)/);
+    const defaultVal = specMatch
+      ? specMatch[1].split(',').map((s) => s.trim()).join(', ')
+      : Array(count).fill('2000').join(', ');
+    return { unit: 'psi', min: 500, count, defaultVal };
+  }
+
+  return null;
+}
+
+/**
+ * Formats reading values cleanly with unit without duplicating existing unit text.
+ * e.g. ("1450, 1700", { unit: "psi" }) -> "1450 psi, 1700 psi"
+ */
+export function formatReadingDisplay(rawVal: string, cfg: ItemReadingConfig | null, multiline = false): string {
+  const s = String(rawVal || '').trim();
+  if (!s || s === '-' || s === '✗' || s === '?' || !cfg?.unit) return s;
+  const unitLower = cfg.unit.toLowerCase();
+  const unitEscaped = cfg.unit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const unitRegex = new RegExp(`\\s*${unitEscaped}$`, 'i');
+  const parts = s
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => {
+      const stripped = p.replace(unitRegex, '').trim();
+      if (!stripped) return '';
+      if (stripped.toLowerCase().includes(unitLower)) return stripped;
+      return `${stripped} ${cfg.unit}`;
+    })
+    .filter(Boolean);
+  if (parts.length === 0) return s;
+  return multiline ? parts.join(',\n') : parts.join(', ');
+}
+
+/**
+ * Checks each comma-separated numeric reading individually against cfg.min.
+ * Fixes the bug where "400 psi, 1700 psi" stripped to 4001700 and missed the low reading.
+ */
+export function isReadingBelowMin(rawVal: string, cfg: ItemReadingConfig | null): boolean {
+  if (!cfg || cfg.min === null || !Number.isFinite(cfg.min)) return false;
+  const s = String(rawVal || '').trim();
+  if (!s || s === '-' || s === '✗' || s === '?') return false;
+  const nums = s
+    .split(',')
+    .map((part) => {
+      const match = part.match(/-?\d+(?:\.\d+)?/);
+      return match ? parseFloat(match[0]) : NaN;
+    })
+    .filter((n) => Number.isFinite(n));
+  return nums.some((n) => n < (cfg.min as number));
+}
+
+export function getDefaultCriteriaText(cfg: ItemReadingConfig | null): string {
+  if (!cfg || cfg.min === null || !Number.isFinite(cfg.min)) return '';
+  const prefix = cfg.unit.toLowerCase() === 'psi' ? 'แรงดัน ' : '';
+  return `${prefix}≥ ${cfg.min} ${cfg.unit}`;
+}
+
+export function getRealTargetCheckValue(item: EquipmentItem): string {
+  const readingCfg = getItemReadingConfig(item);
+  if (readingCfg) {
+    if (readingCfg.defaultVal) return readingCfg.defaultVal;
+    if (isO2TankItem(item)) return Array(readingCfg.count).fill('2000').join(', ');
   }
 
   const classification = getItemQuantityClassification(item);

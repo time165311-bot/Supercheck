@@ -42,8 +42,12 @@ import { EquipmentReportPreview, generateEquipmentPrintHtml } from './EquipmentR
 import {
   extractQuantityNumbers,
   formatDrugReportNoteLines,
+  formatReadingDisplay,
+  getDefaultCriteriaText,
   getItemQuantityClassification,
+  getItemReadingConfig,
   getRealTargetCheckValue,
+  isO2TankItem,
   sanitizeItemName,
   sortItemsNaturally
 } from '../utils/itemUtils';
@@ -74,6 +78,10 @@ export interface OfficialReportItemRow {
   unitText?: string;
   checkType?: 'single' | 'sub_items';
   subItems?: string[];
+  readingUnit?: string;
+  readingMin?: number;
+  readingCount?: number;
+  readingDefault?: string;
 }
 
 export interface OfficialReportModalProps {
@@ -972,7 +980,9 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       return customHospital;
     }
     if (activeChannel && !activeChannel.isDefault) {
-      return `คลินิกวิสัญญี (${activeChannel.name})`;
+      return activeChannel.name.includes('(')
+        ? `คลินิกวิสัญญี · ${activeChannel.name}`
+        : `คลินิกวิสัญญี (${activeChannel.name})`;
     }
     const raw = String(displayTitle || customHospital || 'คลินิกงานบริการผู้ป่วยในวิสัญญี')
       .replace(/\s*\(ภาพรวมทุกห้อง\)/g, '')
@@ -997,7 +1007,12 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       yearVal = res.year;
     }
     
-    const chanTag = activeChannel && !activeChannel.isDefault ? ` (${activeChannel.name})` : '';
+    const chanTag =
+      activeChannel && !activeChannel.isDefault
+        ? activeChannel.name.includes('(')
+          ? ` · ${activeChannel.name}`
+          : ` (${activeChannel.name})`
+        : '';
     if (selectedCategory === 'eq') return `ทะเบียนรายการครุภัณฑ์และอุปกรณ์${chanTag}`;
     if (selectedCategory === 'bag') return `ตารางตรวจเช็คกระเป๋า Emergency${chanTag} ประจำเดือน ${monthVal} พ.ศ. ${yearVal}`;
     if (selectedCategory === 'cart') return `ตารางตรวจเช็ครถ Emergency${chanTag} ประจำเดือน ${monthVal} พ.ศ. ${yearVal}`;
@@ -1091,7 +1106,9 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           agencyName={cleanClinicName}
           weekItemValues={memoizedWeekItemValues}
           weekDates={selectedRecord ? selectedRecord.weekDates : weekDates}
+          onWeekDatesChange={setWeekDates}
           activeWeek={activeWeek}
+          onActiveWeekChange={setActiveWeek}
           currentUser={resolvedPreviewUser}
           isBlankForm={isBlankForm}
           expiryAlertDays={wardAppRules?.expiryAlertDays || 90}
@@ -1432,9 +1449,8 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
             const isOk = item.res ? item.res.includes('ใช้งานได้') : false;
             const isBad = item.res ? item.res.includes('ไม่ได้') || item.res.includes('ชำรุด') : false;
             const isMiss = item.res ? item.res.includes('ไม่พบ') : false;
-            const isO2Tank = (item.name?.toLowerCase().includes('tank') || item.name?.includes('ถัง')) &&
-              (item.name?.toLowerCase().includes('o2') || item.name?.toLowerCase().includes('oxygen') || item.name?.includes('ออกซิเจน')) &&
-              !(item.name?.toLowerCase().includes('cannula') || item.name?.toLowerCase().includes('mask') || item.name?.includes('หน้ากาก') || item.name?.includes('สาย'));
+            const isO2Tank = isO2TankItem(item as any);
+            const readingCfg = getItemReadingConfig(item as any);
 
             const resolvedWeekVals: { [w: number]: string } = {};
             weeksList.forEach((w) => {
@@ -1455,7 +1471,10 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 if (item.val && item.val !== '✓') {
                   displayVal = String(item.val);
                 } else if (isOk) {
-                  if (classification.isType1) {
+                  if (readingCfg) {
+                    const targetVal = getRealTargetCheckValue(item as any);
+                    displayVal = String(targetVal || realCheckVal || item.qty || '1');
+                  } else if (classification.isType1) {
                     displayVal = String(classification.totalQty);
                   } else if (item.subItemQuantities && item.subItemQuantities.length > 1) {
                     displayVal = item.subItemQuantities.join(', ');
@@ -1471,7 +1490,9 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
               }
 
               if (!isBlankForm && displayVal !== '' && displayVal !== '-' && displayVal !== '✗' && displayVal !== '?') {
-                if (classification.isType2) {
+                if (readingCfg) {
+                  displayVal = formatReadingDisplay(displayVal, readingCfg, false);
+                } else if (classification.isType2) {
                   const parts = displayVal.split(',').map((p) => p.trim());
                   if (parts.length > 0 && parts.every((p) => p === '1' || p === '✓')) {
                     displayVal = classification.subQuantities.join(', ');
@@ -1484,9 +1505,6 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                   } else if ((displayVal === '1' || displayVal === '✓') && isOk) {
                     displayVal = String(classification.totalQty);
                   }
-                }
-                if (isO2Tank && !displayVal.toLowerCase().includes('psi')) {
-                  displayVal = displayVal.split(',').map((p) => p.trim() + ' psi').join(', ');
                 }
               }
 
@@ -1507,18 +1525,29 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 })
                 .join(', ');
             }
-            const parsedExps = parseSubExpItems(expStr, expiryAlertDays);
+            const trimmedExp = String(expStr || '').trim();
+            const isExpEmptyOrDash = !trimmedExp || trimmedExp === '-' || trimmedExp.toLowerCase() === 'no exp' || trimmedExp === 'null' || trimmedExp === 'undefined';
+            const hasDateLikeExp = /\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/.test(trimmedExp);
+            const customCriteriaText =
+              !isExpEmptyOrDash && !hasDateLikeExp && (Boolean(readingCfg) || isO2Tank || /[≥≤<>]/.test(trimmedExp))
+                ? trimmedExp
+                : isExpEmptyOrDash && isO2Tank
+                ? (getDefaultCriteriaText(readingCfg) || 'แรงดัน ≥ 500 psi')
+                : '';
+            const isCustomCriteria = Boolean(customCriteriaText);
+
+            const parsedExps = isCustomCriteria ? [] : parseSubExpItems(expStr, expiryAlertDays);
             const expText = isBlankForm
               ? '........................'
-              : isO2Tank
-              ? 'แรงดัน ≥ 500 psi'
+              : isCustomCriteria
+              ? customCriteriaText
               : parsedExps.length > 0
               ? parsedExps.map((sub) => (sub.label ? `${sub.label}: ${sub.formattedDate}` : sub.formattedDate)).join('\n')
               : (formatAnyExpDisplayBE(expStr) || expStr || '-');
-            const expRedLines = !isBlankForm && !isO2Tank
+            const expRedLines = !isBlankForm && !isCustomCriteria && !isO2Tank
               ? parsedExps.map((sub, sIdx) => (sub.isRed ? sIdx : -1)).filter((sIdx) => sIdx >= 0)
               : [];
-            const expHasRed = !isBlankForm && !isO2Tank && expRedLines.length > 0;
+            const expHasRed = !isBlankForm && !isCustomCriteria && !isO2Tank && expRedLines.length > 0;
 
             sortedRows.push({
               name: `${idx + 1}. ${sanitizeItemName(item.name)}`,
@@ -1805,7 +1834,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 : 'bg-blue-50 border-blue-200 text-blue-800 dark:bg-[#1e2636] dark:border-blue-500/35 dark:text-[#a8c7fa]'
             }`}
           >
-            <span className="truncate">{feedback.message}</span>
+            <span className="whitespace-normal break-words leading-snug">{feedback.message}</span>
             <button
               type="button"
               onClick={() => setFeedback(null)}

@@ -14,7 +14,17 @@ import { getMonthAndYearThai } from './DrugInventoryReportPreview';
 import { Calendar, User as UserIcon } from 'lucide-react';
 import { User } from '../types';
 import { getWednesdaysInfoForMonth } from '../utils/wednesdayUtils';
-import { getItemQuantityClassification, getRealTargetCheckValue, sanitizeItemName, sortItemsNaturally } from '../utils/itemUtils';
+import {
+  formatReadingDisplay,
+  getDefaultCriteriaText,
+  getItemQuantityClassification,
+  getItemReadingConfig,
+  getRealTargetCheckValue,
+  isO2TankItem,
+  isReadingBelowMin,
+  sanitizeItemName,
+  sortItemsNaturally,
+} from '../utils/itemUtils';
 import { escapeHtml } from '../utils/safeUtils';
 
 export function getWeekOfMonth(dateStr?: string): number {
@@ -130,7 +140,18 @@ const EmergencyPreviewItemRow = React.memo<EmergencyPreviewItemRowProps>(({
       .join(', ');
   }
 
+  const isO2Tank = isO2TankItem(item as any);
+  const readingCfg = getItemReadingConfig(item as any);
   const realCheckVal = formatRealQuantity(item.qty, item.name, item.spec, item.exp, (item as any).subItemQuantities);
+  const trimmedExp = String(expStr || '').trim();
+  const isExpEmptyOrDash = !trimmedExp || trimmedExp === '-' || trimmedExp.toLowerCase() === 'no exp' || trimmedExp === 'null' || trimmedExp === 'undefined';
+  const hasDateLikeExp = /\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/.test(trimmedExp);
+  const customCriteriaText =
+    !isExpEmptyOrDash && !hasDateLikeExp && (Boolean(readingCfg) || isO2Tank || /[≥≤<>]/.test(trimmedExp))
+      ? trimmedExp
+      : isExpEmptyOrDash && isO2Tank
+      ? (getDefaultCriteriaText(readingCfg) || 'แรงดัน ≥ 500 psi')
+      : '';
 
   return (
     <tr className="report-perf-row" style={{ contentVisibility: 'auto', containIntrinsicSize: '40px' }}>
@@ -141,8 +162,16 @@ const EmergencyPreviewItemRow = React.memo<EmergencyPreviewItemRowProps>(({
         {idx + 1}. {sanitizeItemName(item.name || '-')}
       </td>
       <td
-        className="border border-slate-300 nowrap font-bold text-center"
-        style={{ textAlign: 'center', whiteSpace: 'nowrap', lineHeight: '1.4', padding: '6px 4px' }}
+        className="border border-slate-300 font-bold text-center"
+        style={{
+          textAlign: 'center',
+          whiteSpace: 'normal',
+          overflowWrap: 'anywhere',
+          wordBreak: 'break-word',
+          lineHeight: '1.2',
+          padding: '5px 3px',
+          fontSize: '10px',
+        }}
       >
         {(item as any).initialQtyText || (item as any).unitText || (item.qty && String(item.qty).trim() ? String(item.qty).trim() : '1')}
       </td>
@@ -164,7 +193,10 @@ const EmergencyPreviewItemRow = React.memo<EmergencyPreviewItemRowProps>(({
           if (item.val && item.val !== '✓') {
             displayVal = String(item.val);
           } else if (isOk) {
-            if (classification.isType1) {
+            if (readingCfg) {
+              const targetVal = getRealTargetCheckValue(item as any);
+              displayVal = String(targetVal || realCheckVal || item.qty || '1');
+            } else if (classification.isType1) {
               displayVal = String(classification.totalQty);
             } else if (item.subItemQuantities && item.subItemQuantities.length > 1) {
               displayVal = item.subItemQuantities.join(', ');
@@ -182,7 +214,9 @@ const EmergencyPreviewItemRow = React.memo<EmergencyPreviewItemRowProps>(({
         }
 
         if (!isBlankForm && displayVal !== '' && displayVal !== '-' && displayVal !== '✗' && displayVal !== '?') {
-          if (classification.isType2) {
+          if (readingCfg) {
+            displayVal = formatReadingDisplay(displayVal, readingCfg, true);
+          } else if (classification.isType2) {
             const parts = displayVal.split(',').map((p) => p.trim());
             const isGeneric = parts.length > 0 && parts.every((p) => p === '1' || p === '✓');
             if (isGeneric) {
@@ -197,38 +231,68 @@ const EmergencyPreviewItemRow = React.memo<EmergencyPreviewItemRowProps>(({
               displayVal = String(classification.totalQty);
             }
           }
-
-          const isO2Tank = (item.name?.toLowerCase().includes('tank') || item.name?.includes('ถัง')) &&
-            (item.name?.toLowerCase().includes('o2') || item.name?.toLowerCase().includes('oxygen') || item.name?.includes('ออกซิเจน'));
-
-          if (isO2Tank) {
-            displayVal = displayVal.split(',').map(p => p.trim() + ' psi').join(', ');
-          }
         }
 
-        const isValBad = displayVal === '✗' || displayVal.toLowerCase() === 'fail' || (displayVal.toLowerCase().includes('psi') && parseInt(displayVal.replace(/\D/g, ''), 10) < 500);
+        const isValBad =
+          displayVal === '✗' ||
+          displayVal.toLowerCase() === 'fail' ||
+          isReadingBelowMin(displayVal, readingCfg);
         const isValEmpty = displayVal === '' || displayVal === '-';
+        const useMultilineInput =
+          !isValEmpty &&
+          (displayVal.includes('\n') || (Boolean(readingCfg) && (readingCfg!.count > 1 || displayVal.length >= 9)));
 
         return (
           <td
             key={w}
             className="border border-slate-300 p-0 text-center align-middle"
-            style={{ textAlign: 'center' }}
+            style={{ textAlign: 'center', whiteSpace: 'normal', lineHeight: 1.2 }}
           >
             {isBlankForm ? (
               <div className="h-7"></div>
+            ) : useMultilineInput ? (
+              <textarea
+                rows={Math.min(12, Math.max(2, displayVal.split('\n').length))}
+                value={displayVal}
+                placeholder="-"
+                onChange={(e) => {
+                  const normalized = e.target.value.replace(/\n+/g, ' ').replace(/\s+,/g, ',');
+                  onCellValChange(itemKey, w, normalized);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }}
+                className={`w-full text-center bg-transparent border-0 focus:ring-1 focus:ring-blue-500 rounded px-0.5 py-1 outline-none font-bold resize-none overflow-hidden leading-tight ${
+                  isValBad ? 'text-rose-700 text-[9.5px]' : 'text-black text-[9.5px]'
+                }`}
+                style={{
+                  color: isValBad ? '#be123c' : '#000000',
+                  whiteSpace: 'normal',
+                  lineHeight: 1.2,
+                  minHeight: '28px',
+                  display: 'block',
+                }}
+                title={`สัปดาห์ที่ ${w}`}
+              />
             ) : (
               <input
                 type="text"
                 value={isValEmpty ? '' : displayVal}
                 placeholder="-"
                 onChange={(e) => onCellValChange(itemKey, w, e.target.value)}
-                className={`w-full h-7 text-center bg-transparent border-0 focus:ring-1 focus:ring-blue-500 rounded text-[11px] px-0.5 outline-none font-bold ${
-                  isValBad
-                    ? 'text-rose-700 text-xs font-bold'
+                className={`w-full h-7 text-center bg-transparent border-0 focus:ring-1 focus:ring-blue-500 rounded px-0.5 outline-none font-bold ${
+                  displayVal.length >= 12
+                    ? 'text-[9px] tracking-tighter'
+                    : displayVal.length >= 9
+                    ? 'text-[9.5px] tracking-tight'
+                    : isValBad
+                    ? 'text-rose-700 text-xs'
                     : isValEmpty
-                    ? 'text-slate-400'
-                    : 'text-black text-xs font-bold'
+                    ? 'text-slate-400 text-[11px]'
+                    : 'text-black text-[11px]'
                 }`}
                 style={{ color: isValBad ? '#be123c' : isValEmpty ? '#94a3b8' : '#000000' }}
                 title={`สัปดาห์ที่ ${w}`}
@@ -250,33 +314,31 @@ const EmergencyPreviewItemRow = React.memo<EmergencyPreviewItemRowProps>(({
       >
         {isBlankForm ? (
           <span className="text-slate-300 font-normal">........................</span>
-        ) : ((item.name?.toLowerCase().includes('tank') || item.name?.includes('ถัง')) &&
-          (item.name?.toLowerCase().includes('o2') || item.name?.toLowerCase().includes('oxygen') || item.name?.includes('ออกซิเจน')) &&
-          !(item.name?.toLowerCase().includes('cannula') || item.name?.toLowerCase().includes('mask') || item.name?.includes('หน้ากาก') || item.name?.includes('สาย')))
-          ? 'แรงดัน ≥ 500 psi'
-          : (() => {
-              const subItems = parseSubExpItems(expStr, expiryAlertDays);
-              if (subItems.length === 0) return '-';
-              return (
-                <div className="flex flex-col items-center justify-center gap-0.5 w-full">
-                  {subItems.map((sub, i) => (
-                    <div
-                      key={i}
-                      className="w-full text-center"
-                      style={{
-                        color: sub.isRed ? '#DC2626' : '#000000',
-                        fontWeight: sub.isRed ? 'bold' : 'normal',
-                        whiteSpace: 'normal',
-                        overflowWrap: 'anywhere',
-                        wordBreak: 'break-word',
-                      }}
-                    >
-                      {sub.label ? `${sub.label}: ${sub.formattedDate}` : sub.formattedDate}
-                    </div>
-                  ))}
-                </div>
-              );
-            })()}
+        ) : customCriteriaText ? (
+          <span style={{ color: '#000000', fontWeight: 'normal' }}>{customCriteriaText}</span>
+        ) : (() => {
+            const subItems = parseSubExpItems(expStr, expiryAlertDays);
+            if (subItems.length === 0) return '-';
+            return (
+              <div className="flex flex-col items-center justify-center gap-0.5 w-full">
+                {subItems.map((sub, i) => (
+                  <div
+                    key={i}
+                    className="w-full text-center"
+                    style={{
+                      color: sub.isRed ? '#DC2626' : '#000000',
+                      fontWeight: sub.isRed ? 'bold' : 'normal',
+                      whiteSpace: 'normal',
+                      overflowWrap: 'anywhere',
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    {sub.label ? `${sub.label}: ${sub.formattedDate}` : sub.formattedDate}
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
       </td>
     </tr>
   );
@@ -347,7 +409,7 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
   const [internalWeekDates, setInternalWeekDates] = useState<{ [key: number]: string }>(() => {
     const initial: { [key: number]: string } = {};
     for (let wk = 1; wk <= 5; wk++) {
-      initial[wk] = currentWeek === wk ? shortDate : defaultWednesdays[wk] || '';
+      initial[wk] = defaultWednesdays[wk] || '';
     }
     return initial;
   });
@@ -366,8 +428,8 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
         formatted[wk] = '...../...../.....';
       } else if (d && d.trim() && d !== '-' && !d.includes('....') && (hasWeekVal || wk === currentWeek)) {
         formatted[wk] = formatShortDmy(d);
-      } else if (wk === currentWeek) {
-        formatted[wk] = shortDate || defaultWednesdays[wk] || '-';
+      } else if (hasWeekVal || wk === currentWeek) {
+        formatted[wk] = defaultWednesdays[wk] || shortDate || '-';
       } else {
         formatted[wk] = '-';
       }
@@ -478,9 +540,9 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
 
   const colWidths = useMemo(() => {
     if (totalWednesdays === 4) {
-      return { item: '33%', qty: '10%', week: '8.75%', exp: '22%' };
+      return { item: '31%', qty: '11%', week: '9.5%', exp: '20%' };
     }
-    return { item: '29%', qty: '9%', week: '8%', exp: '22%' };
+    return { item: '26%', qty: '10.5%', week: '8.7%', exp: '20%' };
   }, [totalWednesdays]);
 
   return (
@@ -563,7 +625,7 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
             จำนวนรวม: <b>{cleanTypeItems.length}</b> รายการ
           </span>
           <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 font-semibold">
-            รอบตรวจสัปดาห์ที่ {currentWeek} ({shortDate || '-'})
+            รอบตรวจสัปดาห์ที่ {currentWeek} ({resolvedWeekDates[currentWeek] || shortDate || '-'})
           </span>
         </div>
       </div>
@@ -855,8 +917,8 @@ export function generateEmergencyPrintHtml(
       resolvedPrintWeekDates[w] = 'วันที่ ...../...../.....';
     } else if (rawVal && rawVal.trim() && rawVal !== '-' && !rawVal.includes('....') && (hasWeekVal || w === activeWeek)) {
       resolvedPrintWeekDates[w] = formatShortDmy(rawVal);
-    } else if (w === activeWeek) {
-      resolvedPrintWeekDates[w] = formatShortDmy(date) || defaultPrintWednesdays[w] || '-';
+    } else if (hasWeekVal || w === activeWeek) {
+      resolvedPrintWeekDates[w] = defaultPrintWednesdays[w] || formatShortDmy(date) || '-';
     } else {
       resolvedPrintWeekDates[w] = '-';
     }
@@ -895,8 +957,8 @@ export function generateEmergencyPrintHtml(
 
   const printColWidths =
     totalWednesdays === 4
-      ? { item: '33%', qty: '10%', week: '8.75%', exp: '22%' }
-      : { item: '29%', qty: '9%', week: '8%', exp: '22%' };
+      ? { item: '31%', qty: '11%', week: '9.5%', exp: '20%' }
+      : { item: '26%', qty: '10.5%', week: '8.7%', exp: '20%' };
 
   const tableBodyHtml = Object.entries(groups)
     .map(([gName, groupRows]) => {
@@ -936,12 +998,22 @@ export function generateEmergencyPrintHtml(
               .join(', ');
           }
 
+          const isO2Tank = isO2TankItem(item as any);
+          const readingCfg = getItemReadingConfig(item as any);
+          const trimmedExp = String(expStr || '').trim();
+          const isExpEmptyOrDash = !trimmedExp || trimmedExp === '-' || trimmedExp.toLowerCase() === 'no exp' || trimmedExp === 'null' || trimmedExp === 'undefined';
+          const hasDateLikeExp = /\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/.test(trimmedExp);
+          const customCriteriaText =
+            !isExpEmptyOrDash && !hasDateLikeExp && (Boolean(readingCfg) || isO2Tank || /[≥≤<>]/.test(trimmedExp))
+              ? trimmedExp
+              : isExpEmptyOrDash && isO2Tank
+              ? (getDefaultCriteriaText(readingCfg) || 'แรงดัน ≥ 500 psi')
+              : '';
+
           const expCellHtml = isBlankForm
             ? '<span style="color: #94a3b8; font-weight: normal;">........................</span>'
-            : ((item.name?.toLowerCase().includes('tank') || item.name?.includes('ถัง')) && 
-              (item.name?.toLowerCase().includes('o2') || item.name?.toLowerCase().includes('oxygen') || item.name?.includes('ออกซิเจน')) &&
-              !(item.name?.toLowerCase().includes('cannula') || item.name?.toLowerCase().includes('mask') || item.name?.includes('หน้ากาก') || item.name?.includes('สาย')))
-            ? 'แรงดัน ≥ 500 psi'
+            : customCriteriaText
+            ? escapeHtml(customCriteriaText)
             : (() => {
                 const subItems = parseSubExpItems(expStr, expiryAlertDays);
                 if (subItems.length === 0) return '-';
@@ -973,7 +1045,10 @@ export function generateEmergencyPrintHtml(
                 if (item.val && item.val !== '✓') {
                   displayVal = String(item.val);
                 } else if (isOk) {
-                  if (classification.isType1) {
+                  if (readingCfg) {
+                    const targetVal = getRealTargetCheckValue(item as any);
+                    displayVal = String(targetVal || realCheckVal || item.qty || '1');
+                  } else if (classification.isType1) {
                     displayVal = String(classification.totalQty);
                   } else if (item.subItemQuantities && item.subItemQuantities.length > 1) {
                     displayVal = item.subItemQuantities.join(', ');
@@ -990,8 +1065,9 @@ export function generateEmergencyPrintHtml(
               }
 
               if (!isBlankForm && displayVal !== '' && displayVal !== '-' && displayVal !== '✗' && displayVal !== '?') {
-                // Type 1 vs Type 2 formatting guarantee
-                if (classification.isType2) {
+                if (readingCfg) {
+                  displayVal = formatReadingDisplay(displayVal, readingCfg, true);
+                } else if (classification.isType2) {
                   const parts = displayVal.split(',').map((p) => p.trim());
                   const isGeneric = parts.length > 0 && parts.every((p) => p === '1' || p === '✓');
                   if (isGeneric) {
@@ -1006,34 +1082,38 @@ export function generateEmergencyPrintHtml(
                     displayVal = String(classification.totalQty);
                   }
                 }
-
-                const isO2Tank = (item.name?.toLowerCase().includes('tank') || item.name?.includes('ถัง')) &&
-                  (item.name?.toLowerCase().includes('o2') || item.name?.toLowerCase().includes('oxygen') || item.name?.includes('ออกซิเจน'));
-                
-                if (isO2Tank) {
-                    displayVal = displayVal.split(',').map(p => p.trim() + ' psi').join(', ');
-                }
               }
 
-              const isValBad = displayVal === '✗' || displayVal.toLowerCase() === 'fail' || (displayVal.toLowerCase().includes('psi') && parseInt(displayVal.replace(/\D/g, ''), 10) < 500);
+              const isValBad =
+                displayVal === '✗' ||
+                displayVal.toLowerCase() === 'fail' ||
+                isReadingBelowMin(displayVal, readingCfg);
               const isValEmpty = displayVal === '-' || displayVal === '';
+              const isMultiline = displayVal.includes('\n');
 
               const cellStyle = isValBad
-                ? 'color: #b91c1c; font-weight: bold; font-size: 10pt;'
+                ? `color: #b91c1c; font-weight: bold; font-size: ${isMultiline ? '8pt' : '9pt'};`
                 : isValEmpty
                 ? 'color: #94a3b8;'
-                : 'color: #000000; font-weight: bold; font-size: 9.5pt;';
+                : isMultiline
+                ? 'color: #000000; font-weight: bold; font-size: 7.5pt; line-height: 1.2;'
+                : displayVal.length >= 12
+                ? 'color: #000000; font-weight: bold; font-size: 7.5pt; letter-spacing: -0.2px;'
+                : displayVal.length >= 9
+                ? 'color: #000000; font-weight: bold; font-size: 8pt; letter-spacing: -0.1px;'
+                : 'color: #000000; font-weight: bold; font-size: 9pt;';
 
               const finalDisplayVal = isBlankForm ? '' : displayVal;
+              const cellHtml = escapeHtml(finalDisplayVal).replace(/\n/g, '<br/>');
 
-              return `<td style="text-align: center; border: 1px solid #000; ${cellStyle}">${escapeHtml(finalDisplayVal)}</td>`;
+              return `<td style="text-align: center; border: 1px solid #000; padding: 3px 2px; white-space: normal; line-height: 1.2; overflow-wrap: anywhere; ${cellStyle}">${cellHtml}</td>`;
             })
             .join('');
 
           return `
             <tr>
               <td style="text-align: left; padding-left: 6px; border: 1px solid #000; overflow-wrap: anywhere;">${idx + 1}. ${escapeHtml(sanitizeItemName(item.name || '-'))}</td>
-              <td style="text-align: center; border: 1px solid #000; font-weight: bold;">${escapeHtml((item as any).initialQtyText || (item as any).unitText || (item.qty && String(item.qty).trim() ? String(item.qty).trim() : '1'))}</td>
+              <td style="text-align: center; border: 1px solid #000; font-weight: bold; white-space: normal; overflow-wrap: anywhere; word-break: break-word; line-height: 1.2; padding: 3px 2px; font-size: 8.5pt;">${escapeHtml((item as any).initialQtyText || (item as any).unitText || (item.qty && String(item.qty).trim() ? String(item.qty).trim() : '1'))}</td>
               ${weekCells}
               <td style="text-align: center; border: 1px solid #000; font-size: 8.5pt; line-height: 1.25; padding: 3px 2px; white-space: normal; overflow-wrap: anywhere; word-break: break-word;">
                 ${expCellHtml}

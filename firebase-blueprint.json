@@ -97,6 +97,10 @@
         "status": { "type": "string", "maxLength": 100 },
         "statusNote": { "type": "string", "maxLength": 500 },
         "isMarked": { "type": "boolean" },
+        "readingUnit": { "type": "string", "maxLength": 30 },
+        "readingMin": { "type": "number" },
+        "readingCount": { "type": "number" },
+        "readingDefault": { "type": "string", "maxLength": 200 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "name"]

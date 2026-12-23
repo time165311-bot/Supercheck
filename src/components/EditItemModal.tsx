@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { X, Save, Trash2, Upload, Image as ImageIcon, Plus, Minus, Layers, Hash, Calendar, RotateCcw, RotateCw, Pencil, SlidersHorizontal, AlertTriangle } from 'lucide-react';
 import { EquipmentItem } from '../types';
-import { getItemSubItemsInfo, getItemSizes, resolveItemUnitText, parseSubExps, findMatchingSubItemIndex } from '../utils/itemUtils';
+import { getItemSubItemsInfo, getItemSizes, getItemReadingConfig, getDefaultCriteriaText, isO2TankItem, resolveItemUnitText, parseSubExps, findMatchingSubItemIndex } from '../utils/itemUtils';
 import { normalizeExpDateToIso } from '../utils/dateUtils';
 import { compressImageForFirestore } from '../utils/helpers';
 import { MinimalExpiryDatePicker } from './MinimalExpiryDatePicker';
@@ -197,6 +197,13 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
   // Multiple Sub-items fields (แบบที่ 2)
   const [subExps, setSubExps] = useState<SubExpField[]>(() => buildInitialSubExps(item));
 
+  // Custom Reading Configuration (e.g., O2 tank PSI)
+  const [readingEnabled, setReadingEnabled] = useState<boolean>(false);
+  const [readingUnit, setReadingUnit] = useState<string>('psi');
+  const [readingMin, setReadingMin] = useState<string>('500');
+  const [readingCount, setReadingCount] = useState<number>(2);
+  const [readingDefaults, setReadingDefaults] = useState<string[]>(['', '']);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
@@ -245,6 +252,11 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
       setNoExp(false);
       setSingleExp('');
       setSubExps(buildInitialSubExps(null));
+      setReadingEnabled(false);
+      setReadingUnit('psi');
+      setReadingMin('500');
+      setReadingCount(2);
+      setReadingDefaults(['', '']);
       return;
     }
 
@@ -262,8 +274,26 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
     setCheckType(resolvedType);
     setSubExps(buildInitialSubExps(item));
 
+    const readingCfg = getItemReadingConfig(item);
+    if (readingCfg) {
+      setReadingEnabled(true);
+      setReadingUnit(readingCfg.unit || 'psi');
+      setReadingMin(readingCfg.min !== null && Number.isFinite(readingCfg.min) ? String(readingCfg.min) : '');
+      setReadingCount(readingCfg.count || 1);
+      const parsedDefs = (readingCfg.defaultVal || '')
+        .split(',')
+        .map((p) => p.replace(/[^\d.-]/g, '').trim());
+      setReadingDefaults(Array.from({ length: readingCfg.count || 1 }, (_, i) => parsedDefs[i] || ''));
+    } else {
+      setReadingEnabled(false);
+      setReadingUnit('psi');
+      setReadingMin('500');
+      setReadingCount(2);
+      setReadingDefaults(['', '']);
+    }
+
     const expRaw = String(item.exp || '').trim();
-    if (!expRaw || expRaw.includes(',') || expRaw.includes(':')) {
+    if (!expRaw || (resolvedType === 'sub_items' && (expRaw.includes(',') || expRaw.includes(':')))) {
       setNoExp(false);
       setSingleExp('');
     } else {
@@ -368,8 +398,26 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
       const rawStd = unitText.trim() || qty.trim() || '1';
       const numericMatch = rawStd.match(/^(\d+)/);
       const finalQty = /^\d+$/.test(rawStd) ? rawStd : (numericMatch ? numericMatch[1] : (qty.trim() || '1'));
-      const finalExp = noExp ? '-' : (singleExp ? singleExp.trim() : '-');
+      const finalExp = (singleExp && singleExp.trim()) || '-';
       const finalUnitText = rawStd;
+      const parsedMin = readingMin.trim() !== '' ? Number(readingMin.trim()) : NaN;
+      const readingPatch = readingEnabled && readingUnit.trim()
+        ? {
+            readingUnit: readingUnit.trim().slice(0, 30),
+            readingMin: Number.isFinite(parsedMin) ? parsedMin : null,
+            readingCount: Math.max(1, Math.min(12, Math.round(readingCount || 1))),
+            readingDefault: readingDefaults
+              .slice(0, Math.max(1, Math.min(12, Math.round(readingCount || 1))))
+              .map((v) => v.trim())
+              .filter((v) => v !== '')
+              .join(', '),
+          }
+        : {
+            readingUnit: null,
+            readingMin: null,
+            readingCount: null,
+            readingDefault: null,
+          };
 
       onSave({
         ...(item || {}),
@@ -386,7 +434,8 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
         subItems: [],
         subExps: [],
         subItemQuantities: [],
-      });
+        ...readingPatch,
+      } as EquipmentItem);
     } else {
       // แบบที่ 2: ตรวจเช็กแยกตามชิ้นย่อย / แต่ละเบอร์ 4 สัปดาห์ (Multiple Sub-items / Weekly Batches)
       const validSubExps = subExps.length > 0 ? subExps : [
@@ -701,12 +750,240 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                   </div>
                 </div>
 
-                {/* Single EXP Picker */}
+                {/* Custom Reading Mode (e.g. O2 Tank PSI) */}
+                <div className="pt-3 border-t border-slate-100 dark:border-white/5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-slate-700 dark:text-slate-200 font-bold text-xs">
+                        ค่าบันทึกตรวจเช็ก / หน่วยวัด
+                      </div>
+                      <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                        เช่น O2 tank (psi), อุณหภูมิ (°C), แบตเตอรี่ (%)
+                      </div>
+                    </div>
+                    <label className="flex items-center gap-1.5 cursor-pointer select-none text-xs font-bold text-blue-600 dark:text-blue-400 shrink-0 px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-500/10 border border-blue-200/70 dark:border-blue-500/20">
+                      <input
+                        type="checkbox"
+                        checked={readingEnabled}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setReadingEnabled(checked);
+                          if (checked) {
+                            setReadingUnit((u) => u || 'psi');
+                            setReadingDefaults((prev) =>
+                              Array.from({ length: Math.max(1, readingCount) }, (_, i) => prev[i] || '')
+                            );
+                          }
+                        }}
+                        className="w-3.5 h-3.5 rounded text-blue-600 cursor-pointer"
+                      />
+                      <span>เปิดใช้งาน</span>
+                    </label>
+                  </div>
+
+                  {readingEnabled && (() => {
+                    const isTankLabel = isO2TankItem({ name });
+                    const slotNoun = isTankLabel ? 'ถัง' : 'ช่อง';
+                    const parsedQtyMatch = String(unitText || qty || '').match(/(\d+)/);
+                    const detectedQty = parsedQtyMatch ? parseInt(parsedQtyMatch[1], 10) : 0;
+                    const canSyncQty = detectedQty >= 1 && detectedQty <= 12 && detectedQty !== readingCount;
+                    const displayUnit = readingUnit.trim() || 'psi';
+                    const filledPreview = readingDefaults
+                      .slice(0, readingCount)
+                      .map((v) => v.trim())
+                      .filter(Boolean)
+                      .map((v) => `${v} ${displayUnit}`)
+                      .join(', ');
+                    const minNum = readingMin.trim() !== '' ? Number(readingMin.trim()) : NaN;
+                    const criteriaPreview = Number.isFinite(minNum)
+                      ? getDefaultCriteriaText({ unit: displayUnit, min: minNum, count: readingCount, defaultVal: '' })
+                      : '';
+                    const setSlotCount = (nextCount: number) => {
+                      const clamped = Math.max(1, Math.min(12, nextCount));
+                      setReadingCount(clamped);
+                      setReadingDefaults((prev) => Array.from({ length: clamped }, (_, i) => prev[i] || ''));
+                    };
+                    const removeSlotAt = (removeIdx: number) => {
+                      if (readingCount <= 1) return;
+                      const nextCount = readingCount - 1;
+                      setReadingCount(nextCount);
+                      setReadingDefaults((prev) => {
+                        const base = Array.from({ length: readingCount }, (_, i) => prev[i] || '');
+                        base.splice(removeIdx, 1);
+                        return base;
+                      });
+                    };
+
+                    return (
+                      <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 space-y-3.5">
+                        {/* Step 1: Unit & Min Threshold */}
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-2 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] text-slate-500 dark:text-slate-400 font-bold mb-1">
+                                หน่วยวัด
+                              </label>
+                              <input
+                                type="text"
+                                value={readingUnit}
+                                onChange={(e) => setReadingUnit(e.target.value.slice(0, 30))}
+                                placeholder="psi"
+                                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/25 text-xs font-bold outline-none focus:border-blue-500"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-slate-500 dark:text-slate-400 font-bold mb-1">
+                                เกณฑ์ขั้นต่ำ (≥)
+                              </label>
+                              <input
+                                type="number"
+                                inputMode="decimal"
+                                value={readingMin}
+                                onChange={(e) => setReadingMin(e.target.value)}
+                                placeholder="ไม่บังคับ เช่น 500"
+                                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/25 text-xs font-bold tabular-nums outline-none focus:border-blue-500"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {['psi', '°C', '%', 'mmHg', 'V', 'bar'].map((u) => (
+                              <button
+                                key={u}
+                                type="button"
+                                onClick={() => setReadingUnit(u)}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                                  readingUnit === u
+                                    ? 'bg-blue-600 text-white border-blue-600'
+                                    : 'bg-white dark:bg-black/25 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:border-blue-400'
+                                }`}
+                              >
+                                {u}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Step 2: Dynamic Reading Slots */}
+                        <div className="pt-3 border-t border-slate-200/70 dark:border-white/10 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                              ช่องบันทึกค่า ({readingCount} {slotNoun})
+                            </div>
+                            <div className="flex items-center gap-1 bg-white dark:bg-black/25 rounded-lg border border-slate-200 dark:border-white/10 p-0.5">
+                              <button
+                                type="button"
+                                disabled={readingCount <= 1}
+                                onClick={() => setSlotCount(readingCount - 1)}
+                                className="w-7 h-7 rounded-md flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                                aria-label="ลดจำนวนช่อง"
+                              >
+                                <Minus size={14} />
+                              </button>
+                              <span className="min-w-[2.2rem] text-center text-xs font-bold tabular-nums text-slate-900 dark:text-white">
+                                {readingCount}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={readingCount >= 12}
+                                onClick={() => setSlotCount(readingCount + 1)}
+                                className="w-7 h-7 rounded-md flex items-center justify-center text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/10 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                                aria-label="เพิ่มจำนวนช่อง"
+                              >
+                                <Plus size={14} />
+                              </button>
+                            </div>
+                          </div>
+
+                          {canSyncQty && (
+                            <button
+                              type="button"
+                              onClick={() => setSlotCount(detectedQty)}
+                              className="w-full py-1.5 px-2.5 rounded-lg bg-blue-50 dark:bg-blue-500/10 border border-blue-200/80 dark:border-blue-500/20 text-[11px] font-bold text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 transition-colors cursor-pointer"
+                            >
+                              ปรับเป็น {detectedQty} {slotNoun} ตามจำนวนรายการที่ระบุ
+                            </button>
+                          )}
+
+                          <div className={`grid gap-2 ${readingCount === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                            {Array.from({ length: readingCount }, (_, idx) => (
+                              <div
+                                key={idx}
+                                className="rounded-xl bg-white dark:bg-black/25 border border-slate-200 dark:border-white/10 px-2.5 py-2 space-y-1 focus-within:border-blue-500"
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                                    {slotNoun}ที่ {idx + 1}
+                                  </span>
+                                  {readingCount > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => removeSlotAt(idx)}
+                                      className="p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                                      aria-label={`ลบ${slotNoun}ที่ ${idx + 1}`}
+                                      title={`ลบ${slotNoun}ที่ ${idx + 1}`}
+                                    >
+                                      <X size={12} />
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="number"
+                                    inputMode="decimal"
+                                    value={readingDefaults[idx] || ''}
+                                    onChange={(e) =>
+                                      setReadingDefaults((prev) => {
+                                        const next = Array.from({ length: readingCount }, (_, i) => prev[i] || '');
+                                        next[idx] = e.target.value;
+                                        return next;
+                                      })
+                                    }
+                                    placeholder={isTankLabel ? '1450' : 'ค่าเริ่มต้น'}
+                                    className="w-full min-w-0 bg-transparent text-sm font-bold tabular-nums text-slate-900 dark:text-white outline-none"
+                                  />
+                                  <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 shrink-0">
+                                    {displayUnit}
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+
+                          {readingCount < 12 && (
+                            <button
+                              type="button"
+                              onClick={() => setSlotCount(readingCount + 1)}
+                              className="w-full py-2 px-3 rounded-xl border border-dashed border-blue-300 dark:border-blue-500/40 bg-white/70 dark:bg-white/[0.02] text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/10 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <Plus size={14} />
+                              <span>เพิ่ม{slotNoun}ที่ {readingCount + 1}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Step 3: Live Report Preview */}
+                        {(filledPreview || criteriaPreview) && (
+                          <div className="pt-2.5 border-t border-slate-200/70 dark:border-white/10 text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5">
+                            <div className="font-bold text-slate-500 dark:text-slate-400 text-[10.5px]">
+                              ตัวอย่างที่จะแสดงในรายงาน
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-bold text-slate-800 dark:text-white">
+                              {filledPreview && <span>ค่าตรวจ: {filledPreview}</span>}
+                              {criteriaPreview && <span className="text-blue-600 dark:text-blue-400">· เกณฑ์: {criteriaPreview}</span>}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Single EXP / Criteria Picker */}
                 <div className="pt-2 border-t border-slate-100 dark:border-white/5 space-y-2">
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <label className="text-slate-700 dark:text-slate-300 font-bold flex items-center gap-1">
                       <Calendar size={13} className="text-rose-500" />
-                      <span>วันหมดอายุ (EXP)</span>
+                      <span>{noExp ? 'เกณฑ์ / ข้อความแทนวันหมดอายุ' : 'วันหมดอายุ (EXP)'}</span>
                     </label>
                     <label className="flex items-center gap-1.5 cursor-pointer select-none text-xs font-bold text-blue-600 dark:text-blue-400">
                       <input
@@ -716,8 +993,18 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                           const checked = e.target.checked;
                           setNoExp(checked);
                           if (checked) {
-                            setSingleExp('-');
-                          } else if (singleExp === '-' || /^no\s*exp$/i.test(singleExp)) {
+                            if (!singleExp || normalizeExpDateToIso(singleExp)) {
+                              const suggested = readingEnabled && readingMin.trim() && Number.isFinite(Number(readingMin))
+                                ? getDefaultCriteriaText({
+                                    unit: readingUnit.trim() || 'psi',
+                                    min: Number(readingMin),
+                                    count: readingCount,
+                                    defaultVal: '',
+                                  })
+                                : '-';
+                              setSingleExp(suggested || '-');
+                            }
+                          } else if (singleExp === '-' || /^no\s*exp$/i.test(singleExp) || !normalizeExpDateToIso(singleExp)) {
                             setSingleExp('');
                           }
                         }}
@@ -728,13 +1015,38 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                   </div>
 
                   {noExp ? (
-                    <input
-                      type="text"
-                      value="-"
-                      readOnly
-                      disabled
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-slate-400 text-[13px] font-bold cursor-not-allowed"
-                    />
+                    <div className="space-y-1.5">
+                      <input
+                        type="text"
+                        value={singleExp}
+                        onChange={(e) => setSingleExp(e.target.value)}
+                        placeholder="เช่น - หรือ แรงดัน ≥ 500 psi"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-slate-900 dark:text-white text-[13px] font-bold outline-none focus:border-blue-500"
+                      />
+                      {readingEnabled && readingMin.trim() && Number.isFinite(Number(readingMin)) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSingleExp(
+                              getDefaultCriteriaText({
+                                unit: readingUnit.trim() || 'psi',
+                                min: Number(readingMin),
+                                count: readingCount,
+                                defaultVal: '',
+                              })
+                            )
+                          }
+                          className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                        >
+                          ใส่เกณฑ์อัตโนมัติ: {getDefaultCriteriaText({
+                            unit: readingUnit.trim() || 'psi',
+                            min: Number(readingMin),
+                            count: readingCount,
+                            defaultVal: '',
+                          })}
+                        </button>
+                      )}
+                    </div>
                   ) : (
                     <MinimalExpiryDatePicker
                       value={singleExp}

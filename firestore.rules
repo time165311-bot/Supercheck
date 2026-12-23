@@ -128,7 +128,8 @@ service cloud.firestore {
           'location', 'img', 'no', 'exp', 'note', 'type', 'category', 'groupName', 'roomId',
           'barcode', 'serialNumber', 'subExps', 'subItemQuantities', 'checkType',
           'subItems', 'unitText', 'initialQtyText', 'channelId', 'wardId',
-          'orderNumber', 'orderNo', 'assetCode', 'sapCode', 'brandModel', 'status', 'statusNote', 'isMarked', 'updatedAt'
+          'orderNumber', 'orderNo', 'assetCode', 'sapCode', 'brandModel', 'status', 'statusNote', 'isMarked',
+          'readingUnit', 'readingMin', 'readingCount', 'readingDefault', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 300 &&
@@ -162,6 +163,10 @@ service cloud.firestore {
         isOptionalString(data, 'brandModel', 500) &&
         isOptionalString(data, 'status', 100) &&
         isOptionalString(data, 'statusNote', 500) &&
+        isOptionalString(data, 'readingUnit', 30) &&
+        isOptionalNumber(data, 'readingMin') &&
+        isOptionalNumber(data, 'readingCount') &&
+        isOptionalString(data, 'readingDefault', 200) &&
         isOptionalString(data, 'updatedAt', 100) &&
         isOptionalBool(data, 'isMarked') &&
         isOptionalList(data, 'subItems', 100) &&
@@ -574,12 +579,12 @@ service cloud.firestore {
         allow get: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(itemId) && wardExists(wardId);
         allow list: if isValidWardId(wardId) && canAccessWardScope(wardId) && existing().wardId == wardId;
         allow create: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(itemId) &&
-          isValidEquipment(incoming()) && incoming().id == itemId && incoming().wardId == wardId && wardExistsAfter(wardId);
+          isValidEquipment(incoming()) && incoming().id == itemId && incoming().wardId == wardId && (wardExists(wardId) || wardExistsAfter(wardId));
         allow update: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(itemId) &&
           isValidEquipment(incoming()) &&
           incoming().id == itemId &&
           incoming().wardId == wardId &&
-          wardExistsAfter(wardId);
+          wardExists(wardId);
         allow delete: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(itemId) && wardExists(wardId);
       }
 
@@ -587,12 +592,12 @@ service cloud.firestore {
         allow get: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(drugId) && wardExists(wardId);
         allow list: if isValidWardId(wardId) && canAccessWardScope(wardId) && existing().wardId == wardId;
         allow create: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(drugId) &&
-          isValidDrug(incoming()) && incoming().id == drugId && incoming().wardId == wardId && wardExistsAfter(wardId);
+          isValidDrug(incoming()) && incoming().id == drugId && incoming().wardId == wardId && (wardExists(wardId) || wardExistsAfter(wardId));
         allow update: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(drugId) &&
           isValidDrug(incoming()) &&
           incoming().id == drugId &&
           incoming().wardId == wardId &&
-          wardExistsAfter(wardId);
+          (wardExists(wardId) || wardExistsAfter(wardId));
         allow delete: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(drugId) && wardExists(wardId);
       }
 

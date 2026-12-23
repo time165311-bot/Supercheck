@@ -43,6 +43,10 @@ import {
   getItemSubItemsInfo,
   getItemQuantityClassification,
   getRealTargetCheckValue,
+  getItemReadingConfig,
+  getDefaultCriteriaText,
+  isO2TankItem,
+  isReadingBelowMin,
   resolveItemUnitText,
   sanitizeItemName,
   sortItemsNaturally,
@@ -112,6 +116,10 @@ export interface EmergencyChecklistProps {
     subItems?: string[];
     subExps?: Array<{ label?: string; exp?: string; qty?: number; hasNoExp?: boolean }>;
     subItemQuantities?: number[];
+    readingUnit?: string;
+    readingMin?: number;
+    readingCount?: number;
+    readingDefault?: string;
   }) => void;
   onDeleteItem?: (type: 'bag' | 'cart' | string, itemKey: string) => void;
   onEditItem?: (item: EquipmentItem) => void;
@@ -239,6 +247,11 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
   const [inspectorNoExp, setInspectorNoExp] = useState<boolean>(false);
   const [inspectorSingleExp, setInspectorSingleExp] = useState<string>('');
   const [inspectorSubExps, setInspectorSubExps] = useState<SubExpField[]>([]);
+  const [inspectorReadingEnabled, setInspectorReadingEnabled] = useState<boolean>(false);
+  const [inspectorReadingUnit, setInspectorReadingUnit] = useState<string>('psi');
+  const [inspectorReadingMin, setInspectorReadingMin] = useState<string>('');
+  const [inspectorReadingCount, setInspectorReadingCount] = useState<number>(2);
+  const [inspectorReadingDefaults, setInspectorReadingDefaults] = useState<string[]>(['', '']);
   const [inspectorError, setInspectorError] = useState<string | null>(null);
   const [inspectorSavedMsg, setInspectorSavedMsg] = useState<string | null>(null);
   const [inspectorConfirmDelete, setInspectorConfirmDelete] = useState<boolean>(false);
@@ -325,6 +338,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
   const wedInfo = useMemo(() => {
     return getWednesdaysInfoForMonth(new Date());
   }, []);
+  const wedIsoDates = useMemo(() => {
+    return getWednesdaysIsoDates(new Date());
+  }, []);
 
   const totalWeeksInMonth = wedInfo.totalWednesdays;
   const availableWeeks = wedInfo.weeks;
@@ -338,15 +354,15 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
     }
   }, [totalWeeksInMonth, selectedWeek]);
 
-  // Default only the active selected week to today (never stamp future unchecked weeks)
+  // Default empty week dates to that week's Wednesday (fallback to today only if missing)
   const effectiveWeekDates = useMemo(() => {
     const todayStr = getDeviceTodayDateStr();
     const next: Record<number, string> = { ...(weekDates || {}) };
     if (!next[selectedWeek] || !next[selectedWeek].trim()) {
-      next[selectedWeek] = todayStr;
+      next[selectedWeek] = wedIsoDates[selectedWeek] || todayStr;
     }
     return next;
-  }, [selectedWeek, weekDates]);
+  }, [selectedWeek, weekDates, wedIsoDates]);
 
   const handleDateChange = (wk: number, dateVal: string) => {
     onWeekDatesChange({ ...effectiveWeekDates, [wk]: dateVal });
@@ -412,6 +428,10 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
         subItems: newItem.subItems,
         subItemQuantities: newItem.subItemQuantities,
         subExps: newItem.subExps,
+        readingUnit: newItem.readingUnit,
+        readingMin: newItem.readingMin,
+        readingCount: newItem.readingCount,
+        readingDefault: newItem.readingDefault,
       });
     }
     setIsAddItemModalOpen(false);
@@ -633,12 +653,37 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
     const rawExp = String((activeSelCheckExp && activeSelCheckExp !== '-' && activeSelCheckExp !== 'null' ? activeSelCheckExp : activeSelItem.exp) || '').trim();
     const isoSingle = normalizeExpDateToIso(rawExp);
     const isExplicitNoExp = rawExp === '-' || rawExp.toLowerCase() === 'no exp' || /ไม่มี|ไม่ระบุ/i.test(rawExp);
-    if (!rawExp || rawExp.includes(',') || rawExp.includes(':')) {
+    if (!rawExp) {
+      setInspectorNoExp(false);
+      setInspectorSingleExp('');
+    } else if (nextType === 'sub_items' && (rawExp.includes(',') || rawExp.includes(':'))) {
       setInspectorNoExp(false);
       setInspectorSingleExp('');
     } else {
-      setInspectorNoExp(isExplicitNoExp || !isoSingle);
+      const isCustomCriteria = !isoSingle && !isExplicitNoExp;
+      setInspectorNoExp(isExplicitNoExp || isCustomCriteria);
       setInspectorSingleExp(isExplicitNoExp ? (rawExp || '-') : (isoSingle || rawExp));
+    }
+
+    // Sync custom reading configuration (e.g. O2 tank PSI)
+    const readingCfg = getItemReadingConfig(activeSelItem as any);
+    if (readingCfg) {
+      setInspectorReadingEnabled(true);
+      setInspectorReadingUnit(readingCfg.unit || 'psi');
+      setInspectorReadingMin(readingCfg.min !== null && Number.isFinite(readingCfg.min) ? String(readingCfg.min) : '');
+      setInspectorReadingCount(readingCfg.count || 1);
+      const parsedDefs = (readingCfg.defaultVal || '')
+        .split(',')
+        .map((p) => p.replace(/[^\d.-]/g, '').trim());
+      setInspectorReadingDefaults(
+        Array.from({ length: readingCfg.count || 1 }, (_, i) => parsedDefs[i] || '')
+      );
+    } else {
+      setInspectorReadingEnabled(false);
+      setInspectorReadingUnit('psi');
+      setInspectorReadingMin('500');
+      setInspectorReadingCount(2);
+      setInspectorReadingDefaults(['', '']);
     }
 
     // Build subExps list
@@ -686,6 +731,10 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
     activeSelItem?.subItems,
     activeSelItem?.subExps,
     activeSelItem?.subItemQuantities,
+    (activeSelItem as any)?.readingUnit,
+    (activeSelItem as any)?.readingMin,
+    (activeSelItem as any)?.readingCount,
+    (activeSelItem as any)?.readingDefault,
     activeSelCheckExp,
     groups,
   ]);
@@ -761,7 +810,26 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
       const numericMatch = rawStd.match(/^(\d+)/);
       const finalQty = /^\d+$/.test(rawStd) ? rawStd : (numericMatch ? numericMatch[1] : '1');
       const finalUnitText = rawStd;
-      const finalExp = inspectorNoExp ? '-' : (inspectorSingleExp ? inspectorSingleExp.trim() : '-');
+      const trimmedExpText = inspectorSingleExp ? inspectorSingleExp.trim() : '';
+      const finalExp = trimmedExpText || '-';
+      const parsedMin = inspectorReadingMin.trim() !== '' ? Number(inspectorReadingMin.trim()) : NaN;
+      const readingPatch = inspectorReadingEnabled && inspectorReadingUnit.trim()
+        ? {
+            readingUnit: inspectorReadingUnit.trim().slice(0, 30),
+            readingMin: Number.isFinite(parsedMin) ? parsedMin : null,
+            readingCount: Math.max(1, Math.min(12, Math.round(inspectorReadingCount || 1))),
+            readingDefault: inspectorReadingDefaults
+              .slice(0, Math.max(1, Math.min(12, Math.round(inspectorReadingCount || 1))))
+              .map((v) => v.trim())
+              .filter((v) => v !== '')
+              .join(', '),
+          }
+        : {
+            readingUnit: null,
+            readingMin: null,
+            readingCount: null,
+            readingDefault: null,
+          };
       onUpdateExp?.(sel.itemKey, finalExp);
       onEditItem({
         ...(sel as any),
@@ -778,6 +846,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
         subItems: [],
         subExps: [],
         subItemQuantities: [],
+        ...readingPatch,
       });
     } else {
       const validSubExps = inspectorSubExps.length > 0 ? inspectorSubExps : [{ id: '1', label: 'ชิ้นที่ 1', date: '', qty: 1, hasNoExp: false }];
@@ -853,12 +922,11 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
       return '';
     }
 
-    // O2 Tank check (< 500 PSI on either tank is defective)
-    const lowerName = item.name.toLowerCase();
-    if ((lowerName.includes('o2') || lowerName.includes('oxygen') || item.name.includes('ออกซิเจน')) && (lowerName.includes('tank') || item.name.includes('ถัง'))) {
-      const nums = valStr.split(',').map((p) => parseInt(p.replace(/\D/g, ''), 10)).filter((n) => !isNaN(n));
-      if (nums.length > 0 && nums.some((n) => n < 500)) return 'defective';
-      if (nums.length > 0) return 'normal';
+    // Custom reading / O2 Tank check (below configured min threshold on any slot is defective)
+    const readingCfg = getItemReadingConfig(item as any);
+    if (readingCfg) {
+      if (isReadingBelowMin(valStr, readingCfg)) return 'defective';
+      return valStr && valStr !== '0' && valStr !== '✗' ? 'normal' : 'defective';
     }
 
     if (valStr === '0' || valStr === '✗') return 'defective';
@@ -903,6 +971,12 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
           onToggleCheck(item.itemKey, 'ปกติ', item.name, selectedWeek, true, passVal);
         });
       }
+      // Stamp Wednesday date for this week if not yet set
+      if (wedIsoDates[selectedWeek] && (!weekDates?.[selectedWeek] || !weekDates[selectedWeek].trim())) {
+        onWeekDatesChange({ ...(weekDates || {}), [selectedWeek]: wedIsoDates[selectedWeek] });
+      }
+      setActionNotice(`✓ ตรวจผ่านทั้งหมดสัปดาห์ที่ ${selectedWeek} (${filteredItems.length} รายการ) แล้ว`);
+      window.setTimeout(() => setActionNotice(null), 2600);
     }
   };
 
@@ -1028,7 +1102,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
       <input
         type="date"
         aria-label={`วันที่ตรวจเช็กสัปดาห์ที่ ${selectedWeek}`}
-        value={effectiveWeekDates[selectedWeek] || getDeviceTodayDateStr()}
+        value={effectiveWeekDates[selectedWeek] || wedIsoDates[selectedWeek] || getDeviceTodayDateStr()}
         onChange={(e) => handleDateChange(selectedWeek, e.target.value)}
         className="h-8 px-2 rounded-xl border border-slate-200 dark:border-white/10 bg-transparent text-xs font-semibold text-slate-700 dark:text-[#E3E3E3] focus:border-blue-500 dark:focus:border-[#A8C7FA] outline-none tabular-nums w-[124px] sm:w-[132px] shrink-0"
       />
@@ -1269,11 +1343,8 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
               }
             }
 
-            const selIsO2 =
-              (sel.name.toLowerCase().includes('o2') ||
-                sel.name.toLowerCase().includes('oxygen') ||
-                sel.name.includes('ออกซิเจน')) &&
-              (sel.name.toLowerCase().includes('tank') || sel.name.includes('ถัง'));
+            const selReadingCfg = getItemReadingConfig(sel as any);
+            const selIsTank = isO2TankItem(sel as any);
 
             return (
               <form
@@ -1472,37 +1543,55 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                       </div>
                     )}
 
-                    {/* O2 Tank PSI */}
-                    {selIsO2 && (() => {
-                      const parts = (selWeekVal || '').split(',').map((p) => p.replace(/\D/g, ''));
-                      const psi1 = parts[0] || '';
-                      const psi2 = parts[1] || '';
-                      const updateO2 = (p1: string, p2: string) => {
-                        const c1 = p1.slice(0, 4);
-                        const c2 = p2.slice(0, 4);
-                        const n1 = parseInt(c1, 10);
-                        const n2 = parseInt(c2, 10);
-                        const hasProb = (c1 !== '' && n1 < 500) || (c2 !== '' && n2 < 500);
-                        onToggleCheck(sel.itemKey, hasProb ? 'ผิดปกติ' : 'ปกติ', sel.name, selectedWeek, true, `${c1}, ${c2}`);
+                    {/* Custom Numeric / Unit Reading Inputs (e.g. O2 Tank PSI) */}
+                    {selReadingCfg && (() => {
+                      const rawParts = (selWeekVal || '').split(',').map((p) => p.replace(/[^\d.-]/g, '').trim());
+                      const slotCount = selReadingCfg.count;
+                      const slotVals = Array.from({ length: slotCount }, (_, idx) => rawParts[idx] || '');
+                      const updateReading = (slotIdx: number, nextVal: string) => {
+                        const cleanVal = nextVal.replace(/[^0-9.-]/g, '').slice(0, 6);
+                        const nextArr = [...slotVals];
+                        nextArr[slotIdx] = cleanVal;
+                        const combined = nextArr.join(', ');
+                        const hasProb = isReadingBelowMin(combined, selReadingCfg);
+                        onToggleCheck(sel.itemKey, hasProb ? 'ผิดปกติ' : 'ปกติ', sel.name, selectedWeek, true, combined);
                       };
+                      const slotPrefix = selIsTank ? 'ถัง' : 'ค่า';
                       return (
-                        <div className="grid grid-cols-2 gap-2 pt-0.5">
-                          <input
-                            type="number"
-                            inputMode="numeric"
-                            value={psi1}
-                            onChange={(e) => updateO2(e.target.value.replace(/[^0-9]/g, ''), psi2)}
-                            placeholder="ถัง 1 (PSI)"
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#17181b] text-slate-900 dark:text-white text-xs font-semibold text-center tabular-nums outline-none focus:border-slate-500 dark:focus:border-zinc-400"
-                          />
-                          <input
-                            type="number"
-                            inputMode="numeric"
-                            value={psi2}
-                            onChange={(e) => updateO2(psi1, e.target.value.replace(/[^0-9]/g, ''))}
-                            placeholder="ถัง 2 (PSI)"
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#17181b] text-slate-900 dark:text-white text-xs font-semibold text-center tabular-nums outline-none focus:border-slate-500 dark:focus:border-zinc-400"
-                          />
+                        <div className="space-y-1.5 pt-0.5">
+                          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                            <span>บันทึกค่าตรวจเช็ก ({selReadingCfg.unit})</span>
+                            {selReadingCfg.min !== null && (
+                              <span>เกณฑ์ ≥ {selReadingCfg.min} {selReadingCfg.unit}</span>
+                            )}
+                          </div>
+                          <div className={`grid gap-2 ${slotCount === 1 ? 'grid-cols-1' : slotCount === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                            {slotVals.map((sv, idx) => {
+                              const num = sv !== '' ? parseFloat(sv) : NaN;
+                              const isLow = selReadingCfg.min !== null && !isNaN(num) && num < selReadingCfg.min;
+                              return (
+                                <div key={idx}>
+                                  <input
+                                    type="number"
+                                    inputMode="decimal"
+                                    value={sv}
+                                    onChange={(e) => updateReading(idx, e.target.value)}
+                                    placeholder={`${slotPrefix} ${idx + 1} (${selReadingCfg.unit})`}
+                                    className={`w-full px-2.5 py-1.5 rounded-lg border bg-white dark:bg-[#17181b] text-xs font-semibold text-center tabular-nums outline-none ${
+                                      isLow
+                                        ? 'border-rose-400 text-rose-600 dark:text-[#F28B82]'
+                                        : 'border-slate-200 dark:border-zinc-700 text-slate-900 dark:text-white focus:border-slate-500 dark:focus:border-zinc-400'
+                                    }`}
+                                  />
+                                  {isLow && (
+                                    <span className="text-[10px] text-rose-500 dark:text-[#F28B82] font-semibold block mt-0.5 text-center">
+                                      ต่ำกว่า {selReadingCfg.min} {selReadingCfg.unit}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
                       );
                     })()}
@@ -1568,12 +1657,12 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                       </button>
                     </div>
 
-                    {/* Single EXP Editor in Middle Block */}
+                    {/* Single EXP / Criteria Editor in Middle Block */}
                     {inspectorCheckType === 'single' && (
                       <div className="space-y-1.5 pt-1">
                         <div className="flex items-center justify-between gap-2">
                           <label className="text-slate-600 dark:text-zinc-300 font-semibold">
-                            วันหมดอายุ (EXP)
+                            {inspectorNoExp ? 'เกณฑ์ / ข้อความแทนวันหมดอายุ' : 'วันหมดอายุ (EXP)'}
                           </label>
                           <label className="flex items-center gap-1.5 cursor-pointer select-none text-xs font-medium text-slate-500 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white">
                             <input
@@ -1583,8 +1672,18 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                                 const checked = e.target.checked;
                                 setInspectorNoExp(checked);
                                 if (checked) {
-                                  setInspectorSingleExp('-');
-                                } else if (inspectorSingleExp === '-' || /^no\s*exp$/i.test(inspectorSingleExp)) {
+                                  if (!inspectorSingleExp || normalizeExpDateToIso(inspectorSingleExp)) {
+                                    const suggested = inspectorReadingEnabled && inspectorReadingMin.trim()
+                                      ? getDefaultCriteriaText({
+                                          unit: inspectorReadingUnit.trim() || 'psi',
+                                          min: Number(inspectorReadingMin),
+                                          count: inspectorReadingCount,
+                                          defaultVal: '',
+                                        })
+                                      : '-';
+                                    setInspectorSingleExp(suggested || '-');
+                                  }
+                                } else if (inspectorSingleExp === '-' || /^no\s*exp$/i.test(inspectorSingleExp) || !normalizeExpDateToIso(inspectorSingleExp)) {
                                   setInspectorSingleExp('');
                                 }
                               }}
@@ -1598,10 +1697,10 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                           {inspectorNoExp ? (
                             <input
                               type="text"
-                              value="-"
-                              readOnly
-                              disabled
-                              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-zinc-400 text-xs font-semibold cursor-not-allowed"
+                              value={inspectorSingleExp}
+                              onChange={(e) => setInspectorSingleExp(e.target.value)}
+                              placeholder="เช่น - หรือ แรงดัน ≥ 500 psi"
+                              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#17181b] text-slate-900 dark:text-white text-xs font-semibold outline-none focus:border-slate-500 dark:focus:border-zinc-400"
                             />
                           ) : (
                             <MinimalExpiryDatePicker
@@ -1616,17 +1715,40 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                               className="flex-1 min-w-0"
                             />
                           )}
-                          {inspectorSingleExp && inspectorSingleExp !== '-' && !inspectorNoExp && (
+                          {inspectorSingleExp && inspectorSingleExp !== '-' && (
                             <button
                               type="button"
-                              onClick={handleClearInspectorExpInline}
+                              onClick={() => (inspectorNoExp ? setInspectorSingleExp('-') : handleClearInspectorExpInline())}
                               className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white hover:bg-rose-50 text-slate-600 hover:text-rose-600 dark:bg-[#24262a] dark:text-zinc-200 dark:hover:text-[#F28B82] font-medium text-xs shrink-0 cursor-pointer whitespace-nowrap"
-                              title="ล้างวันที่หมดอายุ"
+                              title={inspectorNoExp ? 'รีเซ็ตเป็น -' : 'ล้างวันที่หมดอายุ'}
                             >
                               ล้าง
                             </button>
                           )}
                         </div>
+                        {inspectorNoExp && inspectorReadingEnabled && inspectorReadingMin.trim() && Number.isFinite(Number(inspectorReadingMin)) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setInspectorSingleExp(
+                                getDefaultCriteriaText({
+                                  unit: inspectorReadingUnit.trim() || 'psi',
+                                  min: Number(inspectorReadingMin),
+                                  count: inspectorReadingCount,
+                                  defaultVal: '',
+                                })
+                              )
+                            }
+                            className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                          >
+                            ใส่เกณฑ์อัตโนมัติ: {getDefaultCriteriaText({
+                              unit: inspectorReadingUnit.trim() || 'psi',
+                              min: Number(inspectorReadingMin),
+                              count: inspectorReadingCount,
+                              defaultVal: '',
+                            })}
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -1789,6 +1911,190 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                             className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400"
                           />
                         </div>
+
+                        {inspectorCheckType === 'single' && (
+                          <div className="p-2.5 rounded-xl border border-slate-200/80 dark:border-zinc-700/80 bg-slate-50/70 dark:bg-white/[0.03] space-y-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-slate-700 dark:text-zinc-200 text-xs">
+                                ค่าบันทึกตรวจเช็ก / หน่วยวัด
+                              </span>
+                              <label className="flex items-center gap-1.5 cursor-pointer select-none text-[11px] font-bold text-blue-600 dark:text-blue-400">
+                                <input
+                                  type="checkbox"
+                                  checked={inspectorReadingEnabled}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setInspectorReadingEnabled(checked);
+                                    if (checked) {
+                                      setInspectorReadingUnit((u) => u || 'psi');
+                                      setInspectorReadingDefaults((prev) =>
+                                        Array.from({ length: Math.max(1, inspectorReadingCount) }, (_, i) => prev[i] || '')
+                                      );
+                                    }
+                                  }}
+                                  className="w-3.5 h-3.5 rounded cursor-pointer"
+                                />
+                                <span>เปิดใช้งาน</span>
+                              </label>
+                            </div>
+                            {inspectorReadingEnabled && (() => {
+                              const slotNoun = selIsTank ? 'ถัง' : 'ช่อง';
+                              const displayUnit = inspectorReadingUnit.trim() || 'psi';
+                              const parsedQtyMatch = String(inspectorQty || '').match(/(\d+)/);
+                              const detectedQty = parsedQtyMatch ? parseInt(parsedQtyMatch[1], 10) : 0;
+                              const canSyncQty = detectedQty >= 1 && detectedQty <= 12 && detectedQty !== inspectorReadingCount;
+                              const setSlotCount = (nextCount: number) => {
+                                const clamped = Math.max(1, Math.min(12, nextCount));
+                                setInspectorReadingCount(clamped);
+                                setInspectorReadingDefaults((prev) => Array.from({ length: clamped }, (_, i) => prev[i] || ''));
+                              };
+                              const removeSlotAt = (removeIdx: number) => {
+                                if (inspectorReadingCount <= 1) return;
+                                setInspectorReadingCount(inspectorReadingCount - 1);
+                                setInspectorReadingDefaults((prev) => {
+                                  const base = Array.from({ length: inspectorReadingCount }, (_, i) => prev[i] || '');
+                                  base.splice(removeIdx, 1);
+                                  return base;
+                                });
+                              };
+                              return (
+                                <div className="space-y-2.5">
+                                  <div className="grid grid-cols-2 gap-1.5">
+                                    <div>
+                                      <label className="block text-[10px] text-slate-500 dark:text-zinc-400 font-semibold mb-0.5">หน่วยวัด</label>
+                                      <input
+                                        type="text"
+                                        value={inspectorReadingUnit}
+                                        onChange={(e) => setInspectorReadingUnit(e.target.value.slice(0, 30))}
+                                        placeholder="psi"
+                                        className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#17181b] text-xs font-semibold outline-none"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[10px] text-slate-500 dark:text-zinc-400 font-semibold mb-0.5">เกณฑ์ขั้นต่ำ (≥)</label>
+                                      <input
+                                        type="number"
+                                        inputMode="decimal"
+                                        value={inspectorReadingMin}
+                                        onChange={(e) => setInspectorReadingMin(e.target.value)}
+                                        placeholder="เช่น 500"
+                                        className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#17181b] text-xs font-semibold tabular-nums outline-none"
+                                      />
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1">
+                                    {['psi', '°C', '%', 'mmHg', 'V', 'bar'].map((u) => (
+                                      <button
+                                        key={u}
+                                        type="button"
+                                        onClick={() => setInspectorReadingUnit(u)}
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border cursor-pointer ${
+                                          inspectorReadingUnit === u
+                                            ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900'
+                                            : 'bg-white dark:bg-[#24262a] text-slate-600 dark:text-zinc-300 border-slate-200 dark:border-zinc-700'
+                                        }`}
+                                      >
+                                        {u}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <div className="pt-2 border-t border-slate-200/70 dark:border-zinc-700/70 space-y-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[10.5px] font-bold text-slate-600 dark:text-zinc-300">
+                                        ช่องบันทึกค่า ({inspectorReadingCount} {slotNoun})
+                                      </span>
+                                      <div className="flex items-center gap-0.5 bg-white dark:bg-[#17181b] rounded-lg border border-slate-200 dark:border-zinc-700 p-0.5">
+                                        <button
+                                          type="button"
+                                          disabled={inspectorReadingCount <= 1}
+                                          onClick={() => setSlotCount(inspectorReadingCount - 1)}
+                                          className="w-6 h-6 rounded flex items-center justify-center text-slate-600 dark:text-zinc-300 disabled:opacity-35 cursor-pointer"
+                                          aria-label="ลดจำนวนช่อง"
+                                        >
+                                          <Minus size={12} />
+                                        </button>
+                                        <span className="min-w-[1.6rem] text-center text-[11px] font-bold tabular-nums">
+                                          {inspectorReadingCount}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          disabled={inspectorReadingCount >= 12}
+                                          onClick={() => setSlotCount(inspectorReadingCount + 1)}
+                                          className="w-6 h-6 rounded flex items-center justify-center text-blue-600 dark:text-blue-400 disabled:opacity-35 cursor-pointer"
+                                          aria-label="เพิ่มจำนวนช่อง"
+                                        >
+                                          <Plus size={12} />
+                                        </button>
+                                      </div>
+                                    </div>
+                                    {canSyncQty && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setSlotCount(detectedQty)}
+                                        className="w-full py-1 px-2 rounded-lg bg-blue-50 dark:bg-blue-500/10 border border-blue-200/80 dark:border-blue-500/20 text-[10.5px] font-bold text-blue-700 dark:text-blue-300 cursor-pointer"
+                                      >
+                                        ปรับเป็น {detectedQty} {slotNoun} ตามจำนวนรายการ
+                                      </button>
+                                    )}
+                                    <div className={`grid gap-1.5 ${inspectorReadingCount === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                                      {Array.from({ length: inspectorReadingCount }, (_, idx) => (
+                                        <div
+                                          key={idx}
+                                          className="rounded-lg bg-white dark:bg-[#17181b] border border-slate-200 dark:border-zinc-700 px-2 py-1.5 space-y-0.5"
+                                        >
+                                          <div className="flex items-center justify-between">
+                                            <span className="text-[9.5px] font-bold text-slate-400 dark:text-zinc-500">
+                                              {slotNoun}ที่ {idx + 1}
+                                            </span>
+                                            {inspectorReadingCount > 1 && (
+                                              <button
+                                                type="button"
+                                                onClick={() => removeSlotAt(idx)}
+                                                className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                                                aria-label={`ลบ${slotNoun}ที่ ${idx + 1}`}
+                                              >
+                                                <X size={11} />
+                                              </button>
+                                            )}
+                                          </div>
+                                          <div className="flex items-center gap-1">
+                                            <input
+                                              type="number"
+                                              inputMode="decimal"
+                                              value={inspectorReadingDefaults[idx] || ''}
+                                              onChange={(e) =>
+                                                setInspectorReadingDefaults((prev) => {
+                                                  const next = Array.from({ length: inspectorReadingCount }, (_, i) => prev[i] || '');
+                                                  next[idx] = e.target.value;
+                                                  return next;
+                                                })
+                                              }
+                                              placeholder={selIsTank ? '1450' : 'ค่า'}
+                                              className="w-full min-w-0 bg-transparent text-xs font-bold tabular-nums outline-none"
+                                            />
+                                            <span className="text-[10px] font-semibold text-slate-400 shrink-0">
+                                              {displayUnit}
+                                            </span>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                    {inspectorReadingCount < 12 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setSlotCount(inspectorReadingCount + 1)}
+                                        className="w-full py-1.5 rounded-lg border border-dashed border-blue-300 dark:border-blue-500/40 text-[11px] font-bold text-blue-600 dark:text-blue-400 flex items-center justify-center gap-1 cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-500/10"
+                                      >
+                                        <Plus size={12} />
+                                        <span>เพิ่ม{slotNoun}ที่ {inspectorReadingCount + 1}</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -2127,11 +2433,8 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                   onToggleCheck(item.itemKey, 'ปกติ', item.name, selectedWeek, true, allOk);
                 };
 
-                const isO2Tank =
-                  (item.name.toLowerCase().includes('o2') ||
-                    item.name.toLowerCase().includes('oxygen') ||
-                    item.name.includes('ออกซิเจน')) &&
-                  (item.name.toLowerCase().includes('tank') || item.name.includes('ถัง'));
+                const readingCfg = getItemReadingConfig(item as any);
+                const isTankItem = isO2TankItem(item as any);
 
                 const handleToggleMobileCheck = () => {
                   if (isOk) {
@@ -2469,72 +2772,52 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                       );
                     })()}
 
-                    {/* O2 Tank PSI Input */}
-                    {isO2Tank && (() => {
+                    {/* Custom Numeric / Unit Reading Inputs (e.g. O2 Tank PSI) */}
+                    {readingCfg && (() => {
                       const currentWkVal = check?.weekVals?.[selectedWeek] || '';
-                      const parts = currentWkVal.split(',').map((p) => p.replace(/\D/g, ''));
-                      const psi1 = parts[0] || '';
-                      const psi2 = parts[1] || '';
+                      const rawParts = currentWkVal.split(',').map((p) => p.replace(/[^\d.-]/g, '').trim());
+                      const slotCount = readingCfg.count;
+                      const slotVals = Array.from({ length: slotCount }, (_, i) => rawParts[i] || '');
+                      const slotPrefix = isTankItem ? 'ถัง' : 'ค่า';
 
-                      const handleUpdateO2 = (p1: string, p2: string) => {
-                        const clean1 = p1.slice(0, 4);
-                        const clean2 = p2.slice(0, 4);
-                        const combined = `${clean1}, ${clean2}`;
-                        const num1 = parseInt(clean1, 10);
-                        const num2 = parseInt(clean2, 10);
-                        const isLow1 = clean1 !== '' && num1 < 500;
-                        const isLow2 = clean2 !== '' && num2 < 500;
-                        const hasProblem = isLow1 || isLow2;
+                      const handleUpdateReading = (slotIdx: number, nextVal: string) => {
+                        const clean = nextVal.replace(/[^0-9.-]/g, '').slice(0, 6);
+                        const nextArr = [...slotVals];
+                        nextArr[slotIdx] = clean;
+                        const combined = nextArr.join(', ');
+                        const hasProblem = isReadingBelowMin(combined, readingCfg);
                         const res: 'ปกติ' | 'ผิดปกติ' = hasProblem ? 'ผิดปกติ' : 'ปกติ';
                         onToggleCheck(item.itemKey, res, item.name, selectedWeek, true, combined);
                       };
 
-                      const num1 = psi1 !== '' ? parseInt(psi1, 10) : NaN;
-                      const num2 = psi2 !== '' ? parseInt(psi2, 10) : NaN;
-                      const isLow1 = !isNaN(num1) && num1 < 500;
-                      const isLow2 = !isNaN(num2) && num2 < 500;
-
                       return (
-                        <div className="pt-1.5 border-t border-slate-100 dark:border-white/10 grid grid-cols-2 gap-2" onClick={(e) => e.stopPropagation()}>
-                          <div>
-                            <input
-                              type="number"
-                              inputMode="numeric"
-                              max="9999"
-                              maxLength={4}
-                              value={psi1}
-                              onChange={(e) => {
-                                const val = e.target.value.replace(/[^0-9]/g, '').slice(0, 4);
-                                handleUpdateO2(val, psi2);
-                              }}
-                              placeholder="ถัง 1 (PSI)"
-                              className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-xs font-bold text-center tabular-nums text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA]"
-                            />
-                            {isLow1 && (
-                              <span className="text-xs text-rose-500 dark:text-[#F28B82] font-bold block mt-0.5">
-                                ต่ำกว่า 500 PSI
-                              </span>
-                            )}
-                          </div>
-                          <div>
-                            <input
-                              type="number"
-                              inputMode="numeric"
-                              max="9999"
-                              maxLength={4}
-                              value={psi2}
-                              onChange={(e) => {
-                                const val = e.target.value.replace(/[^0-9]/g, '').slice(0, 4);
-                                handleUpdateO2(psi1, val);
-                              }}
-                              placeholder="ถัง 2 (PSI)"
-                              className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-xs font-bold text-center tabular-nums text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA]"
-                            />
-                            {isLow2 && (
-                              <span className="text-xs text-rose-500 dark:text-[#F28B82] font-bold block mt-0.5">
-                                ต่ำกว่า 500 PSI
-                              </span>
-                            )}
+                        <div className="pt-1.5 border-t border-slate-100 dark:border-white/10 space-y-1" onClick={(e) => e.stopPropagation()}>
+                          <div className={`grid gap-2 ${slotCount === 1 ? 'grid-cols-1' : slotCount === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                            {slotVals.map((sv, idx) => {
+                              const num = sv !== '' ? parseFloat(sv) : NaN;
+                              const isLow = readingCfg.min !== null && !isNaN(num) && num < readingCfg.min;
+                              return (
+                                <div key={idx}>
+                                  <input
+                                    type="number"
+                                    inputMode="decimal"
+                                    value={sv}
+                                    onChange={(e) => handleUpdateReading(idx, e.target.value)}
+                                    placeholder={`${slotPrefix} ${idx + 1} (${readingCfg.unit})`}
+                                    className={`w-full px-2.5 py-1 rounded-lg border text-xs font-bold text-center tabular-nums outline-none ${
+                                      isLow
+                                        ? 'border-rose-400 bg-rose-50/50 dark:bg-rose-500/10 text-rose-600 dark:text-[#F28B82]'
+                                        : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] focus:border-blue-500 dark:focus:border-[#A8C7FA]'
+                                    }`}
+                                  />
+                                  {isLow && (
+                                    <span className="text-[11px] text-rose-500 dark:text-[#F28B82] font-bold block mt-0.5 text-center">
+                                      ต่ำกว่า {readingCfg.min} {readingCfg.unit}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       );
@@ -2730,7 +3013,6 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                       });
                     }
                   } else if (pendingBulkAction === 'pass_5_weeks') {
-                    const wedIsoDates = getWednesdaysIsoDates(new Date());
                     const nextWeekDates: Record<number, string> = { ...(weekDates || {}) };
                     const weeksToPass = availableWeeks.length > 0 ? availableWeeks : [1, 2, 3, 4, 5];
                     const targets = allItems.map((item) => ({
@@ -2751,6 +3033,8 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                       }
                     });
                     onWeekDatesChange(nextWeekDates);
+                    setActionNotice(`✓ ตรวจผ่านครบ ${weeksToPass.length} สัปดาห์และลงวันที่วันพุธเรียบร้อยแล้ว`);
+                    window.setTimeout(() => setActionNotice(null), 3200);
                   }
                   setPendingBulkAction(null);
                 }}

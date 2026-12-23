@@ -84,6 +84,10 @@ export interface EquipmentItem {
   status?: string;      // สถานะ ('ปกติ' | 'ส่งคืน' | 'ชำรุด' | 'เก็บสำรอง')
   statusNote?: string;  // สถานะสำรวจ (เช่น ใช้งานได้, ส่งคืนแล้ว, รอตรวจสอบ/หาไม่พบ)
   isMarked?: boolean;   // มีรอยขีดฆ่า กากบาท หรือลายมือปากกากำกับ
+  readingUnit?: string; // หน่วยค่าตรวจเช็กกำหนดเอง เช่น psi, °C, %, mmHg
+  readingMin?: number;  // เกณฑ์ขั้นต่ำ เช่น 500 (ต่ำกว่านี้แจ้งผิดปกติ)
+  readingCount?: number; // จำนวนช่องกรอกค่า เช่น 2 (ถัง O2 2 ถัง)
+  readingDefault?: string; // ค่าเริ่มต้นเมื่อกดผ่าน เช่น "1450, 1700"
 }
 
 export interface CheckItemState {
