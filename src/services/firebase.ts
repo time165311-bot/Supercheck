@@ -885,18 +885,20 @@ const cachedWardDocs = new Map<string, { data: any; fetchedAt: number }>();
  */
 export async function ensureWardWorkspaceInitialized(
   wardId?: string,
-  seedPayload?: Record<string, any>
+  seedPayload?: Record<string, any>,
+  options?: { forceServer?: boolean }
 ): Promise<any | null> {
   const resolved = resolveWardId(wardId);
   if (!resolved) return null;
+  const forceServer = Boolean(options?.forceServer);
   const cachedEntry = cachedWardDocs.get(resolved);
-  if (verifiedServerWards.has(resolved) && !seedPayload) {
+  if (!forceServer && verifiedServerWards.has(resolved) && !seedPayload) {
     if (cachedEntry && Date.now() - cachedEntry.fetchedAt < 15_000) {
       return cachedEntry.data;
     }
     return { id: resolved };
   }
-  if (wardInitInFlight.has(resolved)) {
+  if (!forceServer && wardInitInFlight.has(resolved)) {
     return wardInitInFlight.get(resolved)!;
   }
 
@@ -904,6 +906,7 @@ export async function ensureWardWorkspaceInitialized(
     const wardRef = doc(db, 'wards', resolved);
     try {
       if (getIsQuotaExceeded()) {
+        if (forceServer) return null;
         const cachedSnap = await getDoc(wardRef).catch(() => null);
         if (cachedSnap?.exists()) {
           const data = { id: resolved, ...cachedSnap.data(), _fromCache: true };
@@ -925,6 +928,9 @@ export async function ensureWardWorkspaceInitialized(
         const msg = String(serverErr?.message || '');
         const code = String(serverErr?.code || '');
         if (code === 'unavailable' || msg.includes('offline') || isQuotaExceededError(serverErr)) {
+          if (forceServer) {
+            return null;
+          }
           existingSnap = await getDoc(wardRef).catch(() => null);
           if (existingSnap?.exists()) {
             const data = { id: resolved, ...existingSnap.data(), _fromCache: true };
@@ -1073,11 +1079,15 @@ export async function ensureWardWorkspaceInitialized(
       console.warn(`[firebase] ensureWardWorkspaceInitialized(${resolved}) warning:`, err);
       return null;
     } finally {
-      wardInitInFlight.delete(resolved);
+      if (!forceServer) {
+        wardInitInFlight.delete(resolved);
+      }
     }
   })();
 
-  wardInitInFlight.set(resolved, task);
+  if (!forceServer) {
+    wardInitInFlight.set(resolved, task);
+  }
   return task;
 }
 
@@ -1266,9 +1276,83 @@ export async function fetchChannelEquipmentFromFirebase(wardId: string): Promise
   }
 }
 
+async function commitWithWardBootstrapRetry(
+  resolved: string,
+  writeFn: () => Promise<void>,
+  atomicFallbackFn: (minimalWardDoc: Record<string, any>) => Promise<void>
+): Promise<void> {
+  try {
+    await writeFn();
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    const code = String(err?.code || '');
+    if (code !== 'permission-denied' && !msg.includes('Missing or insufficient permissions')) {
+      throw err;
+    }
+    verifiedServerWards.delete(resolved);
+    cachedWardDocs.delete(resolved);
+    const reinit = await ensureWardWorkspaceInitialized(resolved, undefined, { forceServer: true });
+    if (reinit && !reinit._fromCache) {
+      try {
+        await writeFn();
+        return;
+      } catch (retryErr: any) {
+        const retryMsg = String(retryErr?.message || '');
+        const retryCode = String(retryErr?.code || '');
+        if (
+          retryCode !== 'permission-denied' &&
+          !retryMsg.includes('Missing or insufficient permissions')
+        ) {
+          throw retryErr;
+        }
+        // Ward doc already exists on server: do NOT overwrite existing data
+        throw retryErr;
+      }
+    }
+    // Check server existence directly before falling back to atomic create
+    const wardRef = doc(db, 'wards', resolved);
+    let serverConfirmedMissing = false;
+    try {
+      const snap = await getDocFromServer(wardRef);
+      if (snap.exists()) {
+        await writeFn();
+        verifiedServerWards.add(resolved);
+        return;
+      }
+      serverConfirmedMissing = true;
+    } catch (checkErr: any) {
+      const checkCode = String(checkErr?.code || '');
+      if (checkCode === 'not-found') {
+        serverConfirmedMissing = true;
+      } else {
+        throw err;
+      }
+    }
+    if (!serverConfirmedMissing) {
+      throw err;
+    }
+    // Final recovery: atomically create minimal ward doc alongside subcollection write
+    const minimalWardDoc = sanitizeWardPatch(resolved, {
+      id: resolved,
+      name:
+        resolved === DEFAULT_WARD_ID
+          ? 'ห้องวิสัญญี (ANES-MASTER)'
+          : `ห้องวอร์ด ${resolved}`,
+      lists: {},
+      globalChecks: {},
+      emergencyWeekDates: {},
+      deletedItemIds: [],
+      updatedAt: new Date().toISOString(),
+    });
+    await atomicFallbackFn(minimalWardDoc);
+    verifiedServerWards.add(resolved);
+  }
+}
+
 export async function saveChannelEquipmentItemToFirebase(wardId: string, item: EquipmentItem) {
   if (getIsQuotaExceeded()) return item;
   const resolved = resolveWardId(wardId);
+  await authReadyPromise;
   await ensureWardWorkspaceInitialized(resolved);
   let itemWithOptimizedImg = item;
   if (typeof item.img === 'string' && item.img.trim().startsWith('data:image/')) {
@@ -1284,25 +1368,19 @@ export async function saveChannelEquipmentItemToFirebase(wardId: string, item: E
   const cleanPayload = sanitizeEquipmentForFirestore(itemWithOptimizedImg, undefined, resolved);
   const id = cleanPayload.id;
   const path = `wards/${resolved}/equipment/${id}`;
+  const wardRef = doc(db, 'wards', resolved);
   const eqRef = doc(db, 'wards', resolved, 'equipment', id);
   try {
-    try {
-      await setDoc(eqRef, cleanPayload);
-    } catch (err: any) {
-      const msg = String(err?.message || '');
-      const code = String(err?.code || '');
-      if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
-        verifiedServerWards.delete(resolved);
-        const reinit = await ensureWardWorkspaceInitialized(resolved);
-        if (reinit) {
-          await setDoc(eqRef, cleanPayload);
-        } else {
-          throw err;
-        }
-      } else {
-        throw err;
+    await commitWithWardBootstrapRetry(
+      resolved,
+      () => setDoc(eqRef, cleanPayload),
+      (minimalWardDoc) => {
+        const batch = writeBatch(db);
+        batch.set(wardRef, minimalWardDoc);
+        batch.set(eqRef, cleanPayload);
+        return batch.commit();
       }
-    }
+    );
     return { ...itemWithOptimizedImg, id };
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, path);
@@ -1317,19 +1395,34 @@ export async function saveChannelBatchEquipmentToFirebase(
   if (!items || items.length === 0) return true;
   if (getIsQuotaExceeded()) return false;
   const resolved = resolveWardId(wardId);
+  await authReadyPromise;
   await ensureWardWorkspaceInitialized(resolved);
   const path = `wards/${resolved}/equipment`;
+  const wardRef = doc(db, 'wards', resolved);
   try {
     for (let i = 0; i < items.length; i += 400) {
-      const batch = writeBatch(db);
-      const chunk = items.slice(i, i + 400);
-      chunk.forEach((item, idx) => {
+      const chunk = items.slice(i, i + 400).map((item, idx) => {
         const fallbackId = `eq_${Date.now()}_${i + idx}`;
-        const cleanPayload = sanitizeEquipmentForFirestore(item, fallbackId, resolved);
-        const ref = doc(db, 'wards', resolved, 'equipment', cleanPayload.id);
-        batch.set(ref, cleanPayload);
+        return sanitizeEquipmentForFirestore(item, fallbackId, resolved);
       });
-      await batch.commit();
+      await commitWithWardBootstrapRetry(
+        resolved,
+        () => {
+          const batch = writeBatch(db);
+          chunk.forEach((cleanPayload) => {
+            batch.set(doc(db, 'wards', resolved, 'equipment', cleanPayload.id), cleanPayload);
+          });
+          return batch.commit();
+        },
+        (minimalWardDoc) => {
+          const batch = writeBatch(db);
+          batch.set(wardRef, minimalWardDoc);
+          chunk.forEach((cleanPayload) => {
+            batch.set(doc(db, 'wards', resolved, 'equipment', cleanPayload.id), cleanPayload);
+          });
+          return batch.commit();
+        }
+      );
     }
     return true;
   } catch (e) {
@@ -1402,6 +1495,7 @@ export async function fetchChannelDrugsFromFirebase(wardId: string): Promise<Dru
 export async function saveChannelDrugItemToFirebase(wardId: string, item: DrugItem): Promise<boolean> {
   if (getIsQuotaExceeded()) return false;
   const resolved = resolveWardId(wardId);
+  await authReadyPromise;
   await ensureWardWorkspaceInitialized(resolved);
   let itemWithOptimizedImg = item;
   if (typeof item.img === 'string' && item.img.trim().startsWith('data:image/')) {
@@ -1416,8 +1510,19 @@ export async function saveChannelDrugItemToFirebase(wardId: string, item: DrugIt
   }
   const cleanPayload = sanitizeDrugForFirestore(itemWithOptimizedImg, resolved);
   const path = `wards/${resolved}/drugs/${cleanPayload.id}`;
+  const wardRef = doc(db, 'wards', resolved);
+  const drugRef = doc(db, 'wards', resolved, 'drugs', cleanPayload.id);
   try {
-    await setDoc(doc(db, 'wards', resolved, 'drugs', cleanPayload.id), cleanPayload);
+    await commitWithWardBootstrapRetry(
+      resolved,
+      () => setDoc(drugRef, cleanPayload),
+      (minimalWardDoc) => {
+        const batch = writeBatch(db);
+        batch.set(wardRef, minimalWardDoc);
+        batch.set(drugRef, cleanPayload);
+        return batch.commit();
+      }
+    );
     return true;
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, path);
@@ -1429,18 +1534,31 @@ export async function saveChannelBatchDrugsToFirebase(wardId: string, items: Dru
   if (!items || items.length === 0) return true;
   if (getIsQuotaExceeded()) return false;
   const resolved = resolveWardId(wardId);
+  await authReadyPromise;
   await ensureWardWorkspaceInitialized(resolved);
   const path = `wards/${resolved}/drugs`;
+  const wardRef = doc(db, 'wards', resolved);
   try {
     for (let i = 0; i < items.length; i += 400) {
-      const batch = writeBatch(db);
-      const chunk = items.slice(i, i + 400);
-      chunk.forEach((item) => {
-        const cleanPayload = sanitizeDrugForFirestore(item, resolved);
-        const ref = doc(db, 'wards', resolved, 'drugs', cleanPayload.id);
-        batch.set(ref, cleanPayload);
-      });
-      await batch.commit();
+      const chunk = items.slice(i, i + 400).map((item) => sanitizeDrugForFirestore(item, resolved));
+      await commitWithWardBootstrapRetry(
+        resolved,
+        () => {
+          const batch = writeBatch(db);
+          chunk.forEach((cleanPayload) => {
+            batch.set(doc(db, 'wards', resolved, 'drugs', cleanPayload.id), cleanPayload);
+          });
+          return batch.commit();
+        },
+        (minimalWardDoc) => {
+          const batch = writeBatch(db);
+          batch.set(wardRef, minimalWardDoc);
+          chunk.forEach((cleanPayload) => {
+            batch.set(doc(db, 'wards', resolved, 'drugs', cleanPayload.id), cleanPayload);
+          });
+          return batch.commit();
+        }
+      );
     }
     return true;
   } catch (e) {
@@ -1568,7 +1686,7 @@ export async function resetWardEmergencyBagWithWriteBatch(
       writtenCount: standardItems.length,
       cleanedTombstones: [],
       quotaFallback: true,
-      error: 'โควตาการเขียน Firestore เต็มชั่วคราว (สลับไปใช้ Offline Cache)',
+      error: 'โควตาการเขียน Firestore เต็มชั่วคราว (สลับไปใช้หน่วยความจำในเครื่อง)',
     };
   }
 
@@ -1710,7 +1828,7 @@ export async function resetWardEmergencyBagWithWriteBatch(
 
 /**
  * Atomically deletes all legacy/duplicate crash cart documents under `wards/{wardId}/equipment`,
- * writes the exact 44 standard crash cart items, resets cart tombstones & checks, and updates `wards/{wardId}`
+ * writes the exact 38 standard crash cart items, resets cart tombstones & checks, and updates `wards/{wardId}`
  * in chunked Firestore writeBatch commits without touching `bag`, `room`, or `drugs`.
  */
 export async function resetWardCrashCartWithWriteBatch(
@@ -1757,7 +1875,7 @@ export async function resetWardCrashCartWithWriteBatch(
       writtenCount: standardItems.length,
       cleanedTombstones: [],
       quotaFallback: true,
-      error: 'โควตาการเขียน Firestore เต็มชั่วคราว (สลับไปใช้ Offline Cache)',
+      error: 'โควตาการเขียน Firestore เต็มชั่วคราว (สลับไปใช้หน่วยความจำในเครื่อง)',
     };
   }
 
@@ -1927,7 +2045,7 @@ export async function resetWardDrugsWithWriteBatch(
       writtenCount: cleanDrugs.length,
       cleanedTombstones: [],
       quotaFallback: true,
-      error: 'โควตาการเขียน Firestore เต็มชั่วคราว (สลับไปใช้ Offline Cache)',
+      error: 'โควตาการเขียน Firestore เต็มชั่วคราว (สลับไปใช้หน่วยความจำในเครื่อง)',
     };
   }
 
@@ -2075,7 +2193,7 @@ export async function resetWardEquipmentWithWriteBatch(
       writtenCount: standardItems.length,
       cleanedTombstones: [],
       quotaFallback: true,
-      error: 'โควตาการเขียน Firestore เต็มชั่วคราว (สลับไปใช้ Offline Cache)',
+      error: 'โควตาการเขียน Firestore เต็มชั่วคราว (สลับไปใช้หน่วยความจำในเครื่อง)',
     };
   }
 
@@ -2849,6 +2967,8 @@ export async function deleteChannelInFirebase(wardId: string): Promise<boolean> 
       'admin_config',
       'trash',
       'ai_memory',
+      'members',
+      'snapshots',
     ];
     for (const sub of subcollections) {
       try {
@@ -2868,12 +2988,30 @@ export async function deleteChannelInFirebase(wardId: string): Promise<boolean> 
     }
     if (auth.currentUser) {
       await deleteDoc(doc(db, 'wards', resolved)).catch(() => {});
+      verifiedServerWards.delete(resolved);
+      cachedWardDocs.delete(resolved);
     }
     return true;
   } catch (e) {
     handleFirestoreError(e, OperationType.DELETE, path);
     return false;
   }
+}
+
+function withFirestoreTimeout<T>(promise: Promise<T>, ms: number, errorMessage: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(errorMessage)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 export async function checkWardExistsInFirebase(wardId: string): Promise<{
@@ -2885,14 +3023,22 @@ export async function checkWardExistsInFirebase(wardId: string): Promise<{
   if (!resolved) return { exists: false };
   const path = `wards/${resolved}`;
   try {
-    const snap = await getDocFromServer(doc(db, 'wards', resolved));
+    const snap = await withFirestoreTimeout(
+      getDocFromServer(doc(db, 'wards', resolved)),
+      5000,
+      'หมดเวลาตรวจสอบรหัสห้องบนเซิร์ฟเวอร์'
+    );
     return { exists: snap.exists(), data: snap.exists() ? { id: resolved, ...snap.data() } : null };
   } catch (serverErr: any) {
     const msg = String(serverErr?.message || '');
     const code = String(serverErr?.code || '');
-    if (code === 'unavailable' || msg.includes('offline')) {
+    if (code === 'unavailable' || msg.includes('offline') || msg.includes('หมดเวลา')) {
       try {
-        const cachedSnap = await getDoc(doc(db, 'wards', resolved));
+        const cachedSnap = await withFirestoreTimeout(
+          getDoc(doc(db, 'wards', resolved)),
+          2500,
+          'offline'
+        );
         return {
           exists: cachedSnap.exists(),
           offline: true,
@@ -2939,7 +3085,11 @@ export async function migrateWardCodeInFirebase(
 
   const newWardPath = `wards/${newWardId}`;
   try {
-    const oldRemote = await fetchChannelDataFromFirebase(oldWardId).catch(() => null);
+    const oldRemote = await withFirestoreTimeout(
+      fetchChannelDataFromFirebase(oldWardId),
+      6000,
+      'timeout'
+    ).catch(() => null);
     const baseData = oldRemote || options?.fallbackWardData || {};
     const rawOldName = String(baseData.name || '').trim();
     const derivedName =
@@ -2955,7 +3105,11 @@ export async function migrateWardCodeInFirebase(
       updatedAt: new Date().toISOString(),
     });
 
-    await setDoc(doc(db, 'wards', newWardId), cleanNewDoc);
+    await withFirestoreTimeout(
+      setDoc(doc(db, 'wards', newWardId), cleanNewDoc),
+      7000,
+      'หมดเวลาสร้างห้องวอร์ดใหม่บน Firestore กรุณาตรวจสอบอินเทอร์เน็ตหรือโควตา'
+    );
     verifiedServerWards.add(newWardId);
 
     // Ensure current signed-in user has member/admin record on the new ward before protected subcollection writes
@@ -2964,8 +3118,8 @@ export async function migrateWardCodeInFirebase(
       const isOwner =
         Boolean(auth.currentUser.emailVerified) &&
         (auth.currentUser.email || '').toLowerCase().trim() === 'time165311@gmail.com';
-      try {
-        await setDoc(
+      await withFirestoreTimeout(
+        setDoc(
           doc(db, 'wards', newWardId, 'members', uid),
           sanitizeForFirestore({
             uid,
@@ -2979,32 +3133,24 @@ export async function migrateWardCodeInFirebase(
             isOnline: true,
             updatedAt: new Date().toISOString(),
           })
-        );
-      } catch {
-        // Non-blocking fallback
-      }
+        ),
+        5000,
+        'timeout'
+      ).catch(() => {});
     }
 
-    // Clone subcollections from wards/{oldWardId} -> wards/{newWardId}
-    const subcollections = [
-      'equipment',
-      'drugs',
-      'inspection_records',
-      'admin_config',
-      'trash',
-      'ai_memory',
-      'snapshots',
-      'audit_logs',
-      'members',
-      'restock_requisitions',
-    ];
-
-    for (const sub of subcollections) {
+    const cloneSubcollection = async (
+      sub: string,
+      chunkSize: number,
+      timeoutMs: number
+    ): Promise<boolean> => {
       try {
-        const snap = await getDocs(
-          query(collection(db, 'wards', oldWardId, sub), where('wardId', '==', oldWardId))
+        const snap = await withFirestoreTimeout(
+          getDocs(query(collection(db, 'wards', oldWardId, sub), where('wardId', '==', oldWardId))),
+          timeoutMs,
+          `timeout_${sub}`
         );
-        if (snap.empty) continue;
+        if (snap.empty) return true;
 
         const eligibleDocs = snap.docs.filter((d) => {
           if (sub === 'restock_requisitions') {
@@ -3013,37 +3159,74 @@ export async function migrateWardCodeInFirebase(
           }
           return true;
         });
+        if (eligibleDocs.length === 0) return true;
 
-        for (let i = 0; i < eligibleDocs.length; i += 350) {
-          const batch = writeBatch(db);
-          eligibleDocs.slice(i, i + 350).forEach((d) => {
-            const raw = d.data() || {};
-            let payload: Record<string, any>;
-            if (sub === 'equipment') {
-              payload = sanitizeEquipmentForFirestore({ ...(raw as EquipmentItem), id: d.id }, d.id, newWardId);
-              if (payload.channelId !== undefined) payload.channelId = newWardId;
-            } else if (sub === 'drugs') {
-              payload = sanitizeDrugForFirestore({ ...(raw as DrugItem), id: d.id }, newWardId);
-              if (payload.channelId !== undefined) payload.channelId = newWardId;
-            } else {
-              payload = sanitizeForFirestore({
-                ...raw,
-                wardId: newWardId,
-                ...(raw.channelId !== undefined ? { channelId: newWardId } : {}),
-              });
-            }
-            batch.set(doc(db, 'wards', newWardId, sub, d.id), payload);
-          });
-          await batch.commit();
+        const chunks: Array<typeof eligibleDocs> = [];
+        for (let i = 0; i < eligibleDocs.length; i += chunkSize) {
+          chunks.push(eligibleDocs.slice(i, i + chunkSize));
         }
-      } catch {
-        // Skip subcollections blocked by role rules without failing the primary migration
-      }
-    }
 
-    if (options?.deleteOldAfterMigrate && oldWardId !== DEFAULT_WARD_ID) {
-      await deleteChannelInFirebase(oldWardId).catch(() => false);
-    }
+        const results = await Promise.allSettled(
+          chunks.map((chunk) => {
+            const batch = writeBatch(db);
+            chunk.forEach((d) => {
+              const raw = d.data() || {};
+              let payload: Record<string, any>;
+              if (sub === 'equipment') {
+                payload = sanitizeEquipmentForFirestore({ ...(raw as EquipmentItem), id: d.id }, d.id, newWardId);
+                if (payload.channelId !== undefined) payload.channelId = newWardId;
+              } else if (sub === 'drugs') {
+                payload = sanitizeDrugForFirestore({ ...(raw as DrugItem), id: d.id }, newWardId);
+                if (payload.channelId !== undefined) payload.channelId = newWardId;
+              } else {
+                payload = sanitizeForFirestore({
+                  ...raw,
+                  wardId: newWardId,
+                  ...(raw.channelId !== undefined ? { channelId: newWardId } : {}),
+                });
+              }
+              batch.set(doc(db, 'wards', newWardId, sub, d.id), payload);
+            });
+            return withFirestoreTimeout(batch.commit(), timeoutMs, `commit_timeout_${sub}`);
+          })
+        );
+        return results.every((r) => r.status === 'fulfilled');
+      } catch (err) {
+        console.warn(`cloneSubcollection(${sub}) failed:`, err);
+        return false;
+      }
+    };
+
+    // Phase 1: Migrate essential operational data in parallel with small safe batches
+    const phase1Results = await Promise.all([
+      cloneSubcollection('admin_config', 50, 6000),
+      cloneSubcollection('members', 50, 6000),
+      cloneSubcollection('equipment', 25, 8000),
+      cloneSubcollection('drugs', 40, 8000),
+    ]);
+    const phase1AllOk = phase1Results.every(Boolean);
+
+    // Phase 2: Clone history/archive collections & clean old room ONLY if all migrations succeeded
+    void Promise.all([
+      cloneSubcollection('inspection_records', 50, 10000),
+      cloneSubcollection('trash', 50, 10000),
+      cloneSubcollection('ai_memory', 50, 10000),
+      cloneSubcollection('snapshots', 5, 12000),
+      cloneSubcollection('audit_logs', 100, 10000),
+      cloneSubcollection('restock_requisitions', 50, 10000),
+    ]).then((phase2Results) => {
+      const phase2AllOk = phase2Results.every(Boolean);
+      if (
+        options?.deleteOldAfterMigrate &&
+        oldWardId !== DEFAULT_WARD_ID &&
+        phase1AllOk &&
+        phase2AllOk
+      ) {
+        void deleteChannelInFirebase(oldWardId).catch(() => false);
+      } else if (options?.deleteOldAfterMigrate && (!phase1AllOk || !phase2AllOk)) {
+        console.warn('Skipped deleting old ward after migration because some subcollections failed to copy.');
+      }
+    });
 
     return { ok: true, wardId: newWardId, name: derivedName };
   } catch (e: any) {

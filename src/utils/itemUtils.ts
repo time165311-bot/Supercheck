@@ -845,6 +845,82 @@ export function recomputeDrugFromLots(drug: DrugItem): DrugItem {
 }
 
 /**
+ * Returns drug lot batches with quantity > 0, sorted by earliest expiryDate first (FEFO).
+ */
+export function getActiveDrugLots(drug: DrugItem): DrugLotBatch[] {
+  const rawLots = Array.isArray(drug.lots) && drug.lots.length > 0
+    ? drug.lots
+    : Array.isArray(drug.batches) && drug.batches.length > 0
+    ? drug.batches
+    : [];
+  if (rawLots.length === 0) return [];
+
+  return rawLots
+    .map((lot) => ({
+      lotNumber: String(lot.lotNumber || '').trim(),
+      expiryDate: normalizeExpDateToIso(lot.expiryDate) || String(lot.expiryDate || '').trim(),
+      quantity: Math.max(0, Number(lot.quantity) || 0),
+      receivedDate: lot.receivedDate ? (normalizeExpDateToIso(lot.receivedDate) || lot.receivedDate) : undefined,
+    }))
+    .filter((l) => l.quantity > 0)
+    .sort((a, b) => {
+      const da = a.expiryDate || '9999-12-31';
+      const db = b.expiryDate || '9999-12-31';
+      return da.localeCompare(db);
+    });
+}
+
+/**
+ * Formats drug report "หมายเหตุ" lines consistently across PDF preview, HTML print, and Google Sheets.
+ * - Multiple active lots (qty > 0): one line per lot (`Lot X (qty) · Exp: DD/MM/BBBB`), hiding depleted lots (qty = 0).
+ * - Single active lot with named lotNumber: `Exp: DD/MM/BBBB (Lot X: qty)`.
+ * - No active lots / legacy item: `Exp: DD/MM/BBBB`.
+ * Appends `drug.note` at the end when present.
+ */
+export function formatDrugReportNoteLines(
+  drug: DrugItem,
+  formatExpDate: (dateStr?: string) => string
+): string[] {
+  const lines: string[] = [];
+  const activeLots = getActiveDrugLots(drug);
+
+  if (activeLots.length > 1) {
+    for (const lot of activeLots) {
+      const expText = lot.expiryDate ? formatExpDate(lot.expiryDate) : '';
+      const validExp = expText && expText !== '-' ? expText : '';
+      const lotLabel = lot.lotNumber && lot.lotNumber !== 'LOT-DEFAULT'
+        ? `Lot ${lot.lotNumber} (${lot.quantity})`
+        : `ล็อต (${lot.quantity})`;
+      lines.push(validExp ? `${lotLabel} · Exp: ${validExp}` : lotLabel);
+    }
+  } else if (activeLots.length === 1) {
+    const lot = activeLots[0];
+    const expText = lot.expiryDate ? formatExpDate(lot.expiryDate) : formatExpDate(drug.expDate || drug.exp);
+    const validExp = expText && expText !== '-' ? expText : '';
+    const hasNamedLot = Boolean(lot.lotNumber && lot.lotNumber !== 'LOT-DEFAULT');
+    if (validExp && hasNamedLot) {
+      lines.push(`Exp: ${validExp} (${lot.lotNumber}: ${lot.quantity})`);
+    } else if (validExp) {
+      lines.push(`Exp: ${validExp}`);
+    } else if (hasNamedLot) {
+      lines.push(`Lot ${lot.lotNumber} (${lot.quantity})`);
+    }
+  } else {
+    const expFormatted = drug.expDate ? formatExpDate(drug.expDate) : '';
+    if (expFormatted && expFormatted !== '-') {
+      lines.push(`Exp: ${expFormatted}`);
+    }
+  }
+
+  const extraNote = String(drug.note || '').trim();
+  if (extraNote) {
+    lines.push(extraNote);
+  }
+
+  return lines;
+}
+
+/**
  * Performs FEFO (First Expired, First Out) deduction across a drug's lot batches,
  * clamping remaining quantities safely at >= 0.
  */

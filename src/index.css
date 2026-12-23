@@ -8,7 +8,7 @@
 }
 
 @layer base {
-  /* Comfortable root font scale for crisp Thai & English legibility across mobile and desktop */
+  /* Comfortable fluid root font scale for crisp Thai & English legibility across mobile, laptop, desktop, and ultrawide */
   html {
     font-size: 15px;
   }
@@ -20,6 +20,26 @@
   @media (min-width: 1024px) {
     html {
       font-size: 16px;
+    }
+  }
+  @media (min-width: 1440px) {
+    html {
+      font-size: 16.5px;
+    }
+  }
+  @media (min-width: 1680px) {
+    html {
+      font-size: 17px;
+    }
+  }
+  @media (min-width: 1920px) {
+    html {
+      font-size: 17.5px;
+    }
+  }
+  @media (min-width: 2400px) {
+    html {
+      font-size: 18.5px;
     }
   }
 
@@ -100,13 +120,6 @@
 
 .nowrap-unit {
   white-space: nowrap !important;
-}
-
-.font-valorant {
-  font-family: 'Teko', sans-serif !important;
-  text-transform: uppercase;
-  line-height: 1 !important;
-  letter-spacing: 1px !important;
 }
 
 .no-scrollbar::-webkit-scrollbar {

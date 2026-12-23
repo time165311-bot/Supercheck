@@ -165,6 +165,7 @@ export interface SubmitReportPayload {
   date: string;
   who: string;
   inspectorPos?: string;
+  signature?: string;
   user: string;
   location?: string;
   note?: string;
@@ -224,28 +225,29 @@ export function buildReportSyncKey(params: {
   date?: string;
   monthYear?: string;
   week?: number | string;
+  wardId?: string;
 }): string {
   const rawType = String(params.type || 'eq').trim().toLowerCase();
   const typeKey = rawType === 'equipment' ? 'eq' : rawType;
   const datePart = String(params.date || getBangkokTodayIso()).trim().slice(0, 10);
   const monthPart = datePart.slice(0, 7) || String(params.monthYear || '').trim();
+  const wardPrefix = params.wardId ? `${String(params.wardId).trim()}_` : '';
   const cleanLoc = String(params.location || 'all')
     .trim()
     .replace(/\s+/g, '')
     .toUpperCase();
 
   if (typeKey === 'bag' || typeKey === 'cart') {
-    const wk = params.week !== undefined && params.week !== '' ? `_w${params.week}` : '';
-    return `${typeKey}_${monthPart}${wk}`;
+    return `${wardPrefix}${typeKey}_${monthPart}`;
   }
   if (typeKey === 'drug') {
     const subCat = String(params.category || 'monthly').trim().toLowerCase();
-    return `drug_${subCat}_${datePart}`;
+    return `${wardPrefix}drug_${subCat}_${monthPart}`;
   }
   if (typeKey === 'restock') {
-    return `restock_${datePart}`;
+    return `${wardPrefix}restock_${datePart}`;
   }
-  return `${typeKey}_${cleanLoc}_${datePart}`;
+  return `${wardPrefix}${typeKey}_${cleanLoc}_${datePart}`;
 }
 
 export function getSubmittedReportRecord(reportKey: string): SubmittedReportRecord | null {
@@ -263,7 +265,7 @@ export function getSubmittedReportRecord(reportKey: string): SubmittedReportReco
 
 export function markReportKeySubmitted(
   reportKey: string,
-  meta: { sheetName: string; who: string }
+  meta: { sheetName: string; who: string; sentAt?: string }
 ): void {
   if (!reportKey || typeof window === 'undefined') return;
   try {
@@ -273,19 +275,49 @@ export function markReportKeySubmitted(
       key: reportKey,
       sheetName: meta.sheetName,
       who: meta.who,
-      sentAt: new Date().toLocaleString('th-TH'),
+      sentAt: meta.sentAt || new Date().toLocaleString('th-TH'),
     };
-    // Keep last 100 entries bounded
-    const entries = Object.entries(map).slice(-100);
+    const entries = Object.entries(map).slice(-120);
     localStorage.setItem(SUBMITTED_REPORTS_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
   } catch {
     // ignore storage quota errors
   }
 }
 
+export async function syncSubmittedReportsFromCloud(wardId?: string): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    const { fetchHaAuditLogs } = await import('./firebase');
+    const logs = await fetchHaAuditLogs(100, wardId);
+    const gasLogs = logs.filter((l) => l.targetCollection === 'gas_sheet_export' && l.targetId);
+    if (gasLogs.length === 0) return;
+
+    const raw = localStorage.getItem(SUBMITTED_REPORTS_STORAGE_KEY);
+    const map: Record<string, SubmittedReportRecord> = raw ? JSON.parse(raw) || {} : {};
+    // Process oldest to newest so newest wins
+    [...gasLogs].reverse().forEach((log) => {
+      const key = String(log.targetId || '').trim();
+      if (!key) return;
+      const tsStr = log.timestamp
+        ? new Date(log.timestamp).toLocaleString('th-TH')
+        : new Date().toLocaleString('th-TH');
+      map[key] = {
+        key,
+        sheetName: log.itemName || String(log.details?.sheetName || '-'),
+        who: log.operatorName || log.userName || 'เจ้าหน้าที่',
+        sentAt: String(log.details?.sentAtThai || tsStr),
+      };
+    });
+    const entries = Object.entries(map).slice(-120);
+    localStorage.setItem(SUBMITTED_REPORTS_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // non-fatal cloud sync fallback
+  }
+}
+
 export async function sendInspectionToGas(
   apiUrl: string,
-  payload: SubmitReportPayload
+  payload: SubmitReportPayload & { wardId?: string; userId?: string }
 ): Promise<{ success: boolean; message: string; reportKey?: string }> {
   if (!apiUrl) {
     return { success: false, message: 'ไม่ได้ตั้งค่า Google Apps Script Web App URL (บันทึกในเครื่องเรียบร้อยแล้ว)' };
@@ -300,6 +332,7 @@ export async function sendInspectionToGas(
       date: payload.date,
       monthYear: payload.monthYear,
       week: payload.week,
+      wardId: payload.wardId,
     });
 
   try {
@@ -324,10 +357,42 @@ export async function sendInspectionToGas(
         message: data?.message || `เกิดข้อผิดพลาดในการส่งข้อมูลเข้า Google Sheet (HTTP ${res.status})`,
       };
     }
+    const sheetName = payload.sheetName || payload.sheet || payload.title || '-';
+    const whoName = payload.who || payload.user || 'เจ้าหน้าที่';
+    const sentAtThai = new Date().toLocaleString('th-TH');
     markReportKeySubmitted(resolvedKey, {
-      sheetName: payload.sheetName || payload.sheet || payload.title || '-',
-      who: payload.who || payload.user || 'เจ้าหน้าที่',
+      sheetName,
+      who: whoName,
+      sentAt: sentAtThai,
     });
+    try {
+      const { recordHaAuditLog } = await import('./firebase');
+      await recordHaAuditLog(
+        {
+          wardId: payload.wardId,
+          timestamp: new Date().toISOString(),
+          userId: payload.userId || payload.user || 'system',
+          userName: whoName,
+          operatorName: whoName,
+          role: 'staff',
+          action: 'EXPORT_EXCEL',
+          targetCollection: 'gas_sheet_export',
+          targetId: resolvedKey,
+          itemName: sheetName,
+          category: payload.type,
+          details: {
+            sheetName,
+            sentAtThai,
+            reportType: payload.type,
+            date: payload.date,
+            channelId: payload.wardId,
+          },
+        },
+        payload.wardId
+      );
+    } catch {
+      // ignore cloud audit log errors
+    }
     return {
       success: true,
       message: data?.message || 'ส่งข้อมูลรายงานเข้า Google Sheet เรียบร้อยแล้ว',

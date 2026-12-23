@@ -96,8 +96,8 @@ export const PinUnlockModal: React.FC<PinUnlockModalProps> = ({
       <form onSubmit={handleSubmit} className="p-5 space-y-4">
         <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
           {actionLabel
-            ? `กรุณากรอก PIN 4 หลักเพื่อปลดล็อกการแก้ไข (${actionLabel})`
-            : 'ห้องวอร์ดนี้เปิดใช้งานรหัส PIN ป้องกันการแก้ไข กรุณากรอก PIN 4 หลักเพื่อดำเนินการต่อ'}
+            ? `กรุณากรอกรหัส PIN 4 หลักประจำวอร์ด (ขอรับได้จากผู้ดูแลระบบ/หัวหน้าเวร) เพื่อยืนยันการ${actionLabel} ระบบจะจำสิทธิ์ตลอดเซสชันนี้`
+            : 'ห้องวอร์ดนี้เปิดใช้งานรหัส PIN 4 หลักประจำวอร์ด (ขอรับได้จากผู้ดูแลระบบ/หัวหน้าเวร) ระบบจะจำสิทธิ์การปลดล็อกตลอดเซสชันนี้'}
         </p>
 
         <div>

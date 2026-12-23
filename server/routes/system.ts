@@ -10,7 +10,7 @@ import {
 const SPARK_PLAN_QUOTA_MB = 1024;
 const GITHUB_RECOMMENDED_LIMIT_MB = 1024;
 const FIRESTORE_DOC_OVERHEAD_BYTES = 32;
-const GITHUB_REPO = 'time165311-bot/checktest';
+const GITHUB_REPO = (process.env.GITHUB_REPO || 'time165311-bot/checktest').trim();
 
 function resolveFirebaseProjectId(): string {
   try {

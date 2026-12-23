@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, CheckCircle2, CloudUpload, Pencil, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Pencil, Trash2 } from 'lucide-react';
 
 export interface FloatingActionMenuProps {
   isOpen: boolean;
@@ -11,14 +11,13 @@ export interface FloatingActionMenuProps {
   onClose: () => void;
   onEdit: () => void;
   onToggleDefect?: () => void;
-  onSaveToDatabase?: () => Promise<boolean | void> | boolean | void;
   onDelete?: () => void;
 }
 
 /**
  * Viewport-safe portal action menu anchored to a trigger button.
- * Automatically flips upward near the bottom of the screen so primary
- * actions like "แก้ไขรายละเอียด" and "บันทึกเข้าฐานข้อมูล" are never clipped.
+ * Automatically flips upward near the bottom of the screen so actions
+ * like "แก้ไขรายละเอียด" are never clipped.
  */
 export const FloatingActionMenu: React.FC<FloatingActionMenuProps> = ({
   isOpen,
@@ -29,7 +28,6 @@ export const FloatingActionMenu: React.FC<FloatingActionMenuProps> = ({
   onClose,
   onEdit,
   onToggleDefect,
-  onSaveToDatabase,
   onDelete,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -137,22 +135,6 @@ export const FloatingActionMenu: React.FC<FloatingActionMenuProps> = ({
         <Pencil size={14} className="text-slate-500 dark:text-zinc-400 shrink-0" />
         <span>แก้ไขรายละเอียด</span>
       </button>
-
-      {onSaveToDatabase && (
-        <button
-          type="button"
-          role="menuitem"
-          onClick={(e) => {
-            e.stopPropagation();
-            onClose();
-            void onSaveToDatabase();
-          }}
-          className="w-full px-3.5 py-2.5 text-left flex items-center gap-2.5 font-medium text-slate-800 dark:text-[#E3E3E3] hover:bg-slate-100 dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-        >
-          <CloudUpload size={14} className="text-slate-500 dark:text-zinc-400 shrink-0" />
-          <span>บันทึกเข้าฐานข้อมูล</span>
-        </button>
-      )}
 
       {onToggleDefect && (
         <button

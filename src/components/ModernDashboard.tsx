@@ -419,57 +419,6 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = React.memo(({
     onNavigate(targetView);
   };
 
-  // Weather State (never prompts browser geolocation automatically on mount)
-  const [weatherData, setWeatherData] = useState<{
-    temp: number;
-    humidity: number;
-    condition: string;
-    locationName: string;
-    isEstimated: boolean;
-  }>({
-    temp: 26,
-    humidity: 82,
-    condition: 'ปลอดโปร่ง',
-    locationName: 'กรุงเทพฯ',
-    isEstimated: true,
-  });
-
-  const fetchWeatherByCoords = useCallback(async (lat = 13.7563, lon = 100.5018, label = 'กรุงเทพฯ') => {
-    try {
-      const res = await fetch(`/api/weather?latitude=${lat}&longitude=${lon}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.current) {
-          setWeatherData({
-            temp: Math.round(data.current.temperature_2m || 26),
-            humidity: Math.round(data.current.relative_humidity_2m || 80),
-            condition: data.current.is_day ? 'ท้องฟ้าโปร่ง' : 'ปลอดโปร่ง',
-            locationName: label,
-            isEstimated: false,
-          });
-        }
-      }
-    } catch {
-      // Keep quiet default fallback
-    }
-  }, []);
-
-  useEffect(() => {
-    void fetchWeatherByCoords();
-  }, [fetchWeatherByCoords]);
-
-  const handleRequestWeatherLocation = () => {
-    if (!('geolocation' in navigator)) return;
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        void fetchWeatherByCoords(pos.coords.latitude, pos.coords.longitude, 'ตำแหน่งปัจจุบัน');
-      },
-      () => {
-        // Keep current fallback if denied
-      }
-    );
-  };
-
   const computedStats = useMemo(
     () =>
       calculateOverallInventoryStats({
@@ -488,6 +437,115 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = React.memo(({
 
   const { drugsCount, equipmentCount, bagCount, cartCount } = computedStats;
   const totalInventoryCount = computedStats.grandTotal;
+
+  // Per-category readiness breakdown (4 core modules)
+  const categoryReadiness = useMemo(() => {
+    // 1. Drugs
+    let drugTotal = 0;
+    let drugReady = 0;
+    let drugIssue = 0;
+    (drugs || []).forEach((d) => {
+      if (!isValidInventoryItem(d)) return;
+      drugTotal++;
+      if (Number(d.remaining) <= 0) drugIssue++;
+      else drugReady++;
+    });
+
+    // 2. Room equipment
+    let eqTotal = 0;
+    let eqReady = 0;
+    let eqIssue = 0;
+    const seenEq = new Set<string>();
+    ROOMS.forEach((r) => {
+      if (!r.m) return;
+      const roomItems = equipment?.[r.id] || [];
+      const roomChecks = globalChecks?.[r.id] || {};
+      roomItems.forEach((it, idx) => {
+        if (!isValidInventoryItem(it)) return;
+        if (it.id) {
+          if (seenEq.has(it.id)) return;
+          seenEq.add(it.id);
+        }
+        eqTotal++;
+        const itemKey = it.id || `${r.id}_${idx}`;
+        const altKey = `${r.n}|${it.name}|${it.code || ''}`;
+        const st = roomChecks[itemKey] || roomChecks[altKey];
+        if (st?.result === 'ปกติ') eqReady++;
+        else if (st?.result === 'ผิดปกติ') eqIssue++;
+      });
+    });
+
+    // 3 & 4. Emergency bag & Crash cart
+    const computeListCat = (catKey: 'bag' | 'cart') => {
+      let total = 0;
+      let ready = 0;
+      let issue = 0;
+      const seen = new Set<string>();
+      const catChecks = globalChecks?.[catKey] || {};
+      const groups = lists?.[catKey]?.groups || {};
+      Object.entries(groups).forEach(([gName, arr]) => {
+        (arr || []).forEach((it, idx) => {
+          if (!isValidInventoryItem(it)) return;
+          const itemKey = it.id || `${catKey}_${gName}_${idx}`;
+          if (it.id) {
+            if (seen.has(it.id)) return;
+            seen.add(it.id);
+          }
+          total++;
+          const st = catChecks[itemKey] || catChecks[`${catKey}_${idx}`];
+          if (st?.result === 'ปกติ') ready++;
+          else if (st?.result === 'ผิดปกติ') issue++;
+        });
+      });
+      return { total, ready, issue };
+    };
+
+    const bag = computeListCat('bag');
+    const cart = computeListCat('cart');
+
+    return [
+      {
+        id: 'bag',
+        label: 'กระเป๋าฉุกเฉิน',
+        total: bag.total,
+        ready: bag.ready,
+        issue: bag.issue,
+        pct: bag.total > 0 ? Math.round((bag.ready / bag.total) * 100) : 0,
+        targetView: 'bag_check' as const,
+        barColor: 'bg-amber-500 dark:bg-amber-400',
+      },
+      {
+        id: 'cart',
+        label: 'รถฉุกเฉิน',
+        total: cart.total,
+        ready: cart.ready,
+        issue: cart.issue,
+        pct: cart.total > 0 ? Math.round((cart.ready / cart.total) * 100) : 0,
+        targetView: 'cart_check' as const,
+        barColor: 'bg-indigo-500 dark:bg-indigo-400',
+      },
+      {
+        id: 'medicine',
+        label: 'คลังยาและสารน้ำ',
+        total: drugTotal,
+        ready: drugReady,
+        issue: drugIssue,
+        pct: drugTotal > 0 ? Math.round((drugReady / drugTotal) * 100) : 0,
+        targetView: 'drug_check' as const,
+        barColor: 'bg-emerald-500 dark:bg-[#66C296]',
+      },
+      {
+        id: 'equipment',
+        label: 'ครุภัณฑ์ห้องผ่าตัด',
+        total: eqTotal,
+        ready: eqReady,
+        issue: eqIssue,
+        pct: eqTotal > 0 ? Math.round((eqReady / eqTotal) * 100) : 0,
+        targetView: 'room_check' as const,
+        barColor: 'bg-blue-500 dark:bg-[#A8C7FA]',
+      },
+    ];
+  }, [drugs, equipment, lists, globalChecks]);
 
   // Defective items list (Strictly matched against existing valid inventory items)
   const defectiveItems = useMemo<Array<{
@@ -817,7 +875,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = React.memo(({
       `}</style>
 
       {/* Main Container (Uniform grid gap without double padding or horizontal bleed) */}
-      <div className="space-y-5 relative z-10 w-full max-w-7xl mx-auto overflow-x-clip lg:grid lg:grid-cols-2 lg:gap-6 lg:space-y-0">
+      <div className="space-y-5 relative z-10 w-full max-w-[1680px] mx-auto overflow-x-clip lg:grid lg:grid-cols-2 lg:gap-6 xl:gap-8 lg:space-y-0">
 
         {/* Minimalist Ward Notice Banner (synced from Admin Center App Rules) */}
         {wardAppRules?.noticeEnabled && wardAppRules.noticeText?.trim() && (
@@ -951,59 +1009,35 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = React.memo(({
           </div>
         </header>
 
-        {/* 1. Unified Ward Selector & Live Ward Weather Card */}
+        {/* 1. Unified Ward Selector */}
         <div
-          className={`w-full min-w-0 p-3.5 sm:p-5 rounded-3xl panel-surface-minimal lg:col-span-2 relative overflow-hidden transition-colors ${
+          className={`w-full min-w-0 p-3 sm:p-4 rounded-2xl panel-surface-minimal lg:col-span-2 relative overflow-hidden transition-colors ${
             isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-900'
           }`}
         >
-          {/* Ward / Channel Selector & Live Weather */}
-          <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-2.5 sm:gap-4">
-            <div className={`flex items-center justify-between gap-3 w-full md:w-auto px-3.5 lg:px-4 py-2 rounded-2xl min-w-0 ${
-              isDarkMode ? 'bg-[#26282B]' : 'bg-slate-100/80'
-            }`}>
-              <div className="flex items-center gap-2 min-w-0">
-                <span className={`text-[11px] sm:text-xs font-bold shrink-0 ${isDarkMode ? 'text-[#8E918F]' : 'text-slate-500'}`}>
-                  วอร์ด:
-                </span>
-                <span className={`text-xs sm:text-sm lg:text-base font-bold truncate ${isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-900'}`}>
-                  {activeChannel?.name || 'ห้องวิสัญญี (ANES-MASTER)'}
-                </span>
-              </div>
-
-              {onOpenChannelSelector && (
-                <button
-                  type="button"
-                  onClick={onOpenChannelSelector}
-                  className={`px-3 py-1.5 rounded-lg text-[11px] lg:text-xs font-bold transition-colors shrink-0 active:opacity-80 cursor-pointer whitespace-nowrap ${
-                    isDarkMode
-                      ? 'bg-[#1A1B1E] hover:bg-[#323438] text-[#E3E3E3]'
-                      : 'bg-white hover:bg-slate-50 text-slate-800 shadow-2xs'
-                  }`}
-                >
-                  สลับวอร์ด
-                </button>
-              )}
+          <div className="relative z-10 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className={`text-xs font-bold shrink-0 ${isDarkMode ? 'text-[#8E918F]' : 'text-slate-500'}`}>
+                วอร์ด:
+              </span>
+              <span className={`text-sm lg:text-base font-bold truncate ${isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-900'}`}>
+                {activeChannel?.name || 'ห้องวิสัญญี (ANES-MASTER)'}
+              </span>
             </div>
 
-            <button
-              type="button"
-              onClick={handleRequestWeatherLocation}
-              title="แตะเพื่ออัปเดตสภาพอากาศตามตำแหน่งปัจจุบัน"
-              className={`flex items-center justify-between sm:justify-start gap-2.5 px-3.5 lg:px-4 py-2 rounded-2xl text-xs lg:text-sm shrink-0 cursor-pointer transition-colors ${
-                isDarkMode
-                  ? 'bg-[#26282B] hover:bg-[#303236] text-[#C4C7C5]'
-                  : 'bg-slate-100/80 hover:bg-slate-200/70 text-slate-600'
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                <Sun className="w-4 h-4 text-amber-500 shrink-0" />
-                <span className={`font-bold tabular-nums lg:text-base ${isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-900'}`}>{weatherData.temp}°C</span>
-                <span className="truncate lg:text-sm">
-                  {weatherData.locationName} ({weatherData.condition} · ความชื้น {weatherData.humidity}%)
-                </span>
-              </div>
-            </button>
+            {onOpenChannelSelector && (
+              <button
+                type="button"
+                onClick={onOpenChannelSelector}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-colors shrink-0 active:opacity-80 cursor-pointer whitespace-nowrap border ${
+                  isDarkMode
+                    ? 'bg-[#26282B] hover:bg-[#323438] border-white/10 text-[#E3E3E3]'
+                    : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
+                }`}
+              >
+                สลับวอร์ด
+              </button>
+            )}
           </div>
         </div>
 
@@ -1344,7 +1378,7 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = React.memo(({
                 <span className="text-xl sm:text-2xl font-black text-slate-900 dark:text-[#E3E3E3] leading-none tabular-nums">
                   {stats.completionPct}%
                 </span>
-                <span className="text-[11px] font-bold text-slate-500 dark:text-[#A3A8AE] uppercase tracking-tight mt-0.5">Ready</span>
+                <span className="text-[11px] font-bold text-slate-500 dark:text-[#A3A8AE] tracking-tight mt-0.5">ความพร้อม</span>
               </div>
             </div>
 
@@ -1399,6 +1433,55 @@ export const ModernDashboard: React.FC<ModernDashboardProps> = React.memo(({
                 </div>
               </div>
             </div>
+          </div>
+
+          {/* Per-Category Readiness Breakdown (4 Modules) */}
+          <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-4 border-t ${isDarkMode ? 'border-white/10' : 'border-slate-200/80'}`}>
+            {categoryReadiness.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => handleCategorySelect(cat.targetView)}
+                className={`text-left p-3.5 rounded-2xl border transition-colors cursor-pointer active:scale-[0.99] space-y-2 ${
+                  isDarkMode
+                    ? 'bg-[#1A1B1E] hover:bg-[#232528] border-white/[0.08]'
+                    : 'bg-slate-50/80 hover:bg-slate-100/90 border-slate-200/70'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`text-xs font-bold truncate ${isDarkMode ? 'text-[#E3E3E3]' : 'text-slate-800'}`}>
+                    {cat.label}
+                  </span>
+                  <span className={`text-xs font-mono font-bold tabular-nums shrink-0 ${isDarkMode ? 'text-[#C4C7C5]' : 'text-slate-600'}`}>
+                    {cat.pct}%
+                  </span>
+                </div>
+                <div className={`w-full h-1.5 rounded-full overflow-hidden ${isDarkMode ? 'bg-white/10' : 'bg-slate-200'}`}>
+                  <div
+                    className={`h-full rounded-full transition-[width] duration-300 ${cat.issue > 0 ? 'bg-rose-500' : cat.barColor}`}
+                    style={{ width: `${cat.pct}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                  <span className={isDarkMode ? 'text-[#A3A8AE]' : 'text-slate-500'}>
+                    พร้อมใช้ {cat.ready}/{cat.total}
+                  </span>
+                  {cat.issue > 0 ? (
+                    <span className="font-semibold text-rose-600 dark:text-[#F28B82]">
+                      ปัญหา {cat.issue}
+                    </span>
+                  ) : cat.total > 0 && cat.ready === cat.total ? (
+                    <span className="font-semibold text-emerald-600 dark:text-[#81C995]">
+                      ครบถ้วน
+                    </span>
+                  ) : (
+                    <span className={isDarkMode ? 'text-[#8E918F]' : 'text-slate-400'}>
+                      รอตรวจ {Math.max(0, cat.total - cat.ready - cat.issue)}
+                    </span>
+                  )}
+                </div>
+              </button>
+            ))}
           </div>
         </div>
 

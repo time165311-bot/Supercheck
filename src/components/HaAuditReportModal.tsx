@@ -673,10 +673,10 @@ export const HaAuditReportModal: React.FC<HaAuditReportModalProps> = ({
                       <th className="p-3 w-28">รหัสยา</th>
                       <th className="p-3">ชื่อยาและขนาดความแรง</th>
                       <th className="p-3 w-32">ประเภท</th>
-                      <th className="p-3 w-28">Lot / Batch</th>
+                      <th className="p-3 w-28">ล็อต / รุ่นผลิต</th>
                       <th className="p-3 w-28">วันหมดอายุ</th>
                       <th className="p-3 w-20 text-center">คงเหลือ</th>
-                      <th className="p-3 w-20 text-center">Par Level</th>
+                      <th className="p-3 w-20 text-center">ยอดขั้นต่ำ</th>
                       <th className="p-3 w-36">สถานะการประเมิน</th>
                     </tr>
                   </thead>

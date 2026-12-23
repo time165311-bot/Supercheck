@@ -2,6 +2,7 @@ import React, { useMemo, useState, useEffect } from 'react';
 import type { User as FirebaseAuthUser } from 'firebase/auth';
 import { Loader2, Moon, Sun } from 'lucide-react';
 import { getKnownWardsForUid, sanitizeWardCode } from '../utils/wardUtils';
+import { checkWardExistsInFirebase } from '../services/firebase';
 
 interface LoginScreenProps {
   theme: 'light' | 'dark';
@@ -65,6 +66,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [wardCode, setWardCode] = useState('');
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [pendingNewWardCode, setPendingNewWardCode] = useState<string | null>(null);
 
   const hasAuthenticatedAccount = Boolean(firebaseUser && !firebaseUser.isAnonymous);
 
@@ -97,24 +99,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       ? savedProfile.avatarUrl
       : firebaseUser?.photoURL || null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError('');
-
-    if (!hasAuthenticatedAccount) return;
-
-    const trimmed = wardCode.trim();
-    const isPersonal = !trimmed;
-
-    let resolvedWard = '';
-    if (!isPersonal) {
-      if (!/^[A-Za-z0-9_-]{2,48}$/.test(trimmed)) {
-        setFormError('รหัสห้องวอร์ดต้องเป็นตัวอักษรภาษาอังกฤษ ตัวเลข หรือขีด (-) ตั้งแต่ 2 ตัวอักษรขึ้นไป');
-        return;
-      }
-      resolvedWard = sanitizeWardCode(trimmed);
-    }
-
+  const proceedToWorkspace = async (resolvedWard: string, isPersonal: boolean) => {
     setSubmitting(true);
     try {
       await onConfirmWorkspace({
@@ -128,6 +113,44 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+    setPendingNewWardCode(null);
+
+    if (!hasAuthenticatedAccount) return;
+
+    const trimmed = wardCode.trim();
+    const isPersonal = !trimmed;
+
+    let resolvedWard = '';
+    if (!isPersonal) {
+      if (!/^[A-Za-z0-9_-]{2,48}$/.test(trimmed)) {
+        setFormError('รหัสห้องวอร์ดต้องเป็นตัวอักษรภาษาอังกฤษ ตัวเลข หรือขีด (-) ตั้งแต่ 2 ตัวอักษรขึ้นไป');
+        return;
+      }
+      resolvedWard = sanitizeWardCode(trimmed);
+      const isKnownWard = knownWards.some((w) => w.id.toUpperCase() === resolvedWard.toUpperCase());
+      if (!isKnownWard) {
+        setSubmitting(true);
+        try {
+          const check = await checkWardExistsInFirebase(resolvedWard);
+          if (!check.exists && !check.offline) {
+            setPendingNewWardCode(resolvedWard);
+            setSubmitting(false);
+            return;
+          }
+        } catch {
+          // Allow falling through if check fails unexpectedly
+        } finally {
+          setSubmitting(false);
+        }
+      }
+    }
+
+    await proceedToWorkspace(resolvedWard, isPersonal);
   };
 
   const shellCls = isDark ? 'bg-[#131314] text-[#E3E3E3]' : 'bg-white text-slate-900';
@@ -270,6 +293,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 onChange={(e) => {
                   setWardCode(e.target.value);
                   if (formError) setFormError('');
+                  if (pendingNewWardCode) setPendingNewWardCode(null);
                 }}
                 className={`w-full px-4 py-3 rounded-xl border font-mono uppercase text-sm outline-none transition placeholder:normal-case placeholder:font-sans ${inputCls}`}
               />
@@ -310,6 +334,44 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 }`}
               >
                 {formError || authError}
+              </div>
+            )}
+
+            {pendingNewWardCode && (
+              <div
+                className={`p-3.5 rounded-xl border text-xs space-y-2.5 ${
+                  isDark
+                    ? 'bg-amber-500/10 border-amber-400/30 text-amber-200'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                <p className="leading-relaxed">
+                  ไม่พบรหัสวอร์ด <span className="font-mono font-bold">{pendingNewWardCode}</span> ในระบบ — ต้องการสร้างวอร์ดใหม่หรือไม่?
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => setPendingNewWardCode(null)}
+                    className={`flex-1 py-2 px-3 rounded-lg font-semibold cursor-pointer ${
+                      isDark ? 'bg-white/10 hover:bg-white/15 text-[#E3E3E3]' : 'bg-white border border-amber-200 hover:bg-amber-100/50 text-amber-900'
+                    }`}
+                  >
+                    แก้ไขรหัส
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => {
+                      const code = pendingNewWardCode;
+                      setPendingNewWardCode(null);
+                      void proceedToWorkspace(code, false);
+                    }}
+                    className="flex-1 py-2 px-3 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer"
+                  >
+                    สร้างวอร์ดใหม่
+                  </button>
+                </div>
               </div>
             )}
 

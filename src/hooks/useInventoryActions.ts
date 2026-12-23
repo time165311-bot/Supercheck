@@ -136,6 +136,10 @@ export interface UseInventoryActionsParams {
       | ((prev: Record<string, Record<number, string>>) => Record<string, Record<number, string>>)
   ) => void;
   setPendingClearCategory: Dispatch<SetStateAction<string | null>>;
+  updateChannelData?: (
+    updater: Partial<ChannelData> | ((prev: ChannelData) => Partial<ChannelData>)
+  ) => void;
+  onToast?: (message: string) => void;
   reRenderData: () => void;
 }
 
@@ -155,51 +159,73 @@ export function useInventoryActions(params: UseInventoryActionsParams) {
     emergencyWeekDates,
     setEmergencyWeekDates,
     setPendingClearCategory,
+    updateChannelData,
+    onToast,
     reRenderData,
   } = params;
 
   const equipmentRef = useRef(equipment);
   equipmentRef.current = equipment;
-
-  const handleClearInventory = useCallback(
-    async (targetCategory: string) => {
-      if (!canDelete) return;
-      setPendingClearCategory(targetCategory);
-    },
-    [canDelete, setPendingClearCategory]
-  );
+  const listsRef = useRef(lists);
+  listsRef.current = lists;
+  const globalChecksRef = useRef(globalChecks);
+  globalChecksRef.current = globalChecks;
+  const weekDatesRef = useRef(emergencyWeekDates);
+  weekDatesRef.current = emergencyWeekDates;
+  const drugsRef = useRef(drugs);
+  drugsRef.current = drugs;
 
   const executeClearInventory = useCallback(
-    async (targetCategory: string) => {
+    async (targetCategory: string): Promise<{ ok: boolean; clearedCount: number; cloudOk: boolean }> => {
       if (!canDelete) {
         setPendingClearCategory(null);
-        return;
+        onToast?.('ผู้ดูแลระบบล็อกสิทธิ์การลบรายการไว้');
+        return { ok: false, clearedCount: 0, cloudOk: false };
       }
       const q = targetCategory.toLowerCase();
       const channelId = resolveWardId(activeChannelId);
       const isMaster = isDefaultWard(channelId);
       const chKeys = getChannelStorageKeys(channelId);
+      let clearedCount = 0;
+      let cloudOk = true;
 
       if (q.includes('ยา') || q.includes('drug')) {
+        clearedCount = drugsRef.current.length;
+        drugsRef.current = [];
         setDrugs([]);
         setStored(chKeys.DRUGS, []);
         if (isMaster) setStored(STORAGE_KEYS.DRUGS, []);
-        await persistClearedFlags({ drugsCleared: true }, channelId).catch(() => {});
-        await clearChannelDrugsInFirebase(channelId).catch(() => {});
+        const [flagOk, clearOk] = await Promise.all([
+          persistClearedFlags({ drugsCleared: true }, channelId).then(() => true).catch(() => false),
+          clearChannelDrugsInFirebase(channelId).catch(() => false),
+        ]);
+        cloudOk = Boolean(flagOk && clearOk);
         logAuditEvent({
           action: 'CLEAR_DRUGS',
           targetCollection: 'medicine',
           targetId: channelId,
-          details: { category: 'drugs', channelId, note: 'ล้างข้อมูลคลังยาและสารน้ำทั้งหมด (ยืนยันโดยผู้ใช้)' },
+          details: { category: 'drugs', channelId, clearedCount, cloudOk, note: 'ล้างข้อมูลคลังยาและสารน้ำทั้งหมด (ยืนยันโดยผู้ใช้)' },
           currentUser,
         });
+        onToast?.(
+          cloudOk
+            ? `ลบรายการยาทั้งหมด ${clearedCount} รายการเรียบร้อยแล้ว`
+            : `ล้างรายการยาในเครื่องแล้ว ${clearedCount} รายการ แต่ไม่สามารถซิงค์ขึ้นฐานข้อมูลได้`
+        );
       } else if (q.includes('ครุภัณฑ์') || q.includes('equipment') || q.includes('ครุ')) {
+        clearedCount = Object.values(equipmentRef.current).reduce(
+          (sum, items) => sum + (Array.isArray(items) ? items.length : 0),
+          0
+        );
         equipmentRef.current = {};
         setEquipment({});
         setStored(chKeys.EQ, {});
         if (isMaster) setStored(STORAGE_KEYS.EQ, {});
-        await persistClearedFlags({ equipmentCleared: true }, channelId).catch(() => {});
-        await clearChannelEquipmentInFirebase(channelId, 'room').catch(() => {});
+        const [flagOk, clearOk] = await Promise.all([
+          persistClearedFlags({ equipmentCleared: true }, channelId).then(() => true).catch(() => false),
+          clearChannelEquipmentInFirebase(channelId, 'room').catch(() => false),
+        ]);
+        cloudOk = Boolean(flagOk && clearOk);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new Event('storage'));
         }
@@ -208,37 +234,121 @@ export function useInventoryActions(params: UseInventoryActionsParams) {
           action: 'CLEAR_EQUIPMENT',
           targetCollection: 'equipment',
           targetId: channelId,
-          details: { category: 'equipment', channelId, note: 'ล้างข้อมูลครุภัณฑ์ทุกห้อง (ยืนยันโดยผู้ใช้)' },
+          details: { category: 'equipment', channelId, clearedCount, cloudOk, note: 'ล้างข้อมูลครุภัณฑ์ทุกห้อง (ยืนยันโดยผู้ใช้)' },
           currentUser,
         });
-      } else if (q.includes('รถ') || q.includes('cart')) {
-        const { clearedCount } = clearChannelCategory(channelId, 'cart');
+        onToast?.(
+          cloudOk
+            ? `ลบรายการครุภัณฑ์ทั้งหมด ${clearedCount} รายการเรียบร้อยแล้ว`
+            : `ล้างครุภัณฑ์ในเครื่องแล้ว ${clearedCount} รายการ แต่ไม่สามารถซิงค์ขึ้นฐานข้อมูลได้`
+        );
+      } else if (q.includes('รถ') || q.includes('cart') || q.includes('เป๋า') || q.includes('กระเป๋า') || q.includes('bag')) {
+        const targetType: 'bag' | 'cart' = q.includes('รถ') || q.includes('cart') ? 'cart' : 'bag';
+        const label = targetType === 'cart' ? 'รถฉุกเฉิน' : 'กระเป๋าฉุกเฉิน';
+        const currentGroups = listsRef.current?.[targetType]?.groups || {};
+        clearedCount = Object.values(currentGroups).reduce(
+          (sum, items) => sum + (Array.isArray(items) ? items.length : 0),
+          0
+        );
+        const { clearedCount: storedCleared } = clearChannelCategory(channelId, targetType);
+        if (clearedCount === 0) clearedCount = storedCleared;
+
+        const baseLists = listsRef.current || {};
+        const currentList = baseLists[targetType] || {
+          title: label,
+          sheet: targetType === 'bag' ? 'กระเป๋า Emergency' : 'รถ Emergency',
+          groups: {},
+        };
+        const nextLists = {
+          ...baseLists,
+          [targetType]: { ...currentList, groups: {} },
+        };
+        const nextGlobalChecks = {
+          ...(globalChecksRef.current || {}),
+          [targetType]: {},
+        };
+        const nextWeekDates = { ...(weekDatesRef.current || {}) };
+
+        listsRef.current = nextLists;
+        globalChecksRef.current = nextGlobalChecks;
+        if (updateChannelData) {
+          updateChannelData({ lists: nextLists, globalChecks: nextGlobalChecks });
+        } else {
+          setLists(nextLists);
+          setGlobalChecks(nextGlobalChecks);
+        }
+
+        const nextDbPayload = {
+          lists: nextLists,
+          globalChecks: nextGlobalChecks,
+          emergencyWeekDates: nextWeekDates,
+        };
+        setStored(getChannelDbKey(channelId), nextDbPayload);
+        setStored(getChannelListsKey(channelId), nextLists);
+        setStored(getChannelChecksKey(channelId), nextGlobalChecks);
+        if (isMaster) {
+          setStored(STORAGE_KEYS.CUSTOM_LISTS, nextLists);
+        }
+
         reRenderData();
-        await clearChannelEquipmentInFirebase(channelId, 'cart').catch(() => {});
-        await persistClearedFlags({ cartCleared: true }, channelId);
+
+        const [docOk, clearOk, flagOk] = await Promise.all([
+          saveChannelDataToFirebase(channelId, nextDbPayload).catch(() => false),
+          clearChannelEquipmentInFirebase(channelId, targetType).catch(() => false),
+          persistClearedFlags(
+            targetType === 'cart' ? { cartCleared: true } : { bagCleared: true },
+            channelId
+          )
+            .then(() => true)
+            .catch(() => false),
+        ]);
+        cloudOk = Boolean(docOk && clearOk && flagOk);
+
         logAuditEvent({
-          action: 'CLEAR_CART',
-          targetCollection: 'cart',
+          action: targetType === 'cart' ? 'CLEAR_CART' : 'CLEAR_BAG',
+          targetCollection: targetType,
           targetId: channelId,
-          details: { clearedCount, note: 'ล้างข้อมูลรถฉุกเฉิน (ยืนยันโดยผู้ใช้)' },
+          details: { clearedCount, cloudOk, note: `ล้างข้อมูล${label} (ยืนยันโดยผู้ใช้)` },
           currentUser,
         });
-      } else if (q.includes('เป๋า') || q.includes('กระเป๋า') || q.includes('bag')) {
-        const { clearedCount } = clearChannelCategory(channelId, 'bag');
-        reRenderData();
-        await clearChannelEquipmentInFirebase(channelId, 'bag').catch(() => {});
-        await persistClearedFlags({ bagCleared: true }, channelId);
-        logAuditEvent({
-          action: 'CLEAR_BAG',
-          targetCollection: 'bag',
-          targetId: channelId,
-          details: { clearedCount, note: 'ล้างข้อมูลกระเป๋าฉุกเฉิน (ยืนยันโดยผู้ใช้)' },
-          currentUser,
-        });
+        onToast?.(
+          cloudOk
+            ? `ลบรายการ${label}ทั้งหมด ${clearedCount} รายการเรียบร้อยแล้ว`
+            : `ล้างรายการ${label}ในเครื่องแล้ว ${clearedCount} รายการ แต่ไม่สามารถซิงค์ขึ้นฐานข้อมูลได้`
+        );
       }
+
       setPendingClearCategory(null);
+      return { ok: true, clearedCount, cloudOk };
     },
-    [activeChannelId, canDelete, currentUser, reRenderData, setDrugs, setEquipment, setPendingClearCategory]
+    [
+      activeChannelId,
+      canDelete,
+      currentUser,
+      onToast,
+      reRenderData,
+      setDrugs,
+      setEquipment,
+      setGlobalChecks,
+      setLists,
+      setPendingClearCategory,
+      updateChannelData,
+    ]
+  );
+
+  const handleClearInventory = useCallback(
+    async (targetCategory: string, skipConfirm?: boolean) => {
+      if (!canDelete) {
+        onToast?.('ผู้ดูแลระบบล็อกสิทธิ์การลบรายการไว้');
+        return;
+      }
+      if (skipConfirm) {
+        await executeClearInventory(targetCategory);
+        return;
+      }
+      setPendingClearCategory(targetCategory);
+    },
+    [canDelete, executeClearInventory, onToast, setPendingClearCategory]
   );
 
   const createSnapshot = useCallback(

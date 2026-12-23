@@ -3,7 +3,9 @@ import {
   Camera,
   Check,
   Eraser,
+  Moon,
   RotateCw,
+  Sun,
   Trash2,
   Upload,
   User as UserIcon,
@@ -24,7 +26,7 @@ import {
   getKnownWardsForUid,
   saveCachedUserProfileForUid,
 } from '../utils/wardUtils';
-import { compressImageForFirestore } from '../utils/helpers';
+import { compressImageForFirestore, trimSignatureCanvas } from '../utils/helpers';
 import { AnimatedModal } from './AnimatedModal';
 import { PRESET_AVATARS } from '../utils/presetAvatars';
 
@@ -48,6 +50,8 @@ interface SettingsModalProps {
   apiUrl?: string;
   sheetUrl?: string;
   theme?: ThemeMode;
+  onToggleTheme?: () => void;
+  expiryAlertDays?: number;
   onSave?: (newApiUrl: string, newSheetUrl: string, newTheme: ThemeMode) => void;
   onOpenPasswordModal?: () => void;
   onManualSync?: () => Promise<boolean>;
@@ -69,6 +73,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   apiUrl = '',
   sheetUrl = '',
   theme = 'light',
+  onToggleTheme,
+  expiryAlertDays,
   onSave,
 }) => {
   // Profile states
@@ -404,7 +410,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             signCanvasRef.current.height
           );
           const hasPixels = imgData.data.some((v) => v !== 0);
-          nextSignature = hasPixels ? signCanvasRef.current.toDataURL('image/png') : '';
+          nextSignature = hasPixels ? trimSignatureCanvas(signCanvasRef.current, 3) : '';
         }
       } catch {}
     } else if (signatureClearedRef.current) {
@@ -826,6 +832,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="relative z-10 w-full h-24 touch-none cursor-crosshair block bg-transparent"
               />
             </div>
+          </div>
+
+          {/* Section 4: ธีมการแสดงผล & เกณฑ์แจ้งเตือนหมดอายุ */}
+          <div className="py-3 border-t border-gray-100 dark:border-white/5 space-y-2.5">
+            {onToggleTheme && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-neutral-500 dark:text-[#8E918F]">
+                  ธีมการแสดงผล
+                </span>
+                <div className="inline-flex items-center p-0.5 rounded-xl bg-neutral-100 dark:bg-[#25262A] border border-neutral-200 dark:border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (theme !== 'light') onToggleTheme();
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
+                      theme === 'light'
+                        ? 'bg-white text-neutral-900 shadow-2xs'
+                        : 'text-neutral-500 dark:text-[#A3A8AE]'
+                    }`}
+                  >
+                    <Sun className="w-3.5 h-3.5" />
+                    <span>สว่าง</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (theme !== 'dark') onToggleTheme();
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
+                      theme === 'dark'
+                        ? 'bg-[#333538] text-[#E3E3E3] shadow-2xs'
+                        : 'text-neutral-500'
+                    }`}
+                  >
+                    <Moon className="w-3.5 h-3.5" />
+                    <span>มืด</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {typeof expiryAlertDays === 'number' && expiryAlertDays > 0 && (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-neutral-500 dark:text-[#8E918F]">
+                  เกณฑ์แจ้งเตือนใกล้หมดอายุของวอร์ด
+                </span>
+                <span className="font-semibold text-amber-700 dark:text-[#FDD663] tabular-nums">
+                  ล่วงหน้า {expiryAlertDays} วัน
+                </span>
+              </div>
+            )}
           </div>
         </div>
 

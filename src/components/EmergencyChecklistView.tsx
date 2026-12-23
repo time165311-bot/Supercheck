@@ -28,11 +28,11 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { CheckItemState, ListConfig, EquipmentItem } from '../types';
 import { EditItemModal, SubExpField } from './EditItemModal';
-import { MinimalExpiryDatePicker, formatDisplayDmy } from './MinimalExpiryDatePicker';
+import { MinimalExpiryDatePicker } from './MinimalExpiryDatePicker';
 import { ItemContextMenu } from './ItemContextMenu';
 import { FloatingActionMenu } from './FloatingActionMenu';
-import { getWednesdaysInfoForMonth } from '../utils/wednesdayUtils';
-import { formatAnyExpDisplayBE, normalizeExpDateToIso } from '../utils/dateUtils';
+import { getWednesdaysInfoForMonth, getWednesdaysIsoDates } from '../utils/wednesdayUtils';
+import { normalizeExpDateToIso } from '../utils/dateUtils';
 import { compressImageForFirestore } from '../utils/helpers';
 import { useHistoryLayer } from '../hooks/useNavigationHistory';
 import { DEFAULT_LISTS } from '../constants/initialData';
@@ -40,20 +40,17 @@ import { generateSafeId } from '../utils/safeUtils';
 
 import {
   getItemSizes,
-  parseSubExps,
   getItemSubItemsInfo,
-  extractQuantityNumbers,
   getItemQuantityClassification,
   getRealTargetCheckValue,
   resolveItemUnitText,
   sanitizeItemName,
   sortItemsNaturally,
   matchMedicalItemName,
-  findMatchingSubItemIndex,
 } from '../utils/itemUtils';
 import { isValidInventoryItem } from '../utils/inventoryStats';
 export type { SubExpItemInfo as SubExpItem } from '../utils/itemUtils';
-export { getItemSizes, parseSubExps, getRealTargetCheckValue, sanitizeItemName, sortItemsNaturally, matchMedicalItemName };
+export { getItemSizes, getRealTargetCheckValue, sanitizeItemName, sortItemsNaturally, matchMedicalItemName };
 
 export function getDeviceTodayDateStr(): string {
   const d = new Date();
@@ -100,6 +97,7 @@ export interface EmergencyChecklistProps {
   checks: Record<string, CheckItemState>;
   onToggleCheck: (itemKey: string, result: 'ปกติ' | 'ผิดปกติ' | '', itemName: string, week?: number, isMassAction?: boolean, customValue?: string) => void;
   onUpdateNote: (itemKey: string, note: string) => void;
+  onUpdateExp?: (itemKey: string, exp: string) => void;
   onOpenBarcodeScan?: () => void;
   onZoomImage?: (imgUrl: string) => void;
   onBack: () => void;
@@ -125,7 +123,7 @@ export interface EmergencyChecklistProps {
   onClearWeekChecks?: (week: number) => void;
   onPassAllWeekChecks?: (week: number, itemTargets: Array<{ itemKey: string; passVal: string }>) => void;
   isSavingReport?: boolean;
-  onClearAll?: (type: 'bag' | 'cart' | string) => void;
+  onClearAll?: (type: 'bag' | 'cart' | string, skipConfirm?: boolean) => Promise<void> | void;
   onResetBagToStandard22?: () => Promise<{ ok: boolean; error?: string; deletedCount?: number; writtenCount?: number; offlineFallback?: boolean }>;
   onResetCartToStandard44?: () => Promise<{ ok: boolean; error?: string; deletedCount?: number; writtenCount?: number; offlineFallback?: boolean }>;
   isVisible?: boolean;
@@ -153,13 +151,14 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
   checks,
   onToggleCheck,
   onUpdateNote,
+  onUpdateExp,
   onOpenBarcodeScan,
   onZoomImage,
   onBack: _onBack,
   onAddItem,
   onDeleteItem,
   onEditItem,
-  onSaveItemToDb,
+  onSaveItemToDb: _onSaveItemToDb,
   onSaveAllToDb,
   weekDates,
   onWeekDatesChange,
@@ -189,6 +188,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
   };
   const [expandedMultiItems, setExpandedMultiItems] = useState<Record<string, boolean>>({});
   const [pendingBulkAction, setPendingBulkAction] = useState<null | 'clear_all' | 'clear_checks' | 'pass_5_weeks' | 'reset_bag_22' | 'reset_cart_44'>(null);
+  const [clearAllConfirmText, setClearAllConfirmText] = useState<string>('');
   const [isExecutingBulk, setIsExecutingBulk] = useState<boolean>(false);
   const [isLoadingCartStandard, setIsLoadingCartStandard] = useState<boolean>(false);
   const [isSavingAllToDb, setIsSavingAllToDb] = useState<boolean>(false);
@@ -204,8 +204,8 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
       } else {
         setActionNotice(
           res.offlineFallback
-            ? 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการลง Offline Cache ในเครื่องเรียบร้อยแล้ว'
-            : 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการเรียบร้อยแล้ว'
+            ? 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 38 รายการลงหน่วยความจำในเครื่องเรียบร้อยแล้ว'
+            : 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 38 รายการเรียบร้อยแล้ว'
         );
       }
     } catch (err: any) {
@@ -215,12 +215,11 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
     }
   };
   const [isOverflowMenuOpen, setIsOverflowMenuOpen] = useState<boolean>(false);
-  const [editingExpItemKey, setEditingExpItemKey] = useState<string | null>(null);
   const [openItemMenuKey, setOpenItemMenuKey] = useState<string | null>(null);
   const [menuAnchorEl, setMenuAnchorEl] = useState<HTMLElement | null>(null);
   const [selectedItemKey, setSelectedItemKey] = useState<string | null>(null);
   const [hoveredItemKey, setHoveredItemKey] = useState<string | null>(null);
-  const [previewMode, setPreviewMode] = useState<'hover' | 'click'>('hover');
+  const [previewMode, setPreviewMode] = useState<'hover' | 'click'>('click');
   const [isInspectorEditing, setIsInspectorEditing] = useState<boolean>(false);
   const [showInspectorDetails, setShowInspectorDetails] = useState<boolean>(false);
   const hoverIntentTimerRef = useRef<number | null>(null);
@@ -271,29 +270,24 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
     }, 110);
   };
 
-  const handleSelectCard = (itemKey: string, keepExpKey = false, keepExpanded = true, lockToClick = false) => {
+  const handleSelectCard = (itemKey: string, _keepExpKey = false, keepExpanded = true, lockToClick = true) => {
     setSelectedItemKey(itemKey);
     if (lockToClick) {
       setPreviewMode('click');
     }
     setOpenItemMenuKey((prev) => (prev && prev !== itemKey ? null : prev));
-    if (!keepExpKey) {
-      setEditingExpItemKey((prev) => (prev && prev !== itemKey ? null : prev));
-    }
     if (!keepExpanded) {
       setExpandedMultiItems((prev) => (prev[itemKey] ? { [itemKey]: true } : {}));
     }
   };
 
   useEffect(() => {
-    const hasExpandedSub = Object.values(expandedMultiItems).some(Boolean);
-    if (!isOverflowMenuOpen && !openItemMenuKey && !editingExpItemKey && !hasExpandedSub) return;
+    if (!isOverflowMenuOpen && !openItemMenuKey) return;
 
     const handlePointerDown = (e: MouseEvent | TouchEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
 
-      // Keep open if clicking inside the MinimalExpiryDatePicker portal popover
       if (target.closest('[data-exp-picker-portal="true"]')) {
         return;
       }
@@ -301,16 +295,11 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
       if (isOverflowMenuOpen && overflowMenuRef.current && !overflowMenuRef.current.contains(target)) {
         setIsOverflowMenuOpen(false);
       }
-      if (editingExpItemKey && !target.closest(`[data-exp-editor-key="${editingExpItemKey}"]`)) {
-        setEditingExpItemKey(null);
-      }
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsOverflowMenuOpen(false);
         setOpenItemMenuKey(null);
-        setEditingExpItemKey(null);
-        setExpandedMultiItems({});
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -321,7 +310,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
       document.removeEventListener('touchstart', handlePointerDown);
       document.removeEventListener('keydown', handleKey);
     };
-  }, [isOverflowMenuOpen, openItemMenuKey, editingExpItemKey, expandedMultiItems]);
+  }, [isOverflowMenuOpen, openItemMenuKey]);
 
   useHistoryLayer({
     id: `checklist-bulk-confirm:${type}`,
@@ -747,54 +736,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
     }
   };
 
-  const handleSaveInspectorExpInline = () => {
-    if (!activeSelectedEntry) return;
-    const sel = activeSelectedEntry.item;
-    if (inspectorCheckType === 'single') {
-      const finalExp = inspectorNoExp
-        ? (inspectorSingleExp.trim() || '-')
-        : (inspectorSingleExp ? inspectorSingleExp.trim() : '-');
-      onUpdateNote(sel.itemKey, finalExp && finalExp !== '-' ? `EXP:${finalExp}` : 'EXP:-');
-      if (onEditItem) {
-        onEditItem({
-          ...(sel as any),
-          exp: finalExp,
-        });
-      }
-      showInspectorSaved('✓ บันทึกวันหมดอายุ (EXP) แล้ว');
-    } else {
-      const cleanSubExps = (inspectorSubExps.length > 0 ? inspectorSubExps : [{ id: '1', label: 'ชิ้นที่ 1', date: '', qty: 1, hasNoExp: false }]).map((s, idx) => {
-        const lbl = s.label.trim() || `ชิ้นที่ ${idx + 1}`;
-        const isNo = !!s.hasNoExp || !s.date || s.date === '-' || s.date.toLowerCase() === 'no exp';
-        const parsedQ = parseInt(String(s.qty || '1').replace(/\D/g, ''), 10) || 1;
-        return { label: lbl, exp: isNo ? '-' : s.date.trim(), qty: parsedQ, hasNoExp: isNo };
-      });
-      const combinedExp = cleanSubExps.map((s) => `${s.label}: ${s.exp}`).join(', ');
-      onUpdateNote(sel.itemKey, `EXP:${combinedExp}`);
-      if (onEditItem) {
-        onEditItem({
-          ...(sel as any),
-          exp: combinedExp,
-          subExps: cleanSubExps,
-        });
-      }
-      showInspectorSaved('✓ บันทึก EXP รายการย่อยแล้ว');
-    }
-  };
-
   const handleClearInspectorExpInline = () => {
-    if (!activeSelectedEntry) return;
-    const sel = activeSelectedEntry.item;
     setInspectorNoExp(false);
     setInspectorSingleExp('');
-    onUpdateNote(sel.itemKey, 'EXP:-');
-    if (onEditItem) {
-      onEditItem({
-        ...(sel as any),
-        exp: '-',
-      });
-    }
-    showInspectorSaved('✓ ล้างวันที่หมดอายุแล้ว');
   };
 
   const handleSaveInspectorAll = (e: React.FormEvent) => {
@@ -813,15 +757,12 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
     setInspectorError(null);
 
     if (inspectorCheckType === 'single') {
-      const finalQty = inspectorQty.trim() || '1';
-      const finalExp = inspectorNoExp
-        ? (inspectorSingleExp.trim() || '-')
-        : (inspectorSingleExp ? inspectorSingleExp.trim() : '-');
-      let finalUnitText = inspectorUnitText.trim();
-      if (!finalUnitText || /^\d+$/.test(finalUnitText)) {
-        finalUnitText = finalQty;
-      }
-      onUpdateNote(sel.itemKey, finalExp && finalExp !== '-' ? `EXP:${finalExp}` : 'EXP:-');
+      const rawStd = inspectorQty.trim() || inspectorUnitText.trim() || '1';
+      const numericMatch = rawStd.match(/^(\d+)/);
+      const finalQty = /^\d+$/.test(rawStd) ? rawStd : (numericMatch ? numericMatch[1] : '1');
+      const finalUnitText = rawStd;
+      const finalExp = inspectorNoExp ? '-' : (inspectorSingleExp ? inspectorSingleExp.trim() : '-');
+      onUpdateExp?.(sel.itemKey, finalExp);
       onEditItem({
         ...(sel as any),
         name: inspectorName.trim(),
@@ -856,7 +797,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
         const allSame = subQuantities.length > 1 && subQuantities.every((q) => q === subQuantities[0]);
         finalUnitText = allSame ? `อย่างละ ${subQuantities[0]}` : combinedQty;
       }
-      onUpdateNote(sel.itemKey, `EXP:${combinedExp}`);
+      onUpdateExp?.(sel.itemKey, combinedExp);
       onEditItem({
         ...(sel as any),
         name: inspectorName.trim(),
@@ -1050,22 +991,38 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
           aria-label={title}
           className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-[#1E1F20] shrink-0"
         >
-        {availableWeeks.map((wk) => (
-          <button
-            key={wk}
-            type="button"
-            role="tab"
-            aria-selected={selectedWeek === wk}
-            onClick={() => setSelectedWeek(wk)}
-            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
-              selectedWeek === wk
-                ? 'bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] shadow-2xs'
-                : 'text-slate-500 dark:text-[#B4BAC2] hover:text-slate-800 dark:hover:text-[#E3E3E3]'
-            }`}
-          >
-            W{wk}
-          </button>
-        ))}
+        {availableWeeks.map((wk) => {
+          const wkChecked = allItems.filter((it) => {
+            const v = checks[it.itemKey]?.weekVals?.[wk];
+            return v !== undefined && String(v).trim() !== '';
+          }).length;
+          const isWkComplete = totalCount > 0 && wkChecked === totalCount;
+          const isWkPartial = wkChecked > 0 && wkChecked < totalCount;
+          return (
+            <button
+              key={wk}
+              type="button"
+              role="tab"
+              aria-selected={selectedWeek === wk}
+              onClick={() => setSelectedWeek(wk)}
+              title={`สัปดาห์ที่ ${wk}${wedInfo.dates[wk] ? ` (พุธ ${wedInfo.dates[wk]})` : ''} · ตรวจแล้ว ${wkChecked}/${totalCount}`}
+              className={`px-2 py-1 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap tabular-nums inline-flex items-center gap-1 ${
+                selectedWeek === wk
+                  ? 'bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] shadow-2xs'
+                  : 'text-slate-500 dark:text-[#B4BAC2] hover:text-slate-800 dark:hover:text-[#E3E3E3]'
+              }`}
+            >
+              <span>W{wk}</span>
+              {isWkComplete ? (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-[#81C995] shrink-0" />
+              ) : isWkPartial ? (
+                <span className="text-[10px] font-bold text-amber-600 dark:text-[#FDD663]">
+                  {wkChecked}/{totalCount}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
       </div>
 
       <input
@@ -1075,6 +1032,14 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
         onChange={(e) => handleDateChange(selectedWeek, e.target.value)}
         className="h-8 px-2 rounded-xl border border-slate-200 dark:border-white/10 bg-transparent text-xs font-semibold text-slate-700 dark:text-[#E3E3E3] focus:border-blue-500 dark:focus:border-[#A8C7FA] outline-none tabular-nums w-[124px] sm:w-[132px] shrink-0"
       />
+      {wedInfo.dates[selectedWeek] && (
+        <span
+          className="inline-flex items-center px-2 py-1 rounded-lg bg-slate-100/90 dark:bg-white/[0.06] text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-[#C4C7C5] whitespace-nowrap shrink-0 tabular-nums"
+          title={`วันพุธสัปดาห์ที่ ${selectedWeek}`}
+        >
+          พุธ {wedInfo.dates[selectedWeek]}
+        </span>
+      )}
 
       <div className="flex items-center gap-2 shrink-0">
         <span
@@ -1097,14 +1062,14 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
             disabled={isLoadingCartStandard}
             onClick={handleLoadCartStandard}
             className="h-8 px-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-semibold text-xs transition flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap shrink-0 disabled:opacity-50"
-            title="โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการ"
+            title="โหลดข้อมูลมาตรฐานรถฉุกเฉิน 38 รายการ"
           >
             {isLoadingCartStandard ? (
               <Loader2 size={13} className="animate-spin" />
             ) : (
               <RotateCcw size={13} />
             )}
-            <span>โหลดมาตรฐาน 44 รายการ</span>
+            <span>โหลดมาตรฐาน 38 รายการ</span>
           </button>
         )}
 
@@ -1238,34 +1203,6 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                 </button>
               )}
 
-              {canEditStructure && type === 'bag' && onResetBagToStandard22 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsOverflowMenuOpen(false);
-                    setPendingBulkAction('reset_bag_22');
-                  }}
-                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-700 dark:text-zinc-200 cursor-pointer"
-                >
-                  <RotateCcw size={14} className="text-slate-400" />
-                  <span>รีเซ็ตมาตรฐาน 22 รายการ</span>
-                </button>
-              )}
-
-              {type === 'cart' && onResetCartToStandard44 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsOverflowMenuOpen(false);
-                    setPendingBulkAction('reset_cart_44');
-                  }}
-                  className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-700 dark:text-zinc-200 cursor-pointer"
-                >
-                  <RotateCcw size={14} className="text-slate-400" />
-                  <span>โหลดข้อมูลมาตรฐานรถฉุกเฉิน (44 รายการ)</span>
-                </button>
-              )}
-
               {canDelete && (
                 <button
                   type="button"
@@ -1303,12 +1240,12 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
       )}
 
       {/* Minimalist Split-Screen Master-Detail */}
-      <div className="flex flex-col lg:grid lg:grid-cols-12 lg:gap-5 lg:items-start gap-3">
+      <div className="flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_350px] xl:grid-cols-[minmax(0,1fr)_390px] 2xl:grid-cols-[minmax(0,1fr)_420px] lg:gap-5 xl:gap-6 lg:items-start gap-3">
         {/* Right Dedicated Sticky Inspector Panel on Desktop */}
         <div
           data-inspector-panel="true"
           onMouseEnter={clearHoverIntent}
-          className="hidden lg:block order-1 lg:order-2 lg:col-span-4 lg:sticky lg:top-[68px] min-w-0"
+          className="hidden lg:block order-1 lg:order-2 lg:sticky lg:top-[72px] min-w-0"
         >
           {activeSelectedEntry && (() => {
             const sel = activeSelectedEntry.item;
@@ -1645,13 +1582,15 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                               onChange={(e) => {
                                 const checked = e.target.checked;
                                 setInspectorNoExp(checked);
-                                if (!checked && (inspectorSingleExp === '-' || /^no\s*exp$/i.test(inspectorSingleExp))) {
+                                if (checked) {
+                                  setInspectorSingleExp('-');
+                                } else if (inspectorSingleExp === '-' || /^no\s*exp$/i.test(inspectorSingleExp)) {
                                   setInspectorSingleExp('');
                                 }
                               }}
                               className="w-3.5 h-3.5 rounded text-slate-900 dark:text-white cursor-pointer"
                             />
-                            <span>No EXP</span>
+                            <span>ไม่มีวันหมดอายุ</span>
                           </label>
                         </div>
 
@@ -1659,10 +1598,10 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                           {inspectorNoExp ? (
                             <input
                               type="text"
-                              value={inspectorSingleExp}
-                              onChange={(e) => setInspectorSingleExp(e.target.value)}
-                              placeholder="เช่น - หรือ ไม่ระบุ"
-                              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-[#24262a] text-slate-900 dark:text-white text-xs font-semibold outline-none focus:border-slate-500"
+                              value="-"
+                              readOnly
+                              disabled
+                              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-zinc-400 text-xs font-semibold cursor-not-allowed"
                             />
                           ) : (
                             <MinimalExpiryDatePicker
@@ -1677,7 +1616,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                               className="flex-1 min-w-0"
                             />
                           )}
-                          {inspectorSingleExp && inspectorSingleExp !== '-' && (
+                          {inspectorSingleExp && inspectorSingleExp !== '-' && !inspectorNoExp && (
                             <button
                               type="button"
                               onClick={handleClearInspectorExpInline}
@@ -1687,15 +1626,6 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                               ล้าง
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={handleSaveInspectorExpInline}
-                            className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white hover:bg-slate-50 text-slate-700 dark:bg-[#24262a] dark:hover:bg-zinc-800 dark:text-zinc-200 font-medium text-xs shrink-0 cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
-                            title="อัปเดตวันหมดอายุทันที"
-                          >
-                            <Check size={12} className="pointer-events-none" />
-                            <span>อัปเดต</span>
-                          </button>
                         </div>
                       </div>
                     )}
@@ -1748,42 +1678,47 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                           />
                         </div>
 
-                        <div className="grid grid-cols-2 gap-2">
+                        {inspectorCheckType === 'single' ? (
                           <div>
                             <label className="block text-slate-500 dark:text-zinc-400 font-medium mb-1">
-                              จำนวนตั้งต้น / หน่วย
+                              จำนวนตามมาตรฐาน / ตั้งต้น
                             </label>
                             <input
                               type="text"
                               value={inspectorUnitText}
                               disabled={structureLocked}
-                              onChange={(e) => setInspectorUnitText(e.target.value)}
-                              placeholder="เช่น อย่างละ 2"
-                              className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400 font-semibold disabled:opacity-55"
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setInspectorUnitText(val);
+                                const m = val.trim().match(/^(\d+)/);
+                                setInspectorQty(m ? m[1] : val);
+                              }}
+                              placeholder="เช่น 1, 2 ขวด, 4 ชิ้น"
+                              className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400 font-semibold tabular-nums disabled:opacity-55"
                             />
                           </div>
-                          {inspectorCheckType === 'single' ? (
+                        ) : (
+                          <div className="grid grid-cols-2 gap-2 items-center">
                             <div>
                               <label className="block text-slate-500 dark:text-zinc-400 font-medium mb-1">
-                                ยอดเป้าหมาย
+                                ป้ายจำนวนรวม
                               </label>
                               <input
                                 type="text"
-                                value={inspectorQty}
+                                value={inspectorUnitText}
                                 disabled={structureLocked}
-                                onChange={(e) => setInspectorQty(e.target.value)}
-                                placeholder="1"
-                                className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400 font-semibold tabular-nums disabled:opacity-55"
+                                onChange={(e) => setInspectorUnitText(e.target.value)}
+                                placeholder="เช่น อย่างละ 2"
+                                className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400 font-semibold disabled:opacity-55"
                               />
                             </div>
-                          ) : (
-                            <div className="flex items-end pb-1.5">
+                            <div className="pt-4">
                               <span className="text-xs font-medium text-slate-500 dark:text-zinc-300">
                                 {inspectorSubExps.length} ชิ้นย่อย · {inspectorSubExps.reduce((a, b) => a + (parseInt(String(b.qty || '1').replace(/\D/g, ''), 10) || 1), 0)} ชิ้น
                               </span>
                             </div>
-                          )}
-                        </div>
+                          </div>
+                        )}
 
                         <div>
                           <label className="block text-slate-500 dark:text-zinc-400 font-medium mb-1">
@@ -1879,13 +1814,6 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                                 + เพิ่มชิ้น
                               </button>
                             )}
-                            <button
-                              type="button"
-                              onClick={handleSaveInspectorExpInline}
-                              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#24262a] text-slate-700 dark:text-zinc-200 hover:bg-slate-50 font-medium text-xs cursor-pointer"
-                            >
-                              อัปเดต EXP
-                            </button>
                           </div>
                         </div>
 
@@ -1931,12 +1859,10 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                                 {sub.hasNoExp ? (
                                   <input
                                     type="text"
-                                    value={sub.date}
-                                    onChange={(e) =>
-                                      setInspectorSubExps((prev) => prev.map((it) => (it.id === sub.id ? { ...it, date: e.target.value } : it)))
-                                    }
-                                    placeholder="-"
-                                    className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] text-xs font-bold"
+                                    value="-"
+                                    readOnly
+                                    disabled
+                                    className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-zinc-400 text-xs font-bold cursor-not-allowed"
                                   />
                                 ) : (
                                   <MinimalExpiryDatePicker
@@ -1968,7 +1894,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                                     }
                                     className="w-3.5 h-3.5 rounded cursor-pointer"
                                   />
-                                  <span>No EXP</span>
+                                  <span>ไม่มีวันหมดอายุ</span>
                                 </label>
                               </div>
                             </div>
@@ -2034,7 +1960,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
         </div>
 
         {/* Left Column on Desktop (Clean open canvas, no nested container box) */}
-        <div className="order-2 lg:order-1 lg:col-span-8 min-w-0">
+        <div className="order-2 lg:order-1 min-w-0">
           {/* Minimalist Single-Line Underline Category Tabs */}
           {groups.length > 0 && (
             <div
@@ -2104,7 +2030,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 items-start">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 min-[1720px]:grid-cols-4 gap-2.5 xl:gap-3 items-start">
             {filteredItems.length === 0 ? (
               totalCount === 0 && type === 'cart' ? (
                 <div className="col-span-full w-full p-6 sm:p-10 text-center bg-white dark:bg-[#1E1F20] rounded-2xl border border-slate-200 dark:border-zinc-800 space-y-4 my-2">
@@ -2116,7 +2042,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                       ยังไม่มีรายการในรถฉุกเฉิน
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-[#9AA0A6] leading-relaxed">
-                      นำเข้าข้อมูลมาตรฐานรถฉุกเฉินครบ 44 รายการ พร้อมหมวดหมู่และวันหมดอายุ พ.ศ. ล่าสุด
+                      นำเข้าข้อมูลมาตรฐานรถฉุกเฉินครบ 38 รายการ พร้อมหมวดหมู่และวันหมดอายุ พ.ศ. ล่าสุด
                     </p>
                   </div>
                   <div className="pt-1 flex items-center justify-center">
@@ -2129,12 +2055,12 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                       {isLoadingCartStandard ? (
                         <>
                           <Loader2 size={15} className="animate-spin" />
-                          <span>กำลังนำเข้า 44 รายการ...</span>
+                          <span>กำลังนำเข้า 38 รายการ...</span>
                         </>
                       ) : (
                         <>
                           <RotateCcw size={15} />
-                          <span>โหลดข้อมูลมาตรฐานรถฉุกเฉิน (44 รายการ)</span>
+                          <span>โหลดข้อมูลมาตรฐานรถฉุกเฉิน (38 รายการ)</span>
                         </>
                       )}
                     </button>
@@ -2185,12 +2111,6 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                   ? isCountZero || isCountPartial
                   : (weekVal === '0' || weekVal === '✗');
 
-                const currentExp = check?.exp || item.exp || '';
-                const subExps = parseSubExps(currentExp);
-                const cleanExp = String(currentExp || '').trim();
-                const hasValidExp = Boolean(cleanExp && cleanExp !== '-' && !/^no\s*exp$/i.test(cleanExp));
-                const isIsoDateExp = /^\d{4}-\d{2}-\d{2}$/.test(cleanExp);
-                const isEditingThisExp = editingExpItemKey === item.itemKey;
                 const isItemMenuOpen = openItemMenuKey === item.itemKey;
                 const isExpanded = !!expandedMultiItems[item.itemKey];
                 const isCardSelected = activeSelectedEntry?.item.itemKey === item.itemKey;
@@ -2244,16 +2164,16 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                     onMouseLeave={clearHoverIntent}
                     onClick={() => {
                       if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-                        handleSelectCard(item.itemKey, false, true, false);
+                        handleSelectCard(item.itemKey, false, true, true);
                         handleToggleMobileCheck();
                       } else {
-                        handleSelectCard(item.itemKey, false, true, false);
+                        handleSelectCard(item.itemKey, false, true, true);
                       }
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      handleSelectCard(item.itemKey, false, true, false);
+                      handleSelectCard(item.itemKey, false, true, true);
                       setContextMenuState({ x: e.clientX, y: e.clientY, item });
                     }}
                     className={`list-card-perf w-full px-3.5 py-3 rounded-2xl transition-[background-image,box-shadow,transform] duration-200 space-y-2 text-slate-900 dark:text-[#E3E3E3] relative cursor-pointer select-none active:scale-[0.992] ${
@@ -2266,7 +2186,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                         : 'card-surface-default'
                     }`}
                   >
-                    {/* Card Header: Quiet Numbered Title + Top-Right Status & Overflow */}
+                    {/* Card Header: Clean Numbered Title + Check/Defect Actions */}
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-2.5 min-w-0 flex-1">
                         {item.img && (
@@ -2298,89 +2218,28 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                             {sanitizeItemName(item.name)}
                           </h3>
 
-                          <div className="flex items-center gap-2 flex-wrap text-xs leading-tight text-slate-500 dark:text-[#A3A8AE]">
-                            {!isType1 && (
-                              <span className="tabular-nums">
-                                {item.unitText || item.qty || '1 ชิ้น'}
-                              </span>
-                            )}
-
-                            {!hasMultipleSubItems && (
-                              isEditingThisExp ? (
-                                <div
-                                  data-exp-editor-key={item.itemKey}
-                                  className="flex items-center gap-2 shrink-0 flex-nowrap py-0.5 max-w-full"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <MinimalExpiryDatePicker
-                                    value={normalizeExpDateToIso(cleanExp) || (isIsoDateExp ? cleanExp : '')}
-                                    onChange={(val) => onUpdateNote(item.itemKey, val ? `EXP:${val}` : 'EXP:-')}
-                                    onClear={() => {
-                                      onUpdateNote(item.itemKey, 'EXP:-');
-                                      setEditingExpItemKey(null);
-                                    }}
-                                    compact={true}
-                                    showQuickPresets={false}
-                                    placeholder="เลือกวันหมดอายุ"
-                                    className="flex-1 min-w-0"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setEditingExpItemKey(null);
-                                    }}
-                                    className="h-8 px-2.5 rounded-lg bg-neutral-900 dark:bg-[#282A2C] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-semibold hover:opacity-90 cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 relative z-10"
-                                    title="เสร็จสิ้น"
-                                  >
-                                    <Check size={12} strokeWidth={2.5} />
-                                    <span>เสร็จสิ้น</span>
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  data-exp-editor-key={item.itemKey}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleSelectCard(item.itemKey, true, false, true);
-                                    setEditingExpItemKey(item.itemKey);
-                                  }}
-                                  className={`text-left cursor-pointer hover:underline tabular-nums transition-colors ${
-                                    hasValidExp
-                                      ? 'text-rose-600 dark:text-[#F28B82] font-semibold'
-                                      : 'text-slate-500 dark:text-[#A3A8AE] hover:text-slate-900 dark:hover:text-white'
-                                  }`}
-                                  title="แตะเพื่อแก้ไขวันหมดอายุ (EXP)"
-                                >
-                                  {hasValidExp
-                                    ? `EXP ${formatAnyExpDisplayBE(cleanExp) || (normalizeExpDateToIso(cleanExp) ? formatDisplayDmy(normalizeExpDateToIso(cleanExp)) : cleanExp)}`
-                                    : '+ EXP'}
-                                </button>
-                              )
-                            )}
-
-                            {hasMultipleSubItems && (
-                              <button
-                                type="button"
-                                data-subitems-key={item.itemKey}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const nextOpen = !isExpanded;
-                                  handleSelectCard(item.itemKey, false, true, false);
-                                  setExpandedMultiItems(nextOpen ? { [item.itemKey]: true } : {});
-                                }}
-                                className="inline-flex items-center gap-0.5 text-slate-500 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-white font-medium cursor-pointer tabular-nums"
-                              >
-                                <span>{subItems.length} ขนาด</span>
-                                {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                              </button>
-                            )}
-                          </div>
+                          {hasMultipleSubItems && (
+                            <button
+                              type="button"
+                              data-subitems-key={item.itemKey}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSelectCard(item.itemKey, false, true, true);
+                                setExpandedMultiItems((prev) => ({
+                                  ...prev,
+                                  [item.itemKey]: !prev[item.itemKey],
+                                }));
+                              }}
+                              className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-[#C4C7C5] hover:text-slate-900 dark:hover:text-white font-medium cursor-pointer"
+                            >
+                              <span>{isExpanded ? 'ซ่อนรายการย่อย' : 'ตรวจชิ้นย่อย'}</span>
+                              {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                            </button>
+                          )}
                         </div>
                       </div>
 
-                      {/* Desktop Quick Action Check (✓) + Defect (✕) | Mobile 3-Dot Portal Menu */}
+                      {/* Quick Action Check (✓) + Defect (✕) + Mobile 3-Dot Portal Menu */}
                       <div className="flex items-center gap-1 shrink-0" data-item-menu-root="true" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
@@ -2404,18 +2263,25 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            handleSelectCard(item.itemKey, false, true, true);
                             handleToggleMobileCheck();
                           }}
                           aria-label={isOk ? `ยกเลิกสถานะตรวจผ่าน: ${item.name}` : `ตรวจผ่าน: ${item.name}`}
                           aria-pressed={isOk}
                           title={isOk ? 'ตรวจผ่านแล้ว (แตะเพื่อยกเลิก)' : 'แตะเพื่อทำเครื่องหมายตรวจผ่าน'}
-                          className={`hidden lg:flex w-6 h-6 rounded-full items-center justify-center shrink-0 transition cursor-pointer ${
+                          className={`flex w-7 h-7 lg:w-6 lg:h-6 rounded-full items-center justify-center shrink-0 transition cursor-pointer ${
                             isOk
                               ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/35'
+                              : isBad
+                              ? 'bg-rose-500/15 text-rose-600 dark:text-[#F28B82] border border-rose-500/35 lg:border-slate-200 lg:bg-transparent lg:text-slate-300'
                               : 'border border-slate-200 dark:border-zinc-700 text-slate-300 dark:text-zinc-600 hover:border-emerald-400 hover:text-emerald-600'
                           }`}
                         >
-                          <Check size={12} strokeWidth={2.75} />
+                          {isBad && typeof window !== 'undefined' && window.innerWidth < 1024 ? (
+                            <X size={12} strokeWidth={2.75} className="lg:hidden" />
+                          ) : (
+                            <Check size={12} strokeWidth={2.75} />
+                          )}
                         </button>
 
                         <div className="relative lg:hidden">
@@ -2450,19 +2316,6 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                               setMenuAnchorEl(null);
                             }}
                             onEdit={() => handleOpenEditModal(item as any)}
-                            onSaveToDatabase={
-                              onSaveItemToDb
-                                ? async () => {
-                                    const ok = await onSaveItemToDb(item as any);
-                                    setActionNotice(
-                                      ok
-                                        ? `✓ บันทึก "${sanitizeItemName(item.name)}" ลงฐานข้อมูลแล้ว`
-                                        : `! ไม่สามารถบันทึก "${sanitizeItemName(item.name)}" ได้`
-                                    );
-                                    window.setTimeout(() => setActionNotice(null), 2600);
-                                  }
-                                : undefined
-                            }
                             onToggleDefect={() => {
                               handleToggleDefect();
                               setActionNotice(
@@ -2485,12 +2338,9 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                     {/* Inline Qty Stepper ONLY when Type 1 */}
                     {isType1 && (
                       <div
-                        className="flex items-center justify-between gap-2 pt-1 text-xs"
+                        className="flex items-center justify-end gap-2 pt-1 text-xs"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <span className="text-slate-500 dark:text-[#A3A8AE]">
-                          เป้าหมาย {targetTotalQty} {item.unitText || ''}
-                        </span>
                         <div className="inline-flex items-center rounded-lg border border-slate-200/85 dark:border-zinc-800 divide-x divide-slate-200/80 dark:divide-zinc-800 overflow-hidden">
                           <button
                             type="button"
@@ -2501,7 +2351,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                             <Minus size={11} />
                           </button>
                           <span className="px-2 font-semibold tabular-nums text-slate-800 dark:text-white">
-                            {currentCount !== null ? currentCount : '-'}
+                            {currentCount !== null ? currentCount : '-'} / {targetTotalQty}
                           </span>
                           <button
                             type="button"
@@ -2514,12 +2364,37 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                       </div>
                     )}
 
-                    {/* Collapsible Sub-Items Reference List (Read-Only Spec/EXP Preview — No per-sub-item check buttons) */}
+                    {/* Collapsible Sub-Items Interactive Panel (Stays open & allows count adjustment even after Pass All) */}
                     {hasMultipleSubItems && isExpanded && (() => {
-                      const subInfo = getItemSubItemsInfo({
-                        ...item,
-                        exp: cleanExp || item.exp,
-                      } as any);
+                      const subInfo = getItemSubItemsInfo(item as any);
+                      const handleAdjustSubItemCount = (targetIdx: number, delta: number) => {
+                        const baseStatuses = subInfo.quantities.map((q, i) => {
+                          const s = subStatuses[i];
+                          if (s === '✓') return String(q);
+                          if (s === '✗') return '0';
+                          if (s !== '' && !isNaN(parseInt(s, 10))) return String(parseInt(s, 10));
+                          return String(q);
+                        });
+                        const targetStd = subInfo.quantities[targetIdx] || 1;
+                        const curVal =
+                          subStatuses[targetIdx] !== '' && !isNaN(parseInt(subStatuses[targetIdx], 10))
+                            ? parseInt(subStatuses[targetIdx], 10)
+                            : subStatuses[targetIdx] === '✗'
+                            ? 0
+                            : targetStd;
+                        const nextVal = Math.max(0, curVal + delta);
+                        baseStatuses[targetIdx] = String(nextVal);
+                        const allPass = baseStatuses.every((v, i) => parseInt(v, 10) >= (subInfo.quantities[i] || 1));
+                        onToggleCheck(
+                          item.itemKey,
+                          allPass ? 'ปกติ' : 'ผิดปกติ',
+                          item.name,
+                          selectedWeek,
+                          true,
+                          baseStatuses.join(', ')
+                        );
+                      };
+
                       return (
                         <div
                           data-subitems-key={item.itemKey}
@@ -2528,53 +2403,65 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                         >
                           {subItems.map((subLabel, sIdx) => {
                             const subQty = subInfo.quantities[sIdx] || 1;
-                            const matchedSubIdx =
-                              subExps.length > 0
-                                ? findMatchingSubItemIndex(subExps.map((s) => s.label), subLabel)
-                                : -1;
-                            const matchedInfoIdx =
-                              subInfo.subItems.length > 0
-                                ? findMatchingSubItemIndex(subInfo.subItems.map((s) => s.label), subLabel)
-                                : -1;
-                            const matchedSubExp = String(
-                              (matchedSubIdx >= 0 ? subExps[matchedSubIdx]?.date : undefined) ??
-                              (matchedInfoIdx >= 0 ? subInfo.subItems[matchedInfoIdx]?.date : undefined) ??
-                              subExps[sIdx]?.date ??
-                              subInfo.subItems[sIdx]?.date ??
-                              ''
-                            ).trim();
-                            const hasSubExp = Boolean(
-                              matchedSubExp &&
-                              matchedSubExp !== '-' &&
-                              !/^no\s*exp$/i.test(matchedSubExp) &&
-                              !/ไม่มี|ไม่ระบุ/i.test(matchedSubExp)
-                            );
-                            const formattedSubExp = hasSubExp
-                              ? formatAnyExpDisplayBE(matchedSubExp) ||
-                                (normalizeExpDateToIso(matchedSubExp)
-                                  ? formatDisplayDmy(normalizeExpDateToIso(matchedSubExp))
-                                  : matchedSubExp)
-                              : '';
+                            const rawStatus = subStatuses[sIdx];
+                            const curCount =
+                              rawStatus !== '' && !isNaN(parseInt(rawStatus, 10))
+                                ? parseInt(rawStatus, 10)
+                                : rawStatus === '✓'
+                                ? subQty
+                                : rawStatus === '✗'
+                                ? 0
+                                : null;
+                            const isSubMissing = curCount !== null && curCount < subQty;
 
                             return (
                               <div
                                 key={sIdx}
-                                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 flex items-center justify-between gap-2 bg-slate-50 dark:bg-[#282A2C]"
+                                className={`px-2.5 py-1 rounded-lg border flex items-center justify-between gap-2 ${
+                                  isSubMissing
+                                    ? 'border-rose-200 dark:border-rose-500/35 bg-rose-50/70 dark:bg-rose-500/10'
+                                    : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C]'
+                                }`}
                               >
-                                <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                                  <span className="font-bold text-[13px] text-slate-800 dark:text-[#F1F3F5] truncate" title={subLabel}>
-                                    {subLabel}
-                                  </span>
-                                  {formattedSubExp && (
-                                    <span className="text-xs text-rose-600 dark:text-[#F28B82] font-semibold truncate tabular-nums">
-                                      · {formattedSubExp}
-                                    </span>
-                                  )}
-                                </div>
-
-                                <span className="text-xs font-bold text-slate-500 dark:text-[#A3A8AE] tabular-nums shrink-0">
-                                  x{subQty}
+                                <span
+                                  className={`font-semibold text-[13px] truncate min-w-0 flex-1 ${
+                                    isSubMissing
+                                      ? 'text-rose-700 dark:text-[#F28B82]'
+                                      : 'text-slate-800 dark:text-[#F1F3F5]'
+                                  }`}
+                                  title={subLabel}
+                                >
+                                  {subLabel}
                                 </span>
+
+                                <div className="inline-flex items-center rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1E1F20] divide-x divide-slate-200 dark:divide-zinc-700 overflow-hidden shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={curCount === 0}
+                                    onClick={() => handleAdjustSubItemCount(sIdx, -1)}
+                                    className="w-6 h-6 text-slate-500 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-700 flex items-center justify-center cursor-pointer disabled:opacity-40"
+                                    title="ลดจำนวนที่ตรวจพบ"
+                                  >
+                                    <Minus size={11} />
+                                  </button>
+                                  <span
+                                    className={`px-2 text-xs font-bold tabular-nums ${
+                                      isSubMissing
+                                        ? 'text-rose-600 dark:text-[#F28B82]'
+                                        : 'text-slate-700 dark:text-[#E3E3E3]'
+                                    }`}
+                                  >
+                                    {curCount !== null ? curCount : '-'} / {subQty}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAdjustSubItemCount(sIdx, 1)}
+                                    className="w-6 h-6 text-slate-500 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-700 flex items-center justify-center cursor-pointer"
+                                    title="เพิ่มจำนวนที่ตรวจพบ"
+                                  >
+                                    <Plus size={11} />
+                                  </button>
+                                </div>
                               </div>
                             );
                           })}
@@ -2736,7 +2623,7 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                     : pendingBulkAction === 'reset_bag_22'
                     ? 'รีเซ็ตกระเป๋าฉุกเฉิน 22 รายการ?'
                     : pendingBulkAction === 'reset_cart_44'
-                    ? 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน (44 รายการ)?'
+                    ? 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน (38 รายการ)?'
                     : 'ตรวจผ่านปกติครบ 5 สัปดาห์?'}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-[#A3A8AE] mt-0.5">
@@ -2747,24 +2634,46 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                     : pendingBulkAction === 'reset_bag_22'
                     ? 'ลบรายการกระเป๋าฉุกเฉินชุดเก่าที่ซ้ำซ้อนบน Cloud และเขียนทับด้วยชุดมาตรฐาน 22 รายการตรงตามตารางจริง (ไม่กระทบหมวดอื่น)'
                     : pendingBulkAction === 'reset_cart_44'
-                    ? 'นำเข้าข้อมูลมาตรฐานรถฉุกเฉินครบทั้ง 44 รายการ พร้อมหมวดหมู่และวันหมดอายุ พ.ศ. ล่าสุดลงฐานข้อมูล Firestore ทันที (ไม่กระทบหมวดอื่น)'
+                    ? 'นำเข้าข้อมูลมาตรฐานรถฉุกเฉินครบทั้ง 38 รายการ พร้อมหมวดหมู่และวันหมดอายุ พ.ศ. ล่าสุดลงฐานข้อมูล Firestore ทันที (ไม่กระทบหมวดอื่น)'
                     : 'ทุกรายการในสัปดาห์ที่ 1-5 จะถูกทำเครื่องหมายว่า "ปกติ"'}
                 </p>
               </div>
             </div>
 
+            {pendingBulkAction === 'clear_all' && (
+              <div className="space-y-1.5 pt-1">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-[#C4C7C5]">
+                  พิมพ์คำว่า <span className="font-bold text-rose-600 dark:text-[#F28B82]">ลบทั้งหมด</span> เพื่อยืนยัน
+                </label>
+                <input
+                  type="text"
+                  value={clearAllConfirmText}
+                  onChange={(e) => setClearAllConfirmText(e.target.value)}
+                  placeholder="ลบทั้งหมด"
+                  autoFocus
+                  className="w-full px-3 py-2 rounded-xl border border-rose-300 dark:border-rose-500/40 bg-white dark:bg-[#131314] text-xs outline-none focus:border-rose-500"
+                />
+              </div>
+            )}
+
             <div className="flex gap-2.5 pt-1">
               <button
                 type="button"
                 disabled={isExecutingBulk}
-                onClick={() => setPendingBulkAction(null)}
+                onClick={() => {
+                  setClearAllConfirmText('');
+                  setPendingBulkAction(null);
+                }}
                 className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] font-bold text-xs cursor-pointer transition disabled:opacity-50"
               >
                 ยกเลิก
               </button>
               <button
                 type="button"
-                disabled={isExecutingBulk}
+                disabled={
+                  isExecutingBulk ||
+                  (pendingBulkAction === 'clear_all' && clearAllConfirmText.trim() !== 'ลบทั้งหมด')
+                }
                 onClick={async () => {
                   if (pendingBulkAction === 'reset_bag_22') {
                     if (!onResetBagToStandard22 || isExecutingBulk) return;
@@ -2791,8 +2700,8 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                       } else {
                         setActionNotice(
                           res.offlineFallback
-                            ? 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการลง Offline Cache ในเครื่องเรียบร้อยแล้ว'
-                            : 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการเรียบร้อยแล้ว'
+                            ? 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 38 รายการลงหน่วยความจำในเครื่องเรียบร้อยแล้ว'
+                            : 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 38 รายการเรียบร้อยแล้ว'
                         );
                         setPendingBulkAction(null);
                       }
@@ -2802,7 +2711,16 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                     return;
                   }
                   if (pendingBulkAction === 'clear_all') {
-                    onClearAll?.(type);
+                    if (isExecutingBulk) return;
+                    setIsExecutingBulk(true);
+                    try {
+                      setClearAllConfirmText('');
+                      await onClearAll?.(type, true);
+                      setPendingBulkAction(null);
+                    } finally {
+                      setIsExecutingBulk(false);
+                    }
+                    return;
                   } else if (pendingBulkAction === 'clear_checks') {
                     if (onClearWeekChecks) {
                       onClearWeekChecks(selectedWeek);
@@ -2812,16 +2730,31 @@ export const EmergencyChecklistView: React.FC<EmergencyChecklistProps> = React.m
                       });
                     }
                   } else if (pendingBulkAction === 'pass_5_weeks') {
-                    [1, 2, 3, 4, 5].forEach((wk) => {
-                      allItems.forEach((item) => {
-                        const passVal = getRealTargetCheckValue(item);
-                        onToggleCheck(item.itemKey, 'ปกติ', item.name, wk, true, passVal);
-                      });
+                    const wedIsoDates = getWednesdaysIsoDates(new Date());
+                    const nextWeekDates: Record<number, string> = { ...(weekDates || {}) };
+                    const weeksToPass = availableWeeks.length > 0 ? availableWeeks : [1, 2, 3, 4, 5];
+                    const targets = allItems.map((item) => ({
+                      itemKey: item.itemKey,
+                      passVal: getRealTargetCheckValue(item),
+                    }));
+                    weeksToPass.forEach((wk) => {
+                      if (wedIsoDates[wk]) {
+                        nextWeekDates[wk] = wedIsoDates[wk];
+                      }
+                      if (onPassAllWeekChecks) {
+                        onPassAllWeekChecks(wk, targets);
+                      } else {
+                        allItems.forEach((item) => {
+                          const passVal = getRealTargetCheckValue(item);
+                          onToggleCheck(item.itemKey, 'ปกติ', item.name, wk, true, passVal);
+                        });
+                      }
                     });
+                    onWeekDatesChange(nextWeekDates);
                   }
                   setPendingBulkAction(null);
                 }}
-                className={`flex-1 py-2.5 rounded-xl font-bold text-xs cursor-pointer transition active:scale-95 disabled:opacity-60 ${
+                className={`flex-1 py-2.5 rounded-xl font-bold text-xs cursor-pointer transition active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed ${
                   pendingBulkAction === 'pass_5_weeks'
                     ? 'bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3]'
                     : pendingBulkAction === 'reset_bag_22'

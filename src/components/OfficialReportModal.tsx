@@ -11,6 +11,11 @@ import {
   CheckCircle2,
   Plus,
   Minus,
+  Building2,
+  BriefcaseMedical,
+  ShoppingCart,
+  Pill,
+  Calendar,
 } from 'lucide-react';
 import { InspectionHistoryRecord, User, DrugItem } from '../types';
 import { INITIAL_DRUGS_DATA } from '../constants/initialDrugs';
@@ -18,10 +23,10 @@ import {
   buildReportSyncKey,
   getSubmittedReportRecord,
   sendInspectionToGas,
+  syncSubmittedReportsFromCloud,
   SubmittedReportRecord,
 } from '../services/api';
-import { formatAnyExpDisplayBE, getBangkokYearCE } from '../utils/dateUtils';
-import { exportOfficialReportPdf } from '../utils/exportPdf';
+import { formatAnyExpDisplayBE } from '../utils/dateUtils';
 import {
   DrugInventoryReportPreview,
   generateDrugPrintHtml,
@@ -30,11 +35,13 @@ import {
 } from './DrugInventoryReportPreview';
 import {
   EmergencyChecklistReportPreview,
+  formatShortDmy,
   generateEmergencyPrintHtml,
 } from './EmergencyChecklistReportPreview';
 import { EquipmentReportPreview, generateEquipmentPrintHtml } from './EquipmentReportPreview';
 import {
   extractQuantityNumbers,
+  formatDrugReportNoteLines,
   getItemQuantityClassification,
   getRealTargetCheckValue,
   sanitizeItemName,
@@ -42,6 +49,7 @@ import {
 } from '../utils/itemUtils';
 import { useDataContext } from '../context/DataContext';
 import { getWednesdaysInfoForMonth } from '../utils/wednesdayUtils';
+import { trimSignatureDataUrl } from '../utils/helpers';
 
 export interface OfficialReportItemRow {
   no?: string | number;
@@ -73,6 +81,7 @@ export interface OfficialReportModalProps {
   onClose: () => void;
   initialCategory?: 'eq' | 'bag' | 'cart' | 'drug' | string;
   initialDrugSubCategory?: 'all' | 'monthly' | 'quarterly' | 'adhoc';
+  initialDrugStockFilter?: 'all' | 'low' | 'expiring';
   title?: string;
   date?: string;
   inspector?: string;
@@ -368,6 +377,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   onClose,
   initialCategory = 'eq',
   initialDrugSubCategory = 'monthly',
+  initialDrugStockFilter = 'all',
   title = 'คลินิกงานบริการผู้ป่วยในวิสัญญี',
   date: surveyDate = new Date().toISOString().split('T')[0],
   inspector = '',
@@ -395,7 +405,9 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   const [isDeletingAllHistory, setIsDeletingAllHistory] = useState(false);
   const [isExportingGas, setIsExportingGas] = useState<boolean>(false);
   const [duplicateConfirmRecord, setDuplicateConfirmRecord] = useState<SubmittedReportRecord | null>(null);
+  const [cloudSyncedTick, setCloudSyncedTick] = useState<number>(0);
   const [drugSubCategory, setDrugSubCategory] = useState<'all' | 'monthly' | 'quarterly' | 'adhoc'>(initialDrugSubCategory);
+  const [drugStockFilter, setDrugStockFilter] = useState<'all' | 'low' | 'expiring'>(initialDrugStockFilter);
   const [drugHeaderNote, setDrugHeaderNote] = useState<string>('');
   const [scale, setScale] = useState<number>(1.0);
   const [fitScale, setFitScale] = useState<number>(1.0);
@@ -730,6 +742,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       if (initialDrugSubCategory) {
         setDrugSubCategory(initialDrugSubCategory);
       }
+      setDrugStockFilter(initialDrugStockFilter || 'all');
       if (initialWeek !== undefined && initialWeek !== null) {
         setActiveWeek(Number(initialWeek));
       }
@@ -743,8 +756,11 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       }
       setFeedback(null);
       setIsSettingsOpen(false);
+      syncSubmittedReportsFromCloud(activeChannel?.id).then(() => {
+        setCloudSyncedTick((t) => t + 1);
+      });
     }
-  }, [initialCategory, initialDrugSubCategory, initialWeek, initialWeekDates, initialRoundId, isOpen]);
+  }, [initialCategory, initialDrugSubCategory, initialDrugStockFilter, initialWeek, initialWeekDates, initialRoundId, isOpen, activeChannel?.id]);
 
   const resolvedDrugs: DrugItem[] = useMemo(() => {
     if (Array.isArray(propDrugs)) return propDrugs;
@@ -760,8 +776,28 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     return INITIAL_DRUGS_DATA;
   }, [propDrugs, isOpen]);
 
+  const filteredReportDrugs: DrugItem[] = useMemo(() => {
+    const alertDays = wardAppRules?.expiryAlertDays || 90;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return resolvedDrugs.filter((d) => {
+      if (drugStockFilter === 'low') {
+        return Number(d.remaining || 0) <= Number(d.minStock || 0);
+      }
+      if (drugStockFilter === 'expiring') {
+        const expItems = parseSubExpItems(d.expDate || d.exp, alertDays);
+        if (expItems.some((i) => i.isRed)) return true;
+        if (Array.isArray(d.lots)) {
+          return d.lots.some((l) => parseSubExpItems(l.expiryDate, alertDays).some((i) => i.isRed));
+        }
+        return false;
+      }
+      return true;
+    });
+  }, [resolvedDrugs, drugStockFilter, wardAppRules?.expiryAlertDays]);
+
   const drugReportItems: OfficialReportItemRow[] = useMemo(() => {
-    return resolvedDrugs.map((d, idx) => {
+    return filteredReportDrugs.map((d, idx) => {
       const catLabel =
         d.category === 'monthly'
           ? 'คลังเดือน'
@@ -776,7 +812,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         code: d.id,
         sap: '-',
         name: d.name,
-        spec: `หมวด: ${catLabel} | ยอดต่ำสุด: ${d.minStock ?? '-'} | เบิกครั้งละ: ${d.batchRequest ?? '-'}`,
+        spec: `หมวด: ${catLabel} | ยอดต่ำสุด: ${d.minStock ?? '-'}`,
         source: 'คลังยาและสารน้ำวิสัญญี',
         date: d.receivedDate || '-',
         qty: d.remaining !== undefined ? String(d.remaining) : '1',
@@ -787,7 +823,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         note: [d.expDate ? `Exp: ${d.expDate}` : '', d.note ? d.note : ''].filter(Boolean).join(' | '),
       };
     });
-  }, [resolvedDrugs]);
+  }, [filteredReportDrugs]);
 
   const [showRoundDropdown, setShowRoundDropdown] = useState<boolean>(false);
 
@@ -976,18 +1012,25 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   // Memoize inner A4 report content so zooming/panning NEVER re-renders table rows
   const memoizedReportBody = useMemo(() => {
     if (selectedCategory === 'drug') {
+      const effectiveNote =
+        drugHeaderNote.trim() ||
+        (drugStockFilter === 'low'
+          ? '(เฉพาะรายการสต็อกต่ำกว่าเกณฑ์)'
+          : drugStockFilter === 'expiring'
+          ? '(เฉพาะรายการใกล้หมดอายุ/หมดอายุ)'
+          : '');
       return (
         <div className="space-y-4">
           <div className="flex items-center justify-between mb-4 border-b border-slate-200 pb-3 no-print flex-wrap gap-2">
-            <div className="flex gap-1.5 flex-wrap">
-              {['all', 'monthly', 'quarterly', 'adhoc'].map((sub) => (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {(['all', 'monthly', 'quarterly', 'adhoc'] as const).map((sub) => (
                 <button
                   key={sub}
                   type="button"
-                  onClick={() => setDrugSubCategory(sub as any)}
+                  onClick={() => setDrugSubCategory(sub)}
                   className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                     drugSubCategory === sub
-                      ? 'bg-slate-800 text-white'
+                      ? 'bg-slate-900 text-white'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   }`}
                 >
@@ -1000,23 +1043,38 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                     : 'ครั้งคราว'}
                 </button>
               ))}
+              <span className="mx-1 text-slate-300">|</span>
+              {(['all', 'low', 'expiring'] as const).map((sf) => (
+                <button
+                  key={sf}
+                  type="button"
+                  onClick={() => setDrugStockFilter(sf)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    drugStockFilter === sf
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {sf === 'all' ? 'ทุกสถานะ' : sf === 'low' ? 'เฉพาะสต็อกต่ำ' : 'เฉพาะใกล้หมดอายุ'}
+                </button>
+              ))}
             </div>
             <input
               type="text"
               value={drugHeaderNote}
               onChange={(e) => setDrugHeaderNote(e.target.value)}
-              placeholder="หมายเหตุท้ายชื่อรายงาน..."
-              className="text-xs border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 px-2.5 py-1 rounded-lg outline-none"
+              placeholder="หมายเหตุหัวฟอร์ม..."
+              className="text-xs border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 px-2.5 py-1 rounded-lg outline-none w-48"
             />
           </div>
           <DrugInventoryReportPreview
-            drugs={resolvedDrugs}
+            drugs={filteredReportDrugs}
             date={displayDate}
             inspector={displayInspector}
             signature={userSignature}
             clinicName={cleanClinicName}
             subCategory={drugSubCategory}
-            headerNote={drugHeaderNote}
+            headerNote={effectiveNote}
           />
         </div>
       );
@@ -1055,8 +1113,9 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   }, [
     selectedCategory,
     drugSubCategory,
+    drugStockFilter,
     drugHeaderNote,
-    resolvedDrugs,
+    filteredReportDrugs,
     displayDate,
     displayInspector,
     userSignature,
@@ -1069,6 +1128,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     resolvedPreviewUser,
     isBlankForm,
     mainDocHeading,
+    wardAppRules?.expiryAlertDays,
   ]);
 
   if (!isOpen) return null;
@@ -1087,10 +1147,17 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     };
 
     if (selectedCategory === 'drug') {
-      printHtml = generateDrugPrintHtml(resolvedDrugs, {
+      const effectiveNote =
+        drugHeaderNote.trim() ||
+        (drugStockFilter === 'low'
+          ? '(เฉพาะรายการสต็อกต่ำกว่าเกณฑ์)'
+          : drugStockFilter === 'expiring'
+          ? '(เฉพาะรายการใกล้หมดอายุ/หมดอายุ)'
+          : '');
+      printHtml = generateDrugPrintHtml(filteredReportDrugs, {
         ...printOptions,
         subCategory: drugSubCategory,
-        headerNote: drugHeaderNote,
+        headerNote: effectiveNote,
       });
     } else if (selectedCategory === 'bag' || selectedCategory === 'cart') {
       const wkVals = selectedRecord ? activeItems.reduce((acc, it) => {
@@ -1163,77 +1230,6 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     }
   };
 
-  const handleDownloadThaiPdf = async () => {
-    setIsPrinting(true);
-    try {
-      let headers: string[] = [];
-      let rows: Array<Array<string | number>> = [];
-
-      if (selectedCategory === 'drug') {
-        const filteredDrugs =
-          drugSubCategory === 'all'
-            ? resolvedDrugs
-            : resolvedDrugs.filter((d) => d.category === drugSubCategory);
-        headers = ['ลำดับ', 'รหัสยา', 'ชื่อยาและสารน้ำ', 'คงเหลือ', 'Min', 'Lot', 'วันหมดอายุ', 'หมายเหตุ'];
-        rows = filteredDrugs.map((d, idx) => [
-          idx + 1,
-          d.tmtCode || d.hospitalDrugCode || d.barcode || '-',
-          d.name,
-          `${d.remaining ?? 0} ${d.unit || ''}`.trim(),
-          d.minStock ?? '-',
-          d.lotNumber || '-',
-          formatAnyExpDisplayBE(d.expDate) || d.expDate || '-',
-          d.note || '-',
-        ]);
-      } else if (selectedCategory === 'bag' || selectedCategory === 'cart') {
-        headers = ['ลำดับ', 'หมวด/ชั้น', 'รายการอุปกรณ์/ยา', 'จำนวน', 'วันหมดอายุ', 'ผลการตรวจ'];
-        rows = activeItems.map((it, idx) => [
-          idx + 1,
-          it.group || '-',
-          sanitizeItemName(it.name),
-          formatRealQuantity(it.qty, it.name, it.spec, it.exp, it.subItemQuantities),
-          formatAnyExpDisplayBE(it.exp || it.date) || it.exp || it.date || '-',
-          isBlankForm ? '' : it.res || '-',
-        ]);
-      } else {
-        headers = ['ลำดับ', 'รหัสครุภัณฑ์', 'รายการครุภัณฑ์', 'จำนวน', 'สถานที่', 'ผลการตรวจ', 'หมายเหตุ'];
-        rows = activeItems.map((it, idx) => [
-          idx + 1,
-          it.code || it.sap || '-',
-          sanitizeItemName(it.name),
-          cleanQuantityUnit(it.qty),
-          it.location || '-',
-          it.res || '-',
-          it.note || '-',
-        ]);
-      }
-
-      await exportOfficialReportPdf({
-        reportType: selectedCategory,
-        title: mainDocHeading,
-        departmentName: cleanClinicName,
-        inspectorName: displayInspector || activeUserName,
-        inspectorPosition: inspectorPosInput || currentUser?.position || 'พยาบาลวิสัญญี',
-        dateStr: formatThaiDate(displayDate) || displayDate,
-        signatureDataUrl: userSignature,
-        headers,
-        rows,
-        summaryText: `รวมทั้งหมด ${rows.length} รายการ`,
-      });
-      setFeedback({
-        type: 'success',
-        message: '✓ ดาวน์โหลดไฟล์ PDF (ฟอนต์ภาษาไทย NotoSansThai) สำเร็จเรียบร้อย',
-      });
-    } catch (err: any) {
-      setFeedback({
-        type: 'error',
-        message: 'ไม่สามารถสร้างไฟล์ PDF ได้: ' + (err?.message || err),
-      });
-    } finally {
-      setIsPrinting(false);
-    }
-  };
-
   const handleConfirmDeleteCurrentRecord = async () => {
     if (!recordToDelete || !onDeleteHistoryRecord) return;
     const recId = recordToDelete.id;
@@ -1262,11 +1258,13 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   };
 
   const currentReportKey = useMemo(() => {
+    const wardId = activeChannel?.id;
     if (selectedCategory === 'drug') {
       return buildReportSyncKey({
         type: 'drug',
         category: drugSubCategory,
         date: displayDate,
+        wardId,
       });
     }
     if (selectedCategory === 'bag' || selectedCategory === 'cart') {
@@ -1274,6 +1272,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         type: selectedCategory,
         date: displayDate,
         week: activeWeek,
+        wardId,
       });
     }
     const roomNameMatch = (mainDocHeading + ' ' + (activeItems[0]?.location || '')).match(/OR\s*\d|PACU|Sterile|MINOR\s*\d/i);
@@ -1282,12 +1281,13 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
       type: 'equipment',
       location: locCode,
       date: displayDate,
+      wardId,
     });
-  }, [selectedCategory, drugSubCategory, displayDate, activeWeek, mainDocHeading, activeItems]);
+  }, [selectedCategory, drugSubCategory, displayDate, activeWeek, mainDocHeading, activeItems, activeChannel?.id]);
 
   const existingSubmission = useMemo(
     () => getSubmittedReportRecord(currentReportKey),
-    [currentReportKey, isExportingGas]
+    [currentReportKey, isExportingGas, cloudSyncedTick]
   );
 
   const handleSendReportToGas = async (forceResend: boolean = false) => {
@@ -1311,25 +1311,31 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     setIsExportingGas(true);
     setFeedback({
       type: 'info',
-      message: 'กำลังส่งข้อมูล Report เข้า Google Sheets...',
+      message: 'กำลังส่งข้อมูลรายงานเข้า Google Sheets...',
     });
 
     try {
-      const now = new Date();
-      const thaiYear = String(now.getFullYear() + 543);
-      const day = ('0' + now.getDate()).slice(-2);
-      const month = ('0' + (now.getMonth() + 1)).slice(-2);
-      const dateFormatted = `${day}${month}${thaiYear}`;
+      const refDate = displayDate ? new Date(`${displayDate}T00:00:00`) : new Date();
+      const validRef = isNaN(refDate.getTime()) ? new Date() : refDate;
+      const thaiYear = String(validRef.getFullYear() + 543);
+      const shortThaiYear = thaiYear.slice(-2);
+      const shortThaiMonths = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+      const shortMonthYear = `${shortThaiMonths[validRef.getMonth()] || 'ม.ค.'}${shortThaiYear}`;
+      const day = ('0' + validRef.getDate()).slice(-2);
+      const monthNum = ('0' + (validRef.getMonth() + 1)).slice(-2);
+      const dateFormatted = `${day}${monthNum}${thaiYear}`;
 
       if (selectedCategory === 'drug') {
         const catCode = drugSubCategory === 'quarterly' ? '3เดือน' : drugSubCategory === 'adhoc' ? 'ครั้งคราว' : drugSubCategory === 'all' ? 'ทั้งหมด' : 'เดือน';
-        const uniqueSheet = `คลังยา_${catCode}_${dateFormatted}`;
+        const uniqueSheet = `คลังยา_${catCode}_${shortMonthYear}`;
         const displayedDrugs = drugSubCategory === 'all'
-          ? resolvedDrugs
-          : resolvedDrugs.filter((d) => d.category === drugSubCategory);
+          ? filteredReportDrugs
+          : filteredReportDrugs.filter((d) => d.category === drugSubCategory);
 
-        await sendInspectionToGas(apiUrl, {
+        const res = await sendInspectionToGas(apiUrl, {
           reportKey: currentReportKey,
+          wardId: activeChannel?.id,
+          userId: currentUser?.id,
           type: 'drug',
           category: drugSubCategory,
           sheet: 'คลังยาและสารน้ำ',
@@ -1346,13 +1352,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
             const remainingVal = d.remaining !== undefined && d.remaining !== null ? Number(d.remaining) : 0;
             const receivedQtyVal = d.receivedQty !== undefined && d.receivedQty !== null ? Number(d.receivedQty) : 0;
             const expFormatted = d.expDate ? formatAcquiredDate(d.expDate) : '';
-            const noteParts: string[] = [];
-            if (expFormatted && expFormatted !== '-') {
-              noteParts.push(`Exp: ${expFormatted}`);
-            }
-            if (d.note && d.note.trim() !== '') {
-              noteParts.push(d.note.trim());
-            }
+            const noteLines = formatDrugReportNoteLines(d, formatAcquiredDate);
             return {
               name: d.name || '-',
               remaining: d.remaining !== undefined && d.remaining !== null ? String(d.remaining) : '-',
@@ -1360,28 +1360,21 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
               receivedQty: d.receivedQty !== undefined && d.receivedQty !== null ? String(d.receivedQty) : '-',
               totalQty: remainingVal + receivedQtyVal,
               minStock: d.minStock !== undefined && d.minStock !== null ? String(d.minStock) : '-',
-              batchRequest: d.batchRequest || '-',
               expDate: expFormatted || '-',
-              note: noteParts.length > 0 ? noteParts.join(' | ') : '-',
+              note: noteLines.length > 0 ? noteLines.join('\n') : '-',
             };
           }),
         });
+        if (!res.success) throw new Error(res.message);
       } else if (selectedCategory === 'bag' || selectedCategory === 'cart') {
         const uniqueSheet = selectedCategory === 'bag'
-          ? `กระเป๋า_EMER_${dateFormatted}`
-          : `รถ_EMER_${dateFormatted}`;
+          ? `กระเป๋า_EMER_${shortMonthYear}`
+          : `รถ_EMER_${shortMonthYear}`;
 
         const wedInfo = getWednesdaysInfoForMonth(displayDate);
         const totalWednesdays = isBlankForm ? 5 : wedInfo.totalWednesdays;
         const weeksList = Array.from({ length: totalWednesdays }, (_, i) => i + 1);
-        const resolvedWeekDatesMap: { [w: number]: string } = {};
         const effectiveWeekDates = selectedRecord ? (selectedRecord.weekDates || {}) : weekDates;
-        weeksList.forEach((w) => {
-          const defaultWd = wedInfo.dates[w] || '';
-          resolvedWeekDatesMap[w] = isBlankForm
-            ? '.../.../...'
-            : (effectiveWeekDates?.[w] || defaultWd || 'ว/ด/ป');
-        });
         const { month, year } = getMonthAndYearThai(displayDate);
         const expiryAlertDays = wardAppRules?.expiryAlertDays || 90;
 
@@ -1417,6 +1410,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
 
         const sortedRows: any[] = [];
         const inspectors1ByWeek: { [w: number]: string } = {};
+        const weekHasActivity: Record<number, boolean> = {};
         const effectiveActiveWeek = activeWeek > totalWednesdays ? totalWednesdays : activeWeek;
 
         Object.keys(groups).forEach((gName) => {
@@ -1498,6 +1492,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
 
               if (!isBlankForm && displayVal && displayVal !== '-') {
                 inspectors1ByWeek[w] = displayInspector || currentUser?.name || '';
+                weekHasActivity[w] = true;
               }
               resolvedWeekVals[w] = isBlankForm ? '' : (displayVal || '-');
             });
@@ -1520,13 +1515,17 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
               : parsedExps.length > 0
               ? parsedExps.map((sub) => (sub.label ? `${sub.label}: ${sub.formattedDate}` : sub.formattedDate)).join('\n')
               : (formatAnyExpDisplayBE(expStr) || expStr || '-');
-            const expHasRed = !isBlankForm && !isO2Tank && parsedExps.some((sub) => sub.isRed);
+            const expRedLines = !isBlankForm && !isO2Tank
+              ? parsedExps.map((sub, sIdx) => (sub.isRed ? sIdx : -1)).filter((sIdx) => sIdx >= 0)
+              : [];
+            const expHasRed = !isBlankForm && !isO2Tank && expRedLines.length > 0;
 
             sortedRows.push({
               name: `${idx + 1}. ${sanitizeItemName(item.name)}`,
               qty: (item as any).initialQtyText || item.unitText || (item.qty && String(item.qty).trim() ? String(item.qty).trim() : '1'),
               exp: expText,
               expHasRed,
+              expRedLines,
               group: stripEmojis(gName),
               val: item.val || (isOk ? '✓' : '-'),
               res: item.res,
@@ -1535,8 +1534,28 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           });
         });
 
-        await sendInspectionToGas(apiUrl, {
+        const resolvedWeekDatesMap: { [w: number]: string } = {};
+        weeksList.forEach((w) => {
+          if (isBlankForm) {
+            resolvedWeekDatesMap[w] = '.../.../...';
+          } else {
+            const rawWd = effectiveWeekDates?.[w];
+            if (weekHasActivity[w] || w === effectiveActiveWeek) {
+              resolvedWeekDatesMap[w] =
+                (rawWd ? formatShortDmy(rawWd) : '') ||
+                wedInfo.dates[w] ||
+                formatShortDmy(displayDate) ||
+                '-';
+            } else {
+              resolvedWeekDatesMap[w] = '-';
+            }
+          }
+        });
+
+        const res = await sendInspectionToGas(apiUrl, {
           reportKey: currentReportKey,
+          wardId: activeChannel?.id,
+          userId: currentUser?.id,
           type: selectedCategory,
           sheet: selectedCategory === 'bag' ? 'กระเป๋า Emergency' : 'รถ Emergency',
           sheetName: uniqueSheet,
@@ -1555,6 +1574,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           user: currentUser?.username || 'user',
           rows: sortedRows,
         });
+        if (!res.success) throw new Error(res.message);
       } else {
         const roomNameMatch = (mainDocHeading + ' ' + (activeItems[0]?.location || '')).match(/OR\s*\d|PACU|Sterile|MINOR\s*\d/i);
         const locCode = roomNameMatch ? roomNameMatch[0].replace(/\s+/g, '').toUpperCase() : 'ทุกห้อง';
@@ -1563,8 +1583,14 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         // Natural Sort for Equipment
         const sortedEq = sortItemsNaturally(activeItems);
 
-        await sendInspectionToGas(apiUrl, {
+        const trimmedEquipmentSignature = userSignature
+          ? await trimSignatureDataUrl(userSignature, 2)
+          : '';
+
+        const res = await sendInspectionToGas(apiUrl, {
           reportKey: currentReportKey,
+          wardId: activeChannel?.id,
+          userId: currentUser?.id,
           type: 'equipment',
           sheet: 'ครุภัณฑ์',
           sheetName: uniqueSheet,
@@ -1575,6 +1601,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
           fontFamily: 'TH Sarabun PSK',
           who: displayInspector || currentUser?.name || 'ผู้ดูแลระบบ',
           inspectorPos: inspectorPosInput || currentUser?.position || 'พยาบาลวิสัญญี',
+          signature: trimmedEquipmentSignature,
           user: currentUser?.username || 'user',
           tax: '7',
           startNo: 1,
@@ -1588,12 +1615,21 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
             date: formatAcquiredDate(item.date),
             qty: String(item.unitText || item.qty || '1'),
             tax: String(item.tax || '7'),
-            price: item.price ? `${item.price} บาท` : '-',
+            price: item.price ? String(item.price).replace(/\s*บาท\s*$/g, '').trim() : '-',
             location: item.location || locCode,
             res: item.res,
             note: item.note || '',
           })),
         });
+        if (!res.success) throw new Error(res.message);
+        const hasSigWarning = Boolean(res.message && res.message.includes('ลายเซ็น:'));
+        if (hasSigWarning) {
+          setFeedback({
+            type: 'info',
+            message: `✓ ${res.message}`,
+          });
+          return;
+        }
       }
 
       setFeedback({
@@ -1695,10 +1731,10 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         >
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1 min-w-0">
             {[
-              { id: 'eq', label: 'ครุภัณฑ์', emoji: '🏫', count: eqItems.length || items.length },
-              { id: 'bag', label: 'กระเป๋าฉุกเฉิน', emoji: '🎒', count: bagItems.length },
-              { id: 'cart', label: 'รถฉุกเฉิน', emoji: '🛒', count: cartItems.length },
-              { id: 'drug', label: 'คลังยา & สารน้ำ', emoji: '💊', count: resolvedDrugs.length },
+              { id: 'eq', label: 'ครุภัณฑ์', Icon: Building2, count: eqItems.length || items.length },
+              { id: 'bag', label: 'กระเป๋าฉุกเฉิน', Icon: BriefcaseMedical, count: bagItems.length },
+              { id: 'cart', label: 'รถฉุกเฉิน', Icon: ShoppingCart, count: cartItems.length },
+              { id: 'drug', label: 'คลังยาและสารน้ำ', Icon: Pill, count: resolvedDrugs.length },
             ].map((cat) => (
               <button
                 key={cat.id}
@@ -1714,7 +1750,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                     : 'bg-slate-100 dark:bg-[#1C1D1F] text-slate-600 dark:text-[#A8AAA8] hover:bg-slate-200 dark:hover:bg-[#26282B] border border-transparent'
                 }`}
               >
-                <span>{cat.emoji}</span>
+                <cat.Icon className="w-3.5 h-3.5 shrink-0" />
                 <span>{cat.label}</span>
                 <span
                   className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none tabular-nums ${
@@ -1830,8 +1866,8 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                       <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
                       <span className="truncate">
                         {selectedRoundId === 'current'
-                          ? '🟢 รอบปัจจุบัน (Live Draft)'
-                          : `📅 ${selectedRecord?.timestamp || selectedRecord?.date || selectedRoundId} (${selectedRecord?.who || 'ผู้ตรวจ'})`}
+                          ? 'รอบปัจจุบัน (ฉบับร่างปัจจุบัน)'
+                          : `${selectedRecord?.timestamp || selectedRecord?.date || selectedRoundId} (${selectedRecord?.who || 'ผู้ตรวจ'})`}
                       </span>
                     </div>
                     <ChevronDown className={`w-4 h-4 text-emerald-600 transition-transform shrink-0 ${showRoundDropdown ? 'rotate-180' : ''}`} />
@@ -1853,7 +1889,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                       >
                         <span className="flex items-center gap-2">
                           <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                          <span>รอบปัจจุบัน (Live Draft)</span>
+                          <span>รอบปัจจุบัน (ฉบับร่างปัจจุบัน)</span>
                         </span>
                         {selectedRoundId === 'current' && <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
                       </button>
@@ -1898,7 +1934,10 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                               }}
                               className="flex-1 text-left font-semibold truncate pr-3 cursor-pointer py-0.5"
                             >
-                              📅 {record.timestamp || record.date}
+                              <span className="inline-flex items-center gap-1.5">
+                                <Calendar className="w-3.5 h-3.5 opacity-70 shrink-0" />
+                                <span>{record.timestamp || record.date}</span>
+                              </span>
                               <div className="text-[10px] opacity-60 font-medium">ตรวจโดย: {record.who || 'ไม่ระบุชื่อ'}</div>
                             </button>
 

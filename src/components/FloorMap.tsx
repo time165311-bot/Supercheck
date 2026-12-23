@@ -19,6 +19,7 @@ import {
   FileText,
   FileSpreadsheet,
   Plus,
+  ChevronLeft,
   ChevronRight,
   LayoutGrid,
   List,
@@ -198,6 +199,7 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
   const [viewingDetailItem, setViewingDetailItem] = useState<{
     item: EquipmentItem;
     result?: string;
+    val?: string;
     note?: string;
   } | null>(null);
 
@@ -759,7 +761,7 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
       } else if (res === 'ปกติ') {
         normal++;
       } else if (res === 'ผิดปกติ') {
-        if (String(check?.note || '').trim().startsWith('ไม่พบ')) {
+        if (check?.val === 'ไม่พบ' || (!check?.val && String(check?.note || '').trim().startsWith('ไม่พบ'))) {
           missing++;
         } else {
           damaged++;
@@ -784,7 +786,9 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
       const altKey = `${currentRoomDef?.n || panelRoomId}|${item.name}|${item.code || ''}`;
       const check = currentRoomChecks[itemKey] || currentRoomChecks[altKey];
       const res = check?.result || '';
-      const isMissing = res === 'ผิดปกติ' && String(check?.note || '').trim().startsWith('ไม่พบ');
+      const isMissing =
+        res === 'ผิดปกติ' &&
+        (check?.val === 'ไม่พบ' || (!check?.val && String(check?.note || '').trim().startsWith('ไม่พบ')));
       if (rightStatusFilter === 'pending') return !res;
       if (rightStatusFilter === 'normal') return res === 'ปกติ';
       if (rightStatusFilter === 'missing') return isMissing;
@@ -1135,8 +1139,16 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
   ) => {
     const isOk = check?.result === 'ปกติ';
     const isBad = check?.result === 'ผิดปกติ';
-    const isNotFound = isBad && String(check?.note || '').trim().startsWith('ไม่พบ');
+    const isNotFound =
+      isBad && (check?.val === 'ไม่พบ' || (!check?.val && String(check?.note || '').trim().startsWith('ไม่พบ')));
     const isDamaged = isBad && !isNotFound;
+    const displayAssetCode = (item.assetCode || item.code || '').trim();
+    const displaySapCode = (item.sapCode || item.sap || '').trim();
+    const displaySpec = (item.spec || item.brandModel || '').trim();
+    const subParts: string[] = [];
+    if (displayAssetCode && displayAssetCode !== '-') subParts.push(`พัสดุ: ${displayAssetCode}`);
+    if (displaySapCode && displaySapCode !== '-') subParts.push(`SAP: ${displaySapCode}`);
+    if (subParts.length === 0 && displaySpec && displaySpec !== '-') subParts.push(displaySpec);
 
     return (
       <div
@@ -1163,6 +1175,7 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
               setViewingDetailItem({
                 item,
                 result: check?.result,
+                val: check?.val,
                 note: check?.note,
               })
             }
@@ -1174,6 +1187,11 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
               </span>
               {item.name}
             </h4>
+            {subParts.length > 0 && (
+              <p className="text-[11px] font-mono text-slate-500 dark:text-[#A3A8AE] truncate mt-0.5 tabular-nums">
+                {subParts.join(' · ')}
+              </p>
+            )}
           </button>
 
           <div className="flex items-center gap-0.5 shrink-0">
@@ -1233,26 +1251,11 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
                 if (roomId !== panelRoomId) onSelectRoom(roomId);
                 openEditEqModal(item);
               }}
-              onSaveToDatabase={
-                onSaveItemToDb
-                  ? async () => {
-                      const ok = await onSaveItemToDb(roomId, item);
-                      setResetEquipmentFeedback({
-                        type: ok ? 'ok' : 'err',
-                        text: ok
-                          ? `✓ บันทึก "${item.name}" ลงฐานข้อมูลแล้ว`
-                          : `ไม่สามารถบันทึก "${item.name}" ได้ กรุณาลองใหม่`,
-                      });
-                      window.setTimeout(() => setResetEquipmentFeedback(null), 2600);
-                    }
-                  : undefined
-              }
               onToggleDefect={() => {
                 if (isDamaged) {
                   onToggleCheck?.(roomId, itemKey, '', item.name, undefined, true, '');
                 } else {
-                  onToggleCheck?.(roomId, itemKey, 'ผิดปกติ', item.name, undefined, true);
-                  onUpdateNote?.(roomId, itemKey, 'ชำรุด');
+                  onToggleCheck?.(roomId, itemKey, 'ผิดปกติ', item.name, undefined, true, 'ชำรุด');
                 }
               }}
               onDelete={
@@ -1274,7 +1277,11 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onToggleCheck?.(roomId, itemKey, 'ปกติ', item.name);
+                if (isOk) {
+                  onToggleCheck?.(roomId, itemKey, '', item.name, undefined, true, '');
+                } else {
+                  onToggleCheck?.(roomId, itemKey, 'ปกติ', item.name, undefined, true, '1');
+                }
               }}
               className={`py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-[transform,background-color,color,box-shadow] duration-150 active:scale-[0.98] cursor-pointer select-none touch-manipulation whitespace-nowrap ${
                 isOk
@@ -1293,8 +1300,7 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
                 if (isDamaged) {
                   onToggleCheck?.(roomId, itemKey, '', item.name, undefined, true, '');
                 } else {
-                  onToggleCheck?.(roomId, itemKey, 'ผิดปกติ', item.name, undefined, true);
-                  onUpdateNote?.(roomId, itemKey, 'ชำรุด');
+                  onToggleCheck?.(roomId, itemKey, 'ผิดปกติ', item.name, undefined, true, 'ชำรุด');
                 }
               }}
               className={`py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-[transform,background-color,color,box-shadow] duration-150 active:scale-[0.98] cursor-pointer select-none touch-manipulation whitespace-nowrap ${
@@ -1314,8 +1320,7 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
                 if (isNotFound) {
                   onToggleCheck?.(roomId, itemKey, '', item.name, undefined, true, '');
                 } else {
-                  onToggleCheck?.(roomId, itemKey, 'ผิดปกติ', item.name, undefined, true);
-                  onUpdateNote?.(roomId, itemKey, 'ไม่พบ');
+                  onToggleCheck?.(roomId, itemKey, 'ผิดปกติ', item.name, undefined, true, 'ไม่พบ');
                 }
               }}
               className={`py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-[transform,background-color,color,box-shadow] duration-150 active:scale-[0.98] cursor-pointer select-none touch-manipulation whitespace-nowrap ${
@@ -1334,7 +1339,11 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
               type="text"
               value={check?.note || ''}
               onChange={(e) => onUpdateNote?.(roomId, itemKey, e.target.value)}
-              placeholder="ระบุอาการเสีย หรือหมายเหตุเพิ่มเติม..."
+              placeholder={
+                isNotFound
+                  ? 'ระบุหมายเหตุ (เช่น ย้ายไป OR2, ส่งสอบเทียบ...)'
+                  : 'ระบุอาการเสีย หรือหมายเหตุเพิ่มเติม...'
+              }
               className="w-full px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-[#17181b] border border-slate-200 dark:border-zinc-700 outline-none text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:border-slate-500 dark:focus:border-zinc-400"
             />
           )}
@@ -1465,6 +1474,12 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
                 </span>
               </>
             )}
+            <span className="text-slate-300 dark:text-white/20" aria-hidden="true">
+              ·
+            </span>
+            <span className="text-slate-500 dark:text-[#A3A8AE]">
+              วันที่สำรวจ: {formatAnyExpDisplayBE(new Date().toISOString().split('T')[0])}
+            </span>
             {missingSequenceInfo.missingNumbers.length > 0 && onEditEquipment && canEditStructure && (
               <>
                 <span className="text-slate-300 dark:text-white/20" aria-hidden="true">
@@ -1616,20 +1631,6 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
                   </button>
                 )}
 
-                {onResetEquipmentToStandard && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsOverflowMenuOpen(false);
-                      setConfirmResetEquipment(true);
-                    }}
-                    className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-700 dark:text-zinc-200 cursor-pointer"
-                  >
-                    <RefreshCw size={14} className="text-slate-400" />
-                    <span>โหลดชุดมาตรฐาน (91 รายการ)</span>
-                  </button>
-                )}
-
                 {onClearAllEquipment && (
                   <>
                     <div className="my-1 border-t border-slate-100 dark:border-white/10" />
@@ -1682,7 +1683,7 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="ค้นหาชื่อเครื่อง, เลขพัสดุ, SAP, หรือห้อง..."
+                placeholder="ค้นหาครุภัณฑ์ข้ามทุกห้อง (ชื่อ, พัสดุ, SAP, ห้อง)..."
                 className="w-full h-9 pl-8 pr-7 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200 dark:border-white/10 focus:border-slate-500 dark:focus:border-zinc-400 text-xs outline-none transition placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
               />
               {searchTerm && (
@@ -1821,7 +1822,7 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
                         }`}
                       >
                         <div className="overflow-hidden">
-                          <div className="p-3.5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 bg-slate-50/50 dark:bg-[#131416]/60">
+                          <div className="p-3.5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 min-[1720px]:grid-cols-4 gap-3 xl:gap-3.5 bg-slate-50/50 dark:bg-[#131416]/60">
                             {roomItems.map(({ item, itemKey, check, idx }) =>
                               renderMinimalEquipmentCard(room.id, item, itemKey, idx, check)
                             )}
@@ -1838,9 +1839,9 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
 
         {/* Desktop Left-Right Split-Pane (44% Floor Map | 56% Selected Room Equipment Checklist) & Mobile Full-Width Map */}
         {!isRoomGroupedView && (
-          <div className="flex flex-col lg:flex-row lg:gap-4 lg:items-start">
-            {/* LEFT PANE: 44% Floor Map Canvas + Single Global Search & Zoom */}
-            <div className="w-full lg:w-[44%] space-y-2.5 lg:sticky lg:top-16 shrink-0">
+          <div className="flex flex-col lg:flex-row lg:gap-5 xl:gap-6 lg:items-start">
+            {/* LEFT PANE: Balanced Floor Map Canvas + Single Global Search & Zoom */}
+            <div className="w-full lg:w-[44%] xl:w-[42%] lg:max-w-[740px] space-y-2.5 lg:sticky lg:top-[72px] shrink-0">
               <div className="flex items-center gap-2">
                 <div className="relative flex-1 min-w-0">
                   <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-[#8E918F]" />
@@ -1848,7 +1849,7 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
                     type="text"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder="ค้นหาชื่อเครื่อง, เลขพัสดุ, หรือห้อง..."
+                    placeholder="ค้นหาครุภัณฑ์ข้ามทุกห้อง (ชื่อ, พัสดุ, SAP, ห้อง)..."
                     className="w-full h-9 pl-8 pr-7 bg-white dark:bg-[#1E1F20] text-slate-900 dark:text-[#E3E3E3] rounded-xl border border-slate-200 dark:border-white/10 focus:border-slate-500 dark:focus:border-zinc-400 text-xs outline-none transition placeholder:text-slate-400 dark:placeholder:text-[#8E918F]"
                   />
                   {searchTerm && (
@@ -2096,7 +2097,7 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
                     type="text"
                     value={drawerSearchTerm}
                     onChange={(e) => setDrawerSearchTerm(e.target.value)}
-                    placeholder="กรองรายการในห้องนี้..."
+                    placeholder="กรองเฉพาะในห้องนี้..."
                     className="w-full h-9 pl-8.5 pr-7 bg-slate-50 dark:bg-[#131314] text-slate-900 dark:text-[#F1F3F5] rounded-xl border border-slate-200/80 dark:border-white/10 text-[13px] outline-none focus:border-slate-500 dark:focus:border-zinc-400 placeholder:text-slate-400 dark:placeholder:text-[#A3A8AE]"
                   />
                   {drawerSearchTerm && (
@@ -2190,12 +2191,13 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
       >
         {/* Mobile Drawer Header */}
         <div className="p-3.5 border-b border-slate-200/80 dark:border-white/10 bg-white dark:bg-[#1E1F20] flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={handleCloseRoomDrawer}
               className="p-2 rounded-xl bg-slate-100 dark:bg-[#282A2C] text-slate-700 dark:text-[#E3E3E3] hover:bg-slate-200 dark:hover:bg-[#333537] transition cursor-pointer active:scale-95 shrink-0"
               title="กลับไปผังห้อง"
+              aria-label="กลับไปผังห้อง"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
@@ -2215,19 +2217,49 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleToggleMarkAllRoom}
-            disabled={currentRoomItems.length === 0}
-            className={`px-3 py-2 rounded-xl font-semibold text-xs transition cursor-pointer active:scale-95 flex items-center gap-1.5 border shrink-0 whitespace-nowrap disabled:opacity-50 ${
-              isRoomAllPassed
-                ? 'border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-[#F28B82]'
-                : 'border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:border-emerald-400 hover:text-emerald-700 dark:hover:text-[#81C995]'
-            }`}
-          >
-            {isRoomAllPassed ? <RotateCcw size={14} /> : <CheckCheck size={14} />}
-            <span>{isRoomAllPassed ? 'ยกเลิก' : 'ผ่านทั้งห้อง'}</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {interactiveRooms.length > 1 && (() => {
+              const currIdx = interactiveRooms.findIndex((rm) => rm.id === panelRoomId);
+              const prevRoom = currIdx > 0 ? interactiveRooms[currIdx - 1] : interactiveRooms[interactiveRooms.length - 1];
+              const nextRoom = currIdx >= 0 && currIdx < interactiveRooms.length - 1 ? interactiveRooms[currIdx + 1] : interactiveRooms[0];
+              return (
+                <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => prevRoom && onSelectRoom(prevRoom.id)}
+                    className="p-1.5 rounded-lg text-slate-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-[#333538] transition cursor-pointer"
+                    title={prevRoom ? `ห้องก่อนหน้า: ${prevRoom.n}` : 'ห้องก่อนหน้า'}
+                    aria-label="ห้องก่อนหน้า"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => nextRoom && onSelectRoom(nextRoom.id)}
+                    className="p-1.5 rounded-lg text-slate-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-[#333538] transition cursor-pointer"
+                    title={nextRoom ? `ห้องถัดไป: ${nextRoom.n}` : 'ห้องถัดไป'}
+                    aria-label="ห้องถัดไป"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              );
+            })()}
+
+            <button
+              type="button"
+              onClick={handleToggleMarkAllRoom}
+              disabled={currentRoomItems.length === 0}
+              className={`px-2.5 py-2 rounded-xl font-semibold text-xs transition cursor-pointer active:scale-95 flex items-center gap-1 border shrink-0 whitespace-nowrap disabled:opacity-50 ${
+                isRoomAllPassed
+                  ? 'border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-[#F28B82]'
+                  : 'border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:border-emerald-400 hover:text-emerald-700 dark:hover:text-[#81C995]'
+              }`}
+            >
+              {isRoomAllPassed ? <RotateCcw size={14} /> : <CheckCheck size={14} />}
+              <span>{isRoomAllPassed ? 'ยกเลิก' : 'ผ่านทั้งห้อง'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Underline Filter Tabs + Room Filter Input */}
@@ -2267,7 +2299,7 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
               type="text"
               value={drawerSearchTerm}
               onChange={(e) => setDrawerSearchTerm(e.target.value)}
-              placeholder="กรองรายการในห้องนี้..."
+              placeholder="กรองเฉพาะในห้องนี้..."
               className="w-full h-9 pl-8.5 pr-7 bg-slate-50 dark:bg-[#131314] text-slate-900 dark:text-[#F1F3F5] rounded-xl border border-slate-200/80 dark:border-white/10 text-[13px] outline-none focus:border-slate-500 dark:focus:border-zinc-400 placeholder:text-slate-400 dark:placeholder:text-[#A3A8AE]"
             />
             {drawerSearchTerm && (
@@ -2666,6 +2698,7 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
         isOpen={Boolean(viewingDetailItem)}
         item={viewingDetailItem?.item || null}
         result={viewingDetailItem?.result}
+        val={viewingDetailItem?.val}
         note={viewingDetailItem?.note}
         onClose={() => setViewingDetailItem(null)}
         onEdit={(it) => openEditEqModal(it)}
@@ -2779,7 +2812,7 @@ export const FloorMap: React.FC<FloorMapProps> = React.memo(({
                         type: res.ok ? 'ok' : 'err',
                         text: res.ok
                           ? res.offlineFallback
-                            ? `โหลดครุภัณฑ์มาตรฐาน ${res.writtenCount ?? masterCount} รายการลง Offline Cache ในเครื่องเรียบร้อยแล้ว${res.error ? ` (${res.error})` : ''}`
+                            ? `โหลดครุภัณฑ์มาตรฐาน ${res.writtenCount ?? masterCount} รายการลงหน่วยความจำในเครื่องเรียบร้อยแล้ว${res.error ? ` (${res.error})` : ''}`
                             : `โหลดครุภัณฑ์มาตรฐาน ${res.writtenCount ?? masterCount} รายการลงฐานข้อมูลเรียบร้อยแล้ว`
                           : res.error || 'ไม่สามารถโหลดข้อมูลครุภัณฑ์มาตรฐานได้',
                       });

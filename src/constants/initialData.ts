@@ -546,17 +546,61 @@ export const buildStandard22BagListConfig = (): ListConfig => {
 };
 
 // ==========================================
-// 2. รายการอุปกรณ์ รถ Emergency (CAR - มาตรฐาน 44 รายการ)
+// 2. รายการอุปกรณ์ รถ Emergency (CAR - มาตรฐาน 38 รายการ ปรับปรุง มิย.69)
 // ==========================================
 export const buildStandard44CrashCartItems = () => {
   const air = 'อุปกรณ์สำหรับใส่ท่อช่วยหายใจ';
-  const iv = 'อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ';
+  const iv = 'อุปกรณ์สำหรับให้สารละลายทางหลอดเลือดดำ';
   const ready = 'วัสดุและอุปกรณ์เตรียมพร้อมใช้';
 
   return [
-    // --- หมวดที่ 1: อุปกรณ์สำหรับใส่ท่อช่วยหายใจ (22 รายการ) ---
-    { id: 'CART-01', code: 'CART-01', no: '1', groupName: air, category: air, location: air, type: 'cart', name: '1. Laryngoscope + blade No. 1, 2', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'ชุดส่องกล่องเสียงด้ามพร้อมใบมีดเบอร์ 1 และ 2', source: 'เงินบำรุง', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
-    { id: 'CART-02', code: 'CART-02', no: '2', groupName: air, category: air, location: air, type: 'cart', name: 'Laryngoscope + blade No. 3, 4', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'ชุดส่องกล่องเสียงด้ามพร้อมใบมีดเบอร์ 3 และ 4', source: 'เงินบำรุง', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    // --- หมวดที่ 1: อุปกรณ์สำหรับใส่ท่อช่วยหายใจ (18 รายการ) ---
+    {
+      id: 'CART-01',
+      code: 'CART-01',
+      no: '1',
+      groupName: air,
+      category: air,
+      location: air,
+      type: 'cart',
+      name: '1. Laryngoscope + blade No. 1, 2, 3, 4',
+      qty: 'No.1,2,4 อย่างละ 1 / No.3 จำนวน 2 อัน',
+      unitText: 'No.1,2,4 อย่างละ 1 / No.3 จำนวน 2 อัน',
+      spec: 'ชุดส่องกล่องเสียงด้ามพร้อมใบมีดเบอร์ 1, 2, 3 และ 4 (ใบมีดเบอร์ 3 ตรวจนับจริง 2 อัน)',
+      source: 'เงินบำรุง',
+      date: '2 พ.ย. 69',
+      ...makeSubItemDef([
+        { label: 'No. 1', exp: '-', qty: 1, hasNoExp: true },
+        { label: 'No. 2', exp: '-', qty: 1, hasNoExp: true },
+        { label: 'No. 3', exp: '-', qty: 2, hasNoExp: true },
+        { label: 'No. 4', exp: '-', qty: 1, hasNoExp: true },
+      ]),
+      img: '',
+    },
+    {
+      id: 'CART-02',
+      code: 'CART-02',
+      no: '2',
+      groupName: air,
+      category: air,
+      location: air,
+      type: 'cart',
+      name: '2. Endotracheal tube No. 4.5, 5, 6, 6.5, 7, 7.5',
+      qty: 'อย่างละ 1 อัน',
+      unitText: 'อย่างละ 1 อัน',
+      spec: 'ท่อช่วยหายใจปลอดเชื้อเบอร์ 4.5, 5, 6, 6.5, 7 และ 7.5',
+      source: 'คลังยา',
+      date: '2 พ.ย. 69',
+      ...makeSubItemDef([
+        { label: 'No. 4.5', exp: '2029-03-11', qty: 1 },
+        { label: 'No. 5', exp: '2027-01-01', qty: 1 },
+        { label: 'No. 6', exp: '2029-07-01', qty: 1 },
+        { label: 'No. 6.5', exp: '2029-07-01', qty: 1 },
+        { label: 'No. 7', exp: '2028-12-01', qty: 1 },
+        { label: 'No. 7.5', exp: '2028-02-01', qty: 1 },
+      ]),
+      img: '',
+    },
     {
       id: 'CART-03',
       code: 'CART-03',
@@ -565,17 +609,16 @@ export const buildStandard44CrashCartItems = () => {
       category: air,
       location: air,
       type: 'cart',
-      name: '2. Endotracheal tube No. 4, 5, 5.5, 6',
+      name: '3. LMA No. 2, 3, 4',
       qty: 'อย่างละ 1 อัน',
       unitText: 'อย่างละ 1 อัน',
-      spec: 'ท่อช่วยหายใจเด็ก-ผู้ใหญ่ขนาดเล็กปลอดเชื้อ',
+      spec: 'หน้ากากครอบกล่องเสียง LMA เบอร์ 2, 3, 4',
       source: 'คลังยา',
-      date: '1 ม.ค. 68',
+      date: '2 พ.ย. 69',
       ...makeSubItemDef([
-        { label: 'No. 4.0', exp: getSampleExpDate(240), qty: 1 },
-        { label: 'No. 5.0', exp: getSampleExpDate(270), qty: 1 },
-        { label: 'No. 5.5', exp: getSampleExpDate(300), qty: 1 },
-        { label: 'No. 6.0', exp: getSampleExpDate(365), qty: 1 },
+        { label: 'No. 2', exp: '2028-03-28', qty: 1 },
+        { label: 'No. 3', exp: '2029-09-09', qty: 1 },
+        { label: 'No. 4', exp: '2029-09-09', qty: 1 },
       ]),
       img: '',
     },
@@ -587,19 +630,40 @@ export const buildStandard44CrashCartItems = () => {
       category: air,
       location: air,
       type: 'cart',
-      name: 'Endotracheal tube No. 6.5, 7',
+      name: '4. Oral airway No. 2, 3, 4',
       qty: 'อย่างละ 1 อัน',
       unitText: 'อย่างละ 1 อัน',
-      spec: 'ท่อช่วยหายใจผู้ใหญ่เบอร์ 6.5 และ 7.0 ชนิดมี cuff',
-      source: 'คลังยา',
-      date: '1 ม.ค. 68',
+      spec: 'ท่อเปิดทางเดินหายใจทางปากเบอร์ 2, 3, 4',
+      source: 'คลังพัสดุ',
+      date: '2 พ.ย. 69',
       ...makeSubItemDef([
-        { label: 'No. 6.5', exp: getSampleExpDate(300), qty: 1 },
-        { label: 'No. 7.0', exp: getSampleExpDate(365), qty: 1 },
+        { label: 'No. 2', exp: '2030-09-04', qty: 1 },
+        { label: 'No. 3', exp: '2030-05-24', qty: 1 },
+        { label: 'No. 4', exp: '2027-12-01', qty: 1 },
       ]),
       img: '',
     },
-    { id: 'CART-05', code: 'CART-05', no: '5', groupName: air, category: air, location: air, type: 'cart', name: 'Endotracheal tube No. 7.5', qty: '1 อัน', unitText: '1 อัน', spec: 'ท่อช่วยหายใจผู้ใหญ่เบอร์ 7.5 ชนิดมี cuff ปลอดเชื้อ', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(365), img: '' },
+    {
+      id: 'CART-05',
+      code: 'CART-05',
+      no: '5',
+      groupName: air,
+      category: air,
+      location: air,
+      type: 'cart',
+      name: '5. Nasal airway No. 6.5, 7, 7.5',
+      qty: 'อย่างละ 1 อัน',
+      unitText: 'อย่างละ 1 อัน',
+      spec: 'ท่อเปิดทางเดินหายใจทางจมูกเบอร์ 6.5, 7, 7.5',
+      source: 'คลังพัสดุ',
+      date: '2 พ.ย. 69',
+      ...makeSubItemDef([
+        { label: 'No. 6.5', exp: '2030-09-09', qty: 1 },
+        { label: 'No. 7', exp: '2027-10-27', qty: 1 },
+        { label: 'No. 7.5', exp: '2028-06-01', qty: 1 },
+      ]),
+      img: '',
+    },
     {
       id: 'CART-06',
       code: 'CART-06',
@@ -608,16 +672,15 @@ export const buildStandard44CrashCartItems = () => {
       category: air,
       location: air,
       type: 'cart',
-      name: '3. LMA No. 2, 3, 4',
+      name: '6. Ambu bag (เด็ก, ผู้ใหญ่)',
       qty: 'อย่างละ 1 อัน',
       unitText: 'อย่างละ 1 อัน',
-      spec: 'หน้ากากครอบกล่องเสียง LMA เบอร์ 2, 3, 4',
-      source: 'คลังยา',
-      date: '1 ม.ค. 68',
+      spec: 'ลูกสูบช่วยหายใจกู้ชีพสำหรับเด็กและผู้ใหญ่',
+      source: 'เงินงบประมาณ',
+      date: '2 พ.ย. 69',
       ...makeSubItemDef([
-        { label: 'No. 2', exp: getSampleExpDate(240), qty: 1 },
-        { label: 'No. 3', exp: getSampleExpDate(300), qty: 1 },
-        { label: 'No. 4', exp: getSampleExpDate(365), qty: 1 },
+        { label: 'เด็ก', exp: '2027-05-04', qty: 1 },
+        { label: 'ผู้ใหญ่', exp: '2027-04-29', qty: 1 },
       ]),
       img: '',
     },
@@ -629,76 +692,156 @@ export const buildStandard44CrashCartItems = () => {
       category: air,
       location: air,
       type: 'cart',
-      name: '4. Oral airway No. 2, 3, 4',
+      name: '7. Face Mask No. 1, 2, 3, 4',
       qty: 'อย่างละ 1 อัน',
       unitText: 'อย่างละ 1 อัน',
-      spec: 'ท่อเปิดทางเดินหายใจทางปากเบอร์ 2, 3, 4',
+      spec: 'หน้ากากครอบจมูกและปากเบอร์ 1, 2, 3 และ 4',
       source: 'คลังพัสดุ',
-      date: '1 ม.ค. 68',
+      date: '2 พ.ย. 69',
       ...makeSubItemDef([
-        { label: 'No. 2', exp: getSampleExpDate(365), qty: 1 },
-        { label: 'No. 3', exp: getSampleExpDate(400), qty: 1 },
-        { label: 'No. 4', exp: getSampleExpDate(450), qty: 1 },
+        { label: 'No. 1', exp: '-', qty: 1, hasNoExp: true },
+        { label: 'No. 2', exp: '-', qty: 1, hasNoExp: true },
+        { label: 'No. 3', exp: '-', qty: 1, hasNoExp: true },
+        { label: 'No. 4', exp: '-', qty: 1, hasNoExp: true },
       ]),
       img: '',
     },
+    { id: 'CART-08', code: 'CART-08', no: '8', groupName: air, category: air, location: air, type: 'cart', name: '8. O2 Cannula (ผู้ใหญ่)', qty: '1 อัน', unitText: '1 อัน', spec: 'สายออกซิเจนแคนนูลาสำหรับผู้ใหญ่', source: 'คลังพัสดุ', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '2027-10-01', img: '' },
     {
-      id: 'CART-08',
-      code: 'CART-08',
-      no: '8',
+      id: 'CART-09',
+      code: 'CART-09',
+      no: '9',
       groupName: air,
       category: air,
       location: air,
       type: 'cart',
-      name: '5. Nasal airway No. 6.5, 7, 7.5',
+      name: '9. O2 mask (เด็ก, ผู้ใหญ่)',
       qty: 'อย่างละ 1 อัน',
       unitText: 'อย่างละ 1 อัน',
-      spec: 'ท่อเปิดทางเดินหายใจทางจมูกเบอร์ 6.5, 7, 7.5',
+      spec: 'หน้ากากให้ออกซิเจนชนิดเด็กและผู้ใหญ่',
       source: 'คลังพัสดุ',
-      date: '1 ม.ค. 68',
+      date: '2 พ.ย. 69',
       ...makeSubItemDef([
-        { label: 'No. 6.5', exp: getSampleExpDate(300), qty: 1 },
-        { label: 'No. 7.0', exp: getSampleExpDate(365), qty: 1 },
-        { label: 'No. 7.5', exp: getSampleExpDate(420), qty: 1 },
+        { label: 'เด็ก', exp: '2028-06-25', qty: 1 },
+        { label: 'ผู้ใหญ่', exp: '2030-09-01', qty: 1 },
       ]),
       img: '',
     },
-    { id: 'CART-09', code: 'CART-09', no: '9', groupName: air, category: air, location: air, type: 'cart', name: '6. Ambu bag (เด็ก, ผู้ใหญ่)', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'ลูกสูบช่วยหายใจกู้ชีพพร้อมถุงสำรองออกซิเจน', source: 'เงินงบประมาณ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
-    { id: 'CART-10', code: 'CART-10', no: '10', groupName: air, category: air, location: air, type: 'cart', name: '7. Face Mask No. 1, 2', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'หน้ากากครอบจมูกและปากขนาดเด็กเบอร์ 1, 2', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
-    { id: 'CART-11', code: 'CART-11', no: '11', groupName: air, category: air, location: air, type: 'cart', name: 'Face Mask No. 3, 4', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'หน้ากากครอบจมูกและปากขนาดผู้ใหญ่เบอร์ 3, 4', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
-    { id: 'CART-12', code: 'CART-12', no: '12', groupName: air, category: air, location: air, type: 'cart', name: '8. O2 Cannula (ผู้ใหญ่)', qty: '1 อัน', unitText: '1 อัน', spec: 'สายออกซิเจนแคนนูลาสำหรับผู้ใหญ่', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(240), img: '' },
-    { id: 'CART-13', code: 'CART-13', no: '13', groupName: air, category: air, location: air, type: 'cart', name: '9. O2 mask (เด็ก, ผู้ใหญ่)', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'หน้ากากให้ออกซิเจนชนิดเด็กและผู้ใหญ่', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(300), img: '' },
-    { id: 'CART-14', code: 'CART-14', no: '14', groupName: air, category: air, location: air, type: 'cart', name: '10. Set พ่นยา', qty: '1 อัน', unitText: '1 อัน', spec: 'ชุดอุปกรณ์สำหรับพ่นยาขยายหลอดลม (Nebulizer kit)', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(180), img: '' },
-    { id: 'CART-15', code: 'CART-15', no: '15', groupName: air, category: air, location: air, type: 'cart', name: '11. สายท่อออกซิเจน', qty: '1 อัน', unitText: '1 อัน', spec: 'สายท่อยางต่อถังออกซิเจน', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-10', code: 'CART-10', no: '10', groupName: air, category: air, location: air, type: 'cart', name: '10. Set พ่นยา', qty: '1 อัน', unitText: '1 อัน', spec: 'ชุดอุปกรณ์สำหรับพ่นยาขยายหลอดลม (Nebulizer kit)', source: 'คลังยา', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '2027-12-19', img: '' },
+    { id: 'CART-11', code: 'CART-11', no: '11', groupName: air, category: air, location: air, type: 'cart', name: '11. สายต่อออกซิเจน', qty: '1 อัน', unitText: '1 อัน', spec: 'สายต่อออกซิเจนสำหรับถัง/แหล่งจ่ายออกซิเจน', source: 'คลังพัสดุ', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '2029-12-01', img: '' },
     {
-      id: 'CART-16',
-      code: 'CART-16',
-      no: '16',
+      id: 'CART-12',
+      code: 'CART-12',
+      no: '12',
       groupName: air,
       category: air,
       location: air,
       type: 'cart',
       name: '12. สาย Suction No. 10, 12, 14',
-      qty: 'อย่างละ 1 อัน',
-      unitText: 'อย่างละ 1 อัน',
-      spec: 'สายดูดเสมหะปลอดเชื้อเบอร์ 10, 12, 14',
+      qty: 'อย่างละ 2 อัน',
+      unitText: 'อย่างละ 2 อัน',
+      spec: 'สายดูดเสมหะปลอดเชื้อเบอร์ 10, 12, 14 (ตรวจนับจริงอย่างละ 2 อัน)',
       source: 'คลังยา',
-      date: '1 ม.ค. 68',
+      date: '2 พ.ย. 69',
       ...makeSubItemDef([
-        { label: 'No. 10', exp: getSampleExpDate(240), qty: 1 },
-        { label: 'No. 12', exp: getSampleExpDate(270), qty: 1 },
-        { label: 'No. 14', exp: getSampleExpDate(300), qty: 1 },
+        { label: 'No. 10', exp: '2028-01-26', qty: 2 },
+        { label: 'No. 12', exp: '2026-12-13', qty: 2 },
+        { label: 'No. 14', exp: '2028-07-29', qty: 2 },
       ]),
       img: '',
     },
-    { id: 'CART-17', code: 'CART-17', no: '17', groupName: air, category: air, location: air, type: 'cart', name: '13. Stylet (ใหญ่, กลาง, เล็ก)', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'ลวดนำทางท่อช่วยหายใจ (ใหญ่, กลาง, เล็ก)', source: 'เงินบำรุง', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
-    { id: 'CART-18', code: 'CART-18', no: '18', groupName: air, category: air, location: air, type: 'cart', name: '14. Magill Forceps', qty: '1 อัน', unitText: '1 อัน', spec: 'คีมคีบสิ่งแปลกปลอมในทางเดินหายใจสเตนเลส', source: 'เงินบำรุง', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
-    { id: 'CART-19', code: 'CART-19', no: '19', groupName: air, category: air, location: air, type: 'cart', name: '15. K-Y jelly', qty: '1 หลอด', unitText: '1 หลอด', spec: 'เจลหล่อลื่นปลอดเชื้อชนิดซอง/หลอด', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(210), img: '' },
-    { id: 'CART-20', code: 'CART-20', no: '20', groupName: air, category: air, location: air, type: 'cart', name: '16. Tape สำหรับยึดท่อช่วยหายใจ', qty: '4 เส้น', unitText: '4 เส้น', spec: 'สายยาง/เทปรัดยึดท่อช่วยหายใจ', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
-    { id: 'CART-21', code: 'CART-21', no: '21', groupName: air, category: air, location: air, type: 'cart', name: '17. Syringe blow cuff', qty: '2 อัน', unitText: '2 อัน', spec: 'กระบอกฉีดยาสำหรับสูบลม cuff ETT', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
-    { id: 'CART-22', code: 'CART-22', no: '22', groupName: air, category: air, location: air, type: 'cart', name: '18. Stethoscope', qty: '1 อัน', unitText: '1 อัน', spec: 'หูฟังตรวจฟังเสียงปอดและหัวใจ', source: 'เงินบำรุง', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    {
+      id: 'CART-13',
+      code: 'CART-13',
+      no: '13',
+      groupName: air,
+      category: air,
+      location: air,
+      type: 'cart',
+      name: '13. Stylet (ใหญ่, กลาง, เล็ก)',
+      qty: 'อย่างละ 1 อัน',
+      unitText: 'อย่างละ 1 อัน',
+      spec: 'ลวดนำทางท่อช่วยหายใจ (ใหญ่, กลาง, เล็ก)',
+      source: 'เงินบำรุง',
+      date: '2 พ.ย. 69',
+      ...makeSubItemDef([
+        { label: 'ใหญ่', exp: '2027-04-01', qty: 1 },
+        { label: 'กลาง', exp: '2027-04-01', qty: 1 },
+        { label: 'เล็ก', exp: '2027-04-01', qty: 1 },
+      ]),
+      img: '',
+    },
+    { id: 'CART-14', code: 'CART-14', no: '14', groupName: air, category: air, location: air, type: 'cart', name: '14. Magill forceps', qty: '1 อัน', unitText: '1 อัน', spec: 'คีมคีบสิ่งแปลกปลอมในทางเดินหายใจ', source: 'เงินบำรุง', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '2027-04-01', img: '' },
+    { id: 'CART-15', code: 'CART-15', no: '15', groupName: air, category: air, location: air, type: 'cart', name: '15. K-Y jelly', qty: '1 หลอด', unitText: '1 หลอด', spec: 'เจลหล่อลื่นปลอดเชื้อ', source: 'คลังยา', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '2027-10-01', img: '' },
+    { id: 'CART-16', code: 'CART-16', no: '16', groupName: air, category: air, location: air, type: 'cart', name: '16. Tape สำหรับยึดท่อช่วยหายใจ', qty: '4 เส้น', unitText: '4 เส้น', spec: 'สายยาง/เทปรัดยึดท่อช่วยหายใจ', source: 'คลังพัสดุ', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-17', code: 'CART-17', no: '17', groupName: air, category: air, location: air, type: 'cart', name: '17. Syringe blow cuff', qty: '2 อัน', unitText: '2 อัน', spec: 'กระบอกฉีดยาสำหรับสูบลม cuff ETT', source: 'คลังยา', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-18', code: 'CART-18', no: '18', groupName: air, category: air, location: air, type: 'cart', name: '18. Stethoscope', qty: '1 อัน', unitText: '1 อัน', spec: 'หูฟังตรวจฟังเสียงปอดและหัวใจ', source: 'เงินบำรุง', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '', img: '' },
 
-    // --- หมวดที่ 2: อุปกรณ์สำหรับให้สารน้ำ/สายทางหลอดเลือดดำ (14 รายการ) ---
+    // --- หมวดที่ 2: อุปกรณ์สำหรับให้สารละลายทางหลอดเลือดดำ (13 รายการ) ---
+    {
+      id: 'CART-19',
+      code: 'CART-19',
+      no: '19',
+      groupName: iv,
+      category: iv,
+      location: iv,
+      type: 'cart',
+      name: '1. IV Catheter No. 18, 20, 22, 24',
+      qty: 'อย่างละ 2 อัน',
+      unitText: 'อย่างละ 2 อัน',
+      spec: 'เข็มเปิดเส้นหลอดเลือดดำเบอร์ 18, 20, 22 และ 24',
+      source: 'คลังยา',
+      date: '2 พ.ย. 69',
+      ...makeSubItemDef([
+        { label: 'No. 18', exp: '2027-04-30', qty: 2 },
+        { label: 'No. 20', exp: '2028-09-30', qty: 2 },
+        { label: 'No. 22', exp: '2028-09-30', qty: 2 },
+        { label: 'No. 24', exp: '2028-01-01', qty: 2 },
+      ]),
+      img: '',
+    },
+    {
+      id: 'CART-20',
+      code: 'CART-20',
+      no: '20',
+      groupName: iv,
+      category: iv,
+      location: iv,
+      type: 'cart',
+      name: '2. IV Set (ใหญ่, เล็ก)',
+      qty: 'อย่างละ 2 อัน',
+      unitText: 'อย่างละ 2 อัน',
+      spec: 'ชุดให้สารน้ำทางหลอดเลือดดำ (ใหญ่, เล็ก)',
+      source: 'คลังยา',
+      date: '2 พ.ย. 69',
+      ...makeSubItemDef([
+        { label: 'ใหญ่', exp: '2027-02-01', qty: 2 },
+        { label: 'เล็ก', exp: '2027-08-01', qty: 2 },
+      ]),
+      img: '',
+    },
+    { id: 'CART-21', code: 'CART-21', no: '21', groupName: iv, category: iv, location: iv, type: 'cart', name: '3. Three way', qty: '3 อัน', unitText: '3 อัน', spec: 'ข้อต่อ 3 ทางสำหรับให้สารน้ำและยา', source: 'คลังยา', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '2028-11-01', img: '' },
+    {
+      id: 'CART-22',
+      code: 'CART-22',
+      no: '22',
+      groupName: iv,
+      category: iv,
+      location: iv,
+      type: 'cart',
+      name: '4. Tourniquet, ใบเลื่อย, transpore',
+      qty: 'อย่างละ 1 อัน',
+      unitText: 'อย่างละ 1 อัน',
+      spec: 'สายรัดแขน ใบเลื่อยตัดแอมพูล และพลาสเตอร์ transpore',
+      source: 'คลังพัสดุ',
+      date: '2 พ.ย. 69',
+      ...makeSubItemDef([
+        { label: 'Tourniquet', exp: '-', qty: 1, hasNoExp: true },
+        { label: 'ใบเลื่อย', exp: '-', qty: 1, hasNoExp: true },
+        { label: 'transpore', exp: '-', qty: 1, hasNoExp: true },
+      ]),
+      img: '',
+    },
     {
       id: 'CART-23',
       code: 'CART-23',
@@ -707,15 +850,16 @@ export const buildStandard44CrashCartItems = () => {
       category: iv,
       location: iv,
       type: 'cart',
-      name: '1. IV Catheter No. 18, 20',
-      qty: 'อย่างละ 2 อัน',
-      unitText: 'อย่างละ 2 อัน',
-      spec: 'เข็มเปิดเส้นหลอดเลือดดำเบอร์ 18 และ 20',
+      name: '5. Extension tube (ผู้ใหญ่, เด็ก) / Extension with T',
+      qty: 'อย่างละ 2 อัน / 3 อัน',
+      unitText: 'อย่างละ 2 อัน / 3 อัน',
+      spec: 'สายต่อเพิ่มความยาวให้สารน้ำ (ผู้ใหญ่, เด็ก) และ Extension with T (ตรวจนับจริง 2, 2, 3 อัน)',
       source: 'คลังยา',
-      date: '1 ม.ค. 68',
+      date: '2 พ.ย. 69',
       ...makeSubItemDef([
-        { label: 'No. 18', exp: getSampleExpDate(180), qty: 2 },
-        { label: 'No. 20', exp: getSampleExpDate(240), qty: 2 },
+        { label: 'ผู้ใหญ่', exp: '2027-07-01', qty: 2 },
+        { label: 'เด็ก', exp: '2027-09-01', qty: 2 },
+        { label: 'Extension with T', exp: '2027-10-01', qty: 3 },
       ]),
       img: '',
     },
@@ -727,43 +871,65 @@ export const buildStandard44CrashCartItems = () => {
       category: iv,
       location: iv,
       type: 'cart',
-      name: 'IV Catheter No. 22, 24',
-      qty: 'อย่างละ 2 อัน',
-      unitText: 'อย่างละ 2 อัน',
-      spec: 'เข็มเปิดเส้นหลอดเลือดดำเบอร์ 22 และ 24',
+      name: '6. เข็มฉีดยา No. 18, 20, 21, 22, 24',
+      qty: 'อย่างละ 5 อัน',
+      unitText: 'อย่างละ 5 อัน',
+      spec: 'เข็มฉีดยาปลอดเชื้อเบอร์ 18, 20, 21, 22 และ 24 (เบอร์ 18, 20, 21 ตรวจนับจริงอย่างละ 5 อัน)',
       source: 'คลังยา',
-      date: '1 ม.ค. 68',
+      date: '2 พ.ย. 69',
       ...makeSubItemDef([
-        { label: 'No. 22', exp: getSampleExpDate(240), qty: 2 },
-        { label: 'No. 24', exp: getSampleExpDate(270), qty: 2 },
+        { label: 'No. 18', exp: '2029-12-01', qty: 5 },
+        { label: 'No. 20', exp: '2029-01-01', qty: 5 },
+        { label: 'No. 21', exp: '2028-10-01', qty: 5 },
+        { label: 'No. 22', exp: '2027-09-01', qty: 5 },
+        { label: 'No. 24', exp: '2027-12-01', qty: 5 },
       ]),
       img: '',
     },
-    { id: 'CART-25', code: 'CART-25', no: '25', groupName: iv, category: iv, location: iv, type: 'cart', name: '2. IV Set (ใหญ่, เล็ก)', qty: 'อย่างละ 2 อัน', unitText: 'อย่างละ 2 อัน', spec: 'ชุดให้สารน้ำทางหลอดเลือดดำ (หยดมาตรฐานและไมโคร)', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(240), img: '' },
-    { id: 'CART-26', code: 'CART-26', no: '26', groupName: iv, category: iv, location: iv, type: 'cart', name: '3. Three way', qty: '3 อัน', unitText: '3 อัน', spec: 'ข้อต่อ 3 ทางสำหรับให้สารน้ำและยา', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(300), img: '' },
-    { id: 'CART-27', code: 'CART-27', no: '27', groupName: iv, category: iv, location: iv, type: 'cart', name: '4. Tourniquet, ไม้บล็อก, Transpore', qty: 'อย่างละ 1 อัน', unitText: 'อย่างละ 1 อัน', spec: 'สายรัดแขน ไม้บล็อกแขน และพลาสเตอร์ทรานสพอร์', source: 'คลังพัสดุ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
-    { id: 'CART-28', code: 'CART-28', no: '28', groupName: iv, category: iv, location: iv, type: 'cart', name: '5. Extension tube (ผู้ใหญ่, เด็ก) / Extension with T', qty: 'อย่างละ 1 อัน / 3 อัน', unitText: 'อย่างละ 1 อัน / 3 อัน', spec: 'สายต่อเพิ่มความยาวให้สารน้ำผู้ใหญ่และเด็ก', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(240), img: '' },
     {
-      id: 'CART-29',
-      code: 'CART-29',
-      no: '29',
+      id: 'CART-25',
+      code: 'CART-25',
+      no: '25',
       groupName: iv,
       category: iv,
       location: iv,
       type: 'cart',
-      name: '6. เข็มเปิดยา No. 18, 20, 22',
-      qty: 'อย่างละ 2 อัน',
-      unitText: 'อย่างละ 2 อัน',
-      spec: 'เข็มดูดยาเบอร์ 18, 20, 22 ปลอดเชื้อ',
+      name: '7. Syringe ขนาด 3, 5, 10 cc.',
+      qty: 'อย่างละ 5 อัน',
+      unitText: 'อย่างละ 5 อัน',
+      spec: 'กระบอกฉีดยาปลอดเชื้อขนาด 3, 5 และ 10 cc.',
       source: 'คลังยา',
-      date: '1 ม.ค. 68',
+      date: '2 พ.ย. 69',
       ...makeSubItemDef([
-        { label: 'No. 18', exp: getSampleExpDate(240), qty: 2 },
-        { label: 'No. 20', exp: getSampleExpDate(270), qty: 2 },
-        { label: 'No. 22', exp: getSampleExpDate(300), qty: 2 },
+        { label: '3 cc.', exp: '2029-06-01', qty: 5 },
+        { label: '5 cc.', exp: '2030-04-01', qty: 5 },
+        { label: '10 cc.', exp: '2028-12-01', qty: 5 },
       ]),
       img: '',
     },
+    {
+      id: 'CART-26',
+      code: 'CART-26',
+      no: '26',
+      groupName: iv,
+      category: iv,
+      location: iv,
+      type: 'cart',
+      name: '8. ถุงมือสะอาด, เชือก',
+      qty: '3 คู่, 1 เส้น',
+      unitText: '3 คู่, 1 เส้น',
+      spec: 'ถุงมือสะอาด 3 คู่ และเชือก 1 เส้น',
+      source: 'คลังพัสดุ',
+      date: '2 พ.ย. 69',
+      ...makeSubItemDef([
+        { label: 'ถุงมือสะอาด (คู่)', exp: '-', qty: 3, hasNoExp: true },
+        { label: 'เชือก (เส้น)', exp: '-', qty: 1, hasNoExp: true },
+      ]),
+      img: '',
+    },
+    { id: 'CART-27', code: 'CART-27', no: '27', groupName: iv, category: iv, location: iv, type: 'cart', name: '9. Alcohol', qty: '2 แผง', unitText: '2 แผง', spec: 'แผ่นแอลกอฮอล์ฆ่าเชื้อ', source: 'คลังยา', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '2027-05-01', img: '' },
+    { id: 'CART-28', code: 'CART-28', no: '28', groupName: iv, category: iv, location: iv, type: 'cart', name: '10. 5% D/N/2 500 ML', qty: '1 bag', unitText: '1 bag', spec: 'สารน้ำ 5% Dextrose in 0.45% NaCl ขนาด 500 ML', source: 'คลังยา', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '2029-04-01', img: '' },
+    { id: 'CART-29', code: 'CART-29', no: '29', groupName: iv, category: iv, location: iv, type: 'cart', name: '11. 0.9% NSS 1000 ML', qty: '1 bag', unitText: '1 bag', spec: 'สารน้ำ 0.9% Normal Saline Solution ขนาด 1000 ML', source: 'คลังยา', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '2028-04-01', img: '' },
     {
       id: 'CART-30',
       code: 'CART-30',
@@ -772,54 +938,28 @@ export const buildStandard44CrashCartItems = () => {
       category: iv,
       location: iv,
       type: 'cart',
-      name: 'เข็มฉีดยา No. 22, 24',
-      qty: 'อย่างละ 5 อัน',
-      unitText: 'อย่างละ 5 อัน',
-      spec: 'เข็มฉีดยาเบอร์ 22 และ 24 ปลอดเชื้อ',
+      name: '12. Acetar 1000 ml. / 5% D/W 500ml',
+      qty: '1 bag / 3 bag',
+      unitText: '1 bag / 3 bag',
+      spec: 'สารน้ำ Acetar 1000 ml. (1 bag) และ 5% D/W 500ml (3 bag)',
       source: 'คลังยา',
-      date: '1 ม.ค. 68',
+      date: '2 พ.ย. 69',
       ...makeSubItemDef([
-        { label: 'No. 22', exp: getSampleExpDate(240), qty: 5 },
-        { label: 'No. 24', exp: getSampleExpDate(270), qty: 5 },
+        { label: 'Acetar 1000 ml.', exp: '2028-03-01', qty: 1 },
+        { label: '5% D/W 500ml', exp: '2027-01-31', qty: 3 },
       ]),
       img: '',
     },
-    {
-      id: 'CART-31',
-      code: 'CART-31',
-      no: '31',
-      groupName: iv,
-      category: iv,
-      location: iv,
-      type: 'cart',
-      name: '7. Syringe ขนาด 3, 5, 10 cc',
-      qty: 'อย่างละ 5 อัน',
-      unitText: 'อย่างละ 5 อัน',
-      spec: 'กระบอกฉีดยาปลอดเชื้อขนาด 3, 5, 10 มล.',
-      source: 'คลังยา',
-      date: '1 ม.ค. 68',
-      ...makeSubItemDef([
-        { label: 'ขนาด 3 cc', exp: getSampleExpDate(300), qty: 5 },
-        { label: 'ขนาด 5 cc', exp: getSampleExpDate(330), qty: 5 },
-        { label: 'ขนาด 10 cc', exp: getSampleExpDate(365), qty: 5 },
-      ]),
-      img: '',
-    },
-    { id: 'CART-32', code: 'CART-32', no: '32', groupName: iv, category: iv, location: iv, type: 'cart', name: '8. สำลีสะอาด, ก๊อซ (Gauze)', qty: '1 กระปุก, 1 ห่อ', unitText: '1 กระปุก, 1 ห่อ', spec: 'สำลีสะอาดและผ้าก๊อซปลอดเชื้อสำหรับทำแผล/เปิดเส้น', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(180), img: '' },
-    { id: 'CART-33', code: 'CART-33', no: '33', groupName: iv, category: iv, location: iv, type: 'cart', name: '9. Alcohol', qty: '2 ขวด', unitText: '2 ขวด', spec: 'เอทิลแอลกอฮอล์ 70% ฆ่าเชื้อขวดขนาด 450 มล.', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(300), img: '' },
-    { id: 'CART-34', code: 'CART-34', no: '34', groupName: iv, category: iv, location: iv, type: 'cart', name: '10. 5% D/N/2 500 ML', qty: '1 bag', unitText: '1 bag', spec: 'สารน้ำ 5% Dextrose in 0.45% NaCl ขนาด 500 มล.', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(240), img: '' },
-    { id: 'CART-35', code: 'CART-35', no: '35', groupName: iv, category: iv, location: iv, type: 'cart', name: '11. 0.9% NSS 1000 ML', qty: '1 bag', unitText: '1 bag', spec: 'สารน้ำ 0.9% Normal Saline Solution 1,000 มล.', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(300), img: '' },
-    { id: 'CART-36', code: 'CART-36', no: '36', groupName: iv, category: iv, location: iv, type: 'cart', name: '12. Acetar 1000 ML / 5% D/W 500ml', qty: '1 bag / 3 bag', unitText: '1 bag / 3 bag', spec: 'สารน้ำ Acetar 1,000 มล. และ 5% Dextrose in Water 500 มล.', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(300), img: '' },
+    { id: 'CART-31', code: 'CART-31', no: '31', groupName: iv, category: iv, location: iv, type: 'cart', name: '13. น้ำกลั่น', qty: '3 amp', unitText: '3 amp', spec: 'น้ำกลั่นปลอดเชื้อสำหรับฉีด (Sterile water)', source: 'คลังยา', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '', img: '' },
 
-    // --- หมวดที่ 3: วัสดุและอุปกรณ์เตรียมพร้อมใช้ (8 รายการ) ---
-    { id: 'CART-37', code: 'CART-37', no: '37', groupName: ready, category: ready, location: ready, type: 'cart', name: '1. เครื่องวัดสัญญาณชีพ', qty: '1 เครื่อง', unitText: '1 เครื่อง', spec: 'เครื่องติดตามสัญญาณชีพผู้ป่วย (Vital Signs Monitor)', source: 'เงินงบประมาณ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
-    { id: 'CART-38', code: 'CART-38', no: '38', groupName: ready, category: ready, location: ready, type: 'cart', name: '2. เครื่องดูดเสมหะ', qty: '1 เครื่อง', unitText: '1 เครื่อง', spec: 'เครื่องดูดเสมหะชนิดเคลื่อนย้ายได้พร้อมกระบอกรองรับ', source: 'เงินงบประมาณ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
-    { id: 'CART-39', code: 'CART-39', no: '39', groupName: ready, category: ready, location: ready, type: 'cart', name: '3. Flow meter', qty: '1 อัน', unitText: '1 อัน', spec: 'อุปกรณ์ควบคุมอัตราการไหลของออกซิเจน', source: 'เงินบำรุง', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
-    { id: 'CART-40', code: 'CART-40', no: '40', groupName: ready, category: ready, location: ready, type: 'cart', name: '4. O2 tank (ถังออกซิเจน)', qty: '2 tank', unitText: '2 tank', spec: 'ถังออกซิเจนสำรองประจำรถ ปริมาณแรงดันไม่ต่ำกว่า 500 PSI (บันทึกค่าถัง 1/ถัง 2 เช่น 1400/1700)', source: 'เงินบำรุง', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
-    { id: 'CART-41', code: 'CART-41', no: '41', groupName: ready, category: ready, location: ready, type: 'cart', name: '5. เครื่อง Defibrillator', qty: '1 เครื่อง', unitText: '1 เครื่อง', spec: 'เครื่องกระตุกหัวใจไฟฟ้า Biphasic พร้อม Paddle', source: 'เงินงบประมาณ', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
-    { id: 'CART-42', code: 'CART-42', no: '42', groupName: ready, category: ready, location: ready, type: 'cart', name: '6. กล่องยาฉุกเฉิน (Emergency Drug Box)', qty: '1 กล่อง', unitText: '1 กล่อง', spec: 'กล่องยากู้ชีพฉุกเฉินปิดผนึกพร้อมใช้งาน', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(240), img: '' },
-    { id: 'CART-43', code: 'CART-43', no: '43', groupName: ready, category: ready, location: ready, type: 'cart', name: '7. กล่องยาความเสี่ยงสูงและยาเร่งด่วน (High Alert & Urgency Drug)', qty: '1 กล่อง', unitText: '1 กล่อง', spec: 'กล่องยาที่มีความเสี่ยงสูงและยาเร่งด่วน', source: 'คลังยา', date: '1 ม.ค. 68', checkType: 'single' as const, exp: getSampleExpDate(270), img: '' },
-    { id: 'CART-44', code: 'CART-44', no: '44', groupName: ready, category: ready, location: ready, type: 'cart', name: '8. ใบเลื่อยตัดแอมพูล / มีดตัดแก้ว (Ampoule Cutter)', qty: '3 อัน', unitText: '3 อัน', spec: 'อุปกรณ์ตัดหลอดยาแก้วฉุกเฉินปลอดอันตราย', source: 'พัสดุทั่วไป', date: '1 ม.ค. 68', checkType: 'single' as const, exp: '', img: '' },
+    // --- หมวดที่ 3: วัสดุและอุปกรณ์เตรียมพร้อมใช้ (7 รายการ) ---
+    { id: 'CART-32', code: 'CART-32', no: '32', groupName: ready, category: ready, location: ready, type: 'cart', name: '1. เครื่องวัดสัญญาณชีพ', qty: '1 เครื่อง', unitText: '1 เครื่อง', spec: 'เครื่องติดตามสัญญาณชีพผู้ป่วย', source: 'เงินงบประมาณ', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-33', code: 'CART-33', no: '33', groupName: ready, category: ready, location: ready, type: 'cart', name: '2. เครื่องดูดเสมหะ', qty: '1 เครื่อง', unitText: '1 เครื่อง', spec: 'เครื่องดูดเสมหะพร้อมอุปกรณ์', source: 'เงินงบประมาณ', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-34', code: 'CART-34', no: '34', groupName: ready, category: ready, location: ready, type: 'cart', name: '3. Flow meter', qty: '1 อัน', unitText: '1 อัน', spec: 'อุปกรณ์ควบคุมอัตราการไหลของออกซิเจน', source: 'เงินบำรุง', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-35', code: 'CART-35', no: '35', groupName: ready, category: ready, location: ready, type: 'cart', name: '4. O2 tank', qty: '2 tank', unitText: '2 tank', spec: 'ปริมาณแรงดันไม่ต่ำกว่า 500 PSI (บันทึกค่าล่าสุด 1450, 1700 PSI)', source: 'เงินบำรุง', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-36', code: 'CART-36', no: '36', groupName: ready, category: ready, location: ready, type: 'cart', name: '5. เครื่อง Defibrillator', qty: '1 เครื่อง', unitText: '1 เครื่อง', spec: 'เครื่องกระตุกหัวใจไฟฟ้าพร้อมใช้งาน', source: 'เงินงบประมาณ', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '', img: '' },
+    { id: 'CART-37', code: 'CART-37', no: '37', groupName: ready, category: ready, location: ready, type: 'cart', name: '6. กล่องยาฉุกเฉิน Emergency drug', qty: '1 กล่อง', unitText: '1 กล่อง', spec: 'กล่องยาฉุกเฉินปิดผนึกพร้อมใช้งาน', source: 'คลังยา', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '2027-04-28', img: '' },
+    { id: 'CART-38', code: 'CART-38', no: '38', groupName: ready, category: ready, location: ready, type: 'cart', name: '7. กล่องยาฉุกเฉิน High alert and urgency drug', qty: '1 กล่อง', unitText: '1 กล่อง', spec: 'กล่องยาความเสี่ยงสูงและยาเร่งด่วน', source: 'คลังยา', date: '2 พ.ย. 69', checkType: 'single' as const, exp: '2027-01-13', img: '' },
   ];
 };
 
@@ -852,11 +992,11 @@ export const DEFAULT_LISTS: Record<'bag' | 'cart' | string, ListConfig> = {
 };
 
 export const GAS_SCRIPT_V5 = `/* ============================================================
-   ระบบตรวจเช็กอุปกรณ์วิสัญญี — Google Apps Script (V5.2)
+   ระบบตรวจเช็กอุปกรณ์วิสัญญี — Google Apps Script (V5.3)
    คุณสมบัติ:
    1. ปฏิทิน Quick Jump รายเดือน กดเลือกวันที่เพื่อดูว่าวันนั้นบันทึกหมวดใดไว้บ้าง (ครุภัณฑ์/กระเป๋า/รถ/คลังยา) แล้ววาร์ปไปชีตนั้นทันที
-   2. จัดรูปแบบชีตทั้ง 4 หมวดให้ตรงกับไฟล์ PDF 100% (ฟอนต์ Sarabun คมชัด, ซ่อนเส้นกริดขาวเวลา Ctrl+P, ผสานเซลล์ครบทุกแถวหัว-ท้าย, หมายเลขพัสดุ/จำนวนตั้งต้นบรรทัดเดียว)
-   3. บันทึก Audit Log อัตโนมัติเมื่อส่งข้อมูลจากหน้าเว็บ
+   2. ชื่อชีตกระเป๋า/รถ/คลังยา ใช้รูปแบบรายเดือน (เช่น กระเป๋า_EMER_ธ.ค.69) อัปเดตทับชีตเดิมได้ต่อเนื่องทุกสัปดาห์
+   3. ระบายสีแดงเฉพาะบรรทัดย่อยในคอลัมน์ EXP ที่ใกล้หมดอายุจริง และจัดรูปแบบ Audit Log / Ctrl+P ไร้ขอบจาง
    ============================================================ */
 
 var WORKBOOK_MODE = 'SEPARATE_SHEETS';
@@ -1307,14 +1447,22 @@ function doAuditLog_(ss, d) {
   if (!sh) {
     sh = ss.insertSheet(SHEET_AUDIT);
     sh.getRange(1, 1, 1, AUDIT_HEAD.length).setValues([AUDIT_HEAD])
-      .setFontFamily(CFG.fallbackFont).setFontWeight('bold').setBackground('#f1f5f9');
+      .setFontFamily(CFG.fallbackFont)
+      .setFontSize(10)
+      .setFontWeight('bold')
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle')
+      .setBackground('#f1f5f9')
+      .setFontColor('#0f172a')
+      .setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
+    sh.setRowHeight(1, 26);
     sh.setFrozenRows(1);
-    sh.setColumnWidth(1, 160);
+    sh.setColumnWidth(1, 155);
     sh.setColumnWidth(2, 120);
-    sh.setColumnWidth(3, 140);
-    sh.setColumnWidth(4, 150);
-    sh.setColumnWidth(5, 260);
-    sh.setColumnWidth(6, 140);
+    sh.setColumnWidth(3, 145);
+    sh.setColumnWidth(4, 155);
+    sh.setColumnWidth(5, 320);
+    sh.setColumnWidth(6, 145);
   }
   var hdrInfo = buildHeaderColumnMap_(sh, 1);
   var rowOut = new Array(Math.max(hdrInfo.width, AUDIT_HEAD.length));
@@ -1340,6 +1488,21 @@ function doAuditLog_(ss, d) {
       String(d.location || '-')
     ]);
   }
+  try {
+    var lastAuditRow = sh.getLastRow();
+    var auditCols = Math.max(hdrInfo.width, AUDIT_HEAD.length);
+    var auditRowRange = sh.getRange(lastAuditRow, 1, 1, auditCols);
+    auditRowRange
+      .setFontFamily(CFG.fallbackFont)
+      .setFontSize(10)
+      .setVerticalAlignment('middle')
+      .setWrap(true)
+      .setBackground(lastAuditRow % 2 === 0 ? '#ffffff' : '#f8fafc')
+      .setBorder(true, true, true, true, true, true, '#e2e8f0', SpreadsheetApp.BorderStyle.SOLID);
+    sh.getRange(lastAuditRow, 1, 1, 2).setHorizontalAlignment('center');
+    sh.getRange(lastAuditRow, 3, 1, 2).setHorizontalAlignment('left');
+    sh.getRange(lastAuditRow, 5, 1, 2).setHorizontalAlignment('left');
+  } catch (ae) {}
   return ok_({ logged: true });
 }
 
@@ -1347,14 +1510,54 @@ function doLog_(ss, d) {
   var rows = d.rows || [];
   var typeKey = String(d.type || '').toLowerCase();
 
+  var extraInfo = {};
   if (typeKey === 'drug' || typeKey === 'ยา' || typeKey === 'คลังยา') {
     writeDrugReport_(ss, d);
   } else if (typeKey === 'bag' || typeKey === 'กระเป๋า' || typeKey === 'cart' || typeKey === 'รถ' || typeKey === 'รถฉุกเฉิน') {
     writeEmergencyReport_(ss, d);
   } else {
-    writeReport_(ss, d);
+    var eqRes = writeReport_(ss, d);
+    if (eqRes && eqRes.signatureStatus) extraInfo.signatureStatus = eqRes.signatureStatus;
+    if (eqRes && eqRes.signatureWarning) extraInfo.signatureWarning = eqRes.signatureWarning;
   }
-  return ok_({ count: rows.length, type: typeKey });
+  var resp = { count: rows.length, type: typeKey };
+  if (extraInfo.signatureStatus) resp.signatureStatus = extraInfo.signatureStatus;
+  if (extraInfo.signatureWarning) resp.message = 'อัปเดตข้อมูลสำเร็จ (ลายเซ็น: ' + extraInfo.signatureWarning + ')';
+  return ok_(resp);
+}
+
+function shortThaiMonthYear_(dateStr) {
+  var s = String(dateStr || now_());
+  var m = s.match(/^(\\d{4})-(\\d{1,2})/);
+  var yearNum = m ? parseInt(m[1], 10) : new Date().getFullYear();
+  var monthIdx = m ? (parseInt(m[2], 10) - 1) : new Date().getMonth();
+  var shortMonths = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+  if (monthIdx < 0 || monthIdx > 11) monthIdx = new Date().getMonth();
+  var beShort = String(yearNum < 2400 ? yearNum + 543 : yearNum).slice(-2);
+  return shortMonths[monthIdx] + beShort;
+}
+
+function shortThaiDate_(val) {
+  if (!val) return '';
+  var s = String(val).trim();
+  if (!s || s === '-' || s === 'ว/ด/ป' || s.indexOf('...') > -1) return s;
+  var iso = s.match(/^(\\d{4})[-/.](\\d{1,2})[-/.](\\d{1,2})/);
+  if (iso) {
+    var y = parseInt(iso[1], 10);
+    var beShort = String(y < 2400 ? y + 543 : y).slice(-2);
+    var m = ('0' + parseInt(iso[2], 10)).slice(-2);
+    var d = ('0' + parseInt(iso[3], 10)).slice(-2);
+    return d + '/' + m + '/' + beShort;
+  }
+  var dmy = s.match(/^(\\d{1,2})[-/.](\\d{1,2})[-/.](\\d{2,4})/);
+  if (dmy) {
+    var d2 = ('0' + parseInt(dmy[1], 10)).slice(-2);
+    var m2 = ('0' + parseInt(dmy[2], 10)).slice(-2);
+    var y2 = parseInt(dmy[3], 10);
+    var be2 = y2 < 100 ? String(y2) : String(y2 < 2400 ? y2 + 543 : y2).slice(-2);
+    return d2 + '/' + m2 + '/' + be2;
+  }
+  return s;
 }
 
 function computeSheetName_(d) {
@@ -1369,6 +1572,7 @@ function computeSheetName_(d) {
   var dayVal = m && m[3] ? m[3] : ('0' + new Date().getDate()).slice(-2);
   var thaiYear = String(parseInt(yearVal, 10) + 543);
   var dateCode = dayVal + monthVal + thaiYear;
+  var monthTag = shortThaiMonthYear_(dateStr);
 
   var locCode = 'ทุกห้อง';
   var rawTitle = String(d.title || d.location || d.sheet || '');
@@ -1382,12 +1586,12 @@ function computeSheetName_(d) {
   else if (rawTitle.indexOf('MINOR 3') > -1 || rawTitle.indexOf('MINOR3') > -1) locCode = 'MINOR3';
 
   if (typeKey === 'bag' || typeKey === 'กระเป๋า') {
-    return 'กระเป๋า_EMER_' + dateCode;
+    return 'กระเป๋า_EMER_' + monthTag;
   } else if (typeKey === 'cart' || typeKey === 'รถ' || typeKey === 'รถฉุกเฉิน') {
-    return 'รถ_EMER_' + dateCode;
+    return 'รถ_EMER_' + monthTag;
   } else if (typeKey === 'drug' || typeKey === 'ยา' || typeKey === 'คลังยา') {
     var catSub = d.category === 'quarterly' ? '3เดือน' : d.category === 'adhoc' ? 'ครั้งคราว' : d.category === 'all' ? 'ทั้งหมด' : 'เดือน';
-    return 'คลังยา_' + catSub + '_' + dateCode;
+    return 'คลังยา_' + catSub + '_' + monthTag;
   } else {
     return 'ครุภัณฑ์_' + locCode + '_' + dateCode;
   }
@@ -1518,7 +1722,7 @@ function writeReport_(ss, data) {
   var heads = [
     'ลำดับ', 'หมายเลขพัสดุ', 'รหัส SAP', 'รายการ',
     'มาตรฐาน/สเปก', 'แหล่งเงิน', 'ว/ด/ป ได้มา',
-    'จำนวน', 'ภาษี%', 'ราคา', 'สถานที่ตั้ง'
+    'จำนวน', 'ภาษี%', 'ราคา (บาท)', 'สถานที่ตั้ง'
   ];
   for (var i = 0; i < heads.length; i++) {
     var h = sheet.getRange(HR, i + 1, 3, 1);
@@ -1562,8 +1766,8 @@ function writeReport_(ss, data) {
     var bad = isUnusable ? '✓' : '';
     var miss = isNotFound ? '✓' : '';
 
-    var loc = r.location || '';
-    if (r.note) loc += (loc ? '\\n' : '') + '(' + r.note + ')';
+    var loc = String(r.location || '-').trim() || '-';
+    var rawPrice = String(r.price || '').replace(/\\s*บาท\\s*$/g, '').trim();
 
     out.push([
       startNo + n,
@@ -1575,8 +1779,8 @@ function writeReport_(ss, data) {
       r.date || '-',
       r.qty || '1',
       r.tax !== undefined && r.tax !== '' ? String(r.tax) : tax,
-      r.price || '-',
-      loc || '-',
+      rawPrice || '-',
+      loc,
       ok, bad, miss
     ]);
     statusColors.push(['#15803d', '#b91c1c', '#b45309']);
@@ -1592,7 +1796,7 @@ function writeReport_(ss, data) {
   body.setNumberFormat('@');
   body.setValues(out);
   body.setFontFamily(CFG.font).setWrap(true).setVerticalAlignment('middle').setFontSize(9.5).setHorizontalAlignment('center');
-  // ให้หมายเลขพัสดุและราคาเรียงบรรทัดเดียวไม่ห่อบรรทัด
+  // ให้หมายเลขพัสดุ, SAP และราคาเรียงบรรทัดเดียวไม่ห่อบรรทัด
   sheet.getRange(ds, 2, total, 1).setWrap(false).setHorizontalAlignment('center');
   sheet.getRange(ds, 3, total, 1).setWrap(false).setHorizontalAlignment('center');
   sheet.getRange(ds, 4, total, 2).setHorizontalAlignment('left');
@@ -1607,19 +1811,101 @@ function writeReport_(ss, data) {
   sheet.getRange(HR, 1, 3 + total, NCOL)
        .setBorder(true, true, true, true, true, true, '#000000', SpreadsheetApp.BorderStyle.SOLID);
 
-  // ผสานแถวเว้นระยะก่อนลายเซ็น + แถวลายเซ็นเต็มความกว้าง 14 คอลัมน์
+  // ผสานแถวเว้นระยะก่อนลายเซ็น + แยกครึ่งซ้าย/ขวา (A:G ผู้ตรวจสอบ | H:N หัวหน้างาน)
+  var sigImgRow = ds + total + 1;
   sheet.getRange(ds + total, 1, 1, NCOL).merge().setValue('');
-  sheet.getRange(ds + total + 1, 1, 1, NCOL).merge().setValue('');
+  sheet.setRowHeight(ds + total, 14);
+  sheet.getRange(sigImgRow, 1, 1, 7).merge().setValue('')
+       .setHorizontalAlignment('center').setVerticalAlignment('bottom');
+  sheet.getRange(sigImgRow, 8, 1, 7).merge().setValue('')
+       .setHorizontalAlignment('center').setVerticalAlignment('bottom');
   sheet.getRange(signRow, 1, 1, 7).merge().setValue('ลงชื่อ .................................................... ผู้ตรวจสอบ');
   sheet.getRange(signRow + 1, 1, 1, 7).merge().setValue('(' + (who !== '-' ? who : '....................................................') + ')');
   sheet.getRange(signRow, 8, 1, 7).merge().setValue('ลงชื่อ .................................................... หัวหน้างาน');
   sheet.getRange(signRow + 1, 8, 1, 7).merge().setValue('(....................................................)');
   sheet.getRange(signRow, 1, 2, NCOL)
        .setFontFamily(CFG.font).setFontSize(10)
-       .setHorizontalAlignment('center').setVerticalAlignment('middle').setWrap(false);
+       .setHorizontalAlignment('center').setVerticalAlignment('top').setWrap(false);
+  sheet.setRowHeight(signRow, 18);
+  sheet.setRowHeight(signRow + 1, 18);
+
+  // ลบรูปภาพลอยเก่าบนชีตก่อน เพื่อไม่ให้ลายเซ็นซ้อนทับเวลาอัปเดตซ้ำ
+  try {
+    var existingImgs = sheet.getImages();
+    for (var ii = 0; ii < existingImgs.length; ii++) {
+      existingImgs[ii].remove();
+    }
+  } catch (errImgClear) {}
+
+  // แทรกรูปลายเซ็นดิจิทัลของผู้ตรวจสอบจัดกึ่งกลางในเซลล์ A:G ชิดเหนือเส้นประ (ถ้ามีส่งมา)
+  var sigStatus = 'none';
+  var sigWarning = '';
+  var sigRaw = String(data.signature || '').trim();
+  if (sigRaw) {
+    var isValidDataImg = /^data:image\\/[a-zA-Z0-9.+-]+;base64,/.test(sigRaw);
+    var isValidHttpImg = /^https?:\\/\\//i.test(sigRaw);
+    if (!isValidDataImg && !isValidHttpImg) {
+      sigStatus = 'invalid';
+      sigWarning = 'รูปแบบไฟล์ลายเซ็นไม่รองรับ';
+    } else {
+      var sigRowH = 28;
+      sheet.setRowHeight(sigImgRow, sigRowH);
+      var cellImgOk = false;
+      // วิธีหลัก: ฝังรูปลงในเซลล์โดยตรง (ไม่เลื่อนหลุดและพิมพ์ PDF ชัดเสมอ)
+      try {
+        if (typeof SpreadsheetApp.newCellImage === 'function') {
+          var cellImg = SpreadsheetApp.newCellImage()
+            .setSourceUrl(sigRaw)
+            .setAltTextTitle('ลายเซ็นผู้ตรวจสอบ')
+            .build();
+          sheet.getRange(sigImgRow, 1)
+               .setHorizontalAlignment('center')
+               .setVerticalAlignment('bottom')
+               .setValue(cellImg);
+          cellImgOk = true;
+          sigStatus = 'cell_image';
+        }
+      } catch (errCellImg) {
+        cellImgOk = false;
+      }
+
+      // วิธีสำรอง: หากฝังในเซลล์ไม่ได้ ให้วางแบบรูปภาพลอยชิดขอบล่างของแถวลายเซ็น
+      if (!cellImgOk) {
+        try {
+          var sigBlob = null;
+          var mData = /^data:(image\\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(sigRaw);
+          if (mData) {
+            var sigBytes = Utilities.base64Decode(mData[2]);
+            sigBlob = Utilities.newBlob(sigBytes, mData[1], 'signature.png');
+          } else if (isValidHttpImg) {
+            sigBlob = UrlFetchApp.fetch(sigRaw).getBlob();
+          }
+          if (sigBlob) {
+            var inserted = sheet.insertImage(sigBlob, 4, sigImgRow, 0, 0);
+            var maxW = 150;
+            var maxH = 26;
+            var oW = inserted.getWidth() || maxW;
+            var oH = inserted.getHeight() || maxH;
+            var ratio = Math.min(maxW / oW, maxH / oH, 1);
+            var drawW = Math.max(40, Math.round(oW * ratio));
+            var drawH = Math.max(14, Math.round(oH * ratio));
+            var offsetY = Math.max(0, sigRowH - drawH);
+            inserted.setWidth(drawW).setHeight(drawH).setAnchorCellYOffset(offsetY);
+            sigStatus = 'over_grid';
+          }
+        } catch (errSig) {
+          sigStatus = 'error';
+          sigWarning = String(errSig && errSig.message ? errSig.message : 'ไม่สามารถแทรกรูปลายเซ็นได้');
+        }
+      }
+      try { SpreadsheetApp.flush(); } catch (errFlush) {}
+    }
+  } else {
+    sheet.setRowHeight(sigImgRow, 20);
+  }
 
   applyA4PrintStyle_(sheet, HR + 2, NCOL, signRow + 1);
-  return sheet;
+  return { sheet: sheet, signatureStatus: sigStatus, signatureWarning: sigWarning };
 }
 
 // ----------------- 4. เขียนชีตกระเป๋า / รถ Emergency (ตรง PDF 100% + ประสานเซลล์หมวดหมู่ + 4-5 สัปดาห์ + ผู้ตรวจสอบ 1-2) -----------------
@@ -1640,9 +1926,9 @@ function writeEmergencyReport_(ss, data) {
   sheet.setColumnWidth(1, totalWk === 4 ? 265 : 235);
   sheet.setColumnWidth(2, 116); // กว้างพอให้ "จำนวนตั้งต้น" อยู่บรรทัดเดียวเสมอ
   for (var wCol = 1; wCol <= totalWk; wCol++) {
-    sheet.setColumnWidth(2 + wCol, 76);
+    sheet.setColumnWidth(2 + wCol, 78);
   }
-  sheet.setColumnWidth(nCols, 165);
+  sheet.setColumnWidth(nCols, 172);
 
   var clinic = data.clinicName || 'คลินิกงานบริการผู้ป่วยในวิสัญญี';
   var dateTh = thaiDate_(data.date);
@@ -1655,6 +1941,7 @@ function writeEmergencyReport_(ss, data) {
     ? 'ตารางตรวจเช็ครถ Emergency ประจำเดือน ' + monthYearText
     : 'ตารางตรวจเช็คกระเป๋า Emergency ประจำเดือน ' + monthYearText);
 
+  // Header 2 rows (Row 4-5) - ปรับให้ทุกสัปดาห์ใช้โทนสีเทา-ดำเดียวกันทั้งหมด
   sheet.getRange(1, 1, 1, nCols).merge().setValue(mainTitle)
     .setFontFamily(CFG.font).setFontSize(14).setFontWeight('bold')
     .setHorizontalAlignment('center').setVerticalAlignment('middle');
@@ -1674,21 +1961,19 @@ function writeEmergencyReport_(ss, data) {
   sheet.getRange(3, 1, 1, nCols).merge().setValue('');
   sheet.setRowHeight(3, 8);
 
-  // Header 2 rows (Row 4-5)
   sheet.getRange(4, 1, 2, 1).merge().setValue('รายการ');
   sheet.getRange(4, 2, 2, 1).merge().setValue('จำนวนตั้งต้น');
   sheet.getRange(4, 3, 1, totalWk).merge().setValue('สัปดาห์ที่ตรวจ');
   sheet.getRange(4, nCols, 2, 1).merge().setValue('วันหมดอายุ (EXP)');
 
   for (var w = 1; w <= totalWk; w++) {
-    var dateLabel = (data.weekDates && data.weekDates[w])
-      ? data.weekDates[w]
-      : (isBlankForm ? '.../.../...' : (activeWk === w && dateTh ? dateTh : 'ว/ด/ป'));
-    var wkCell = sheet.getRange(5, 2 + w);
-    wkCell.setValue('สัปดาห์ที่ ' + w + '\\n' + dateLabel);
-    if (!isBlankForm && activeWk === w) {
-      wkCell.setBackground('#eff6ff').setFontColor('#1e3a8a');
-    }
+    var rawWd = (data.weekDates && data.weekDates[w]) ? data.weekDates[w] : '';
+    var dateLabel = isBlankForm
+      ? '.../.../...'
+      : (rawWd && rawWd !== '-' && rawWd !== 'ว/ด/ป'
+          ? shortThaiDate_(rawWd)
+          : (activeWk === w && data.date ? shortThaiDate_(data.date) : '-'));
+    sheet.getRange(5, 2 + w).setValue('สัปดาห์ที่ ' + w + '\\n' + dateLabel);
   }
 
   sheet.getRange(4, 1, 2, nCols)
@@ -1696,18 +1981,15 @@ function writeEmergencyReport_(ss, data) {
        .setWrap(true).setFontWeight('bold').setFontSize(10).setBackground('#f1f5f9').setFontColor('#0f172a');
   // บังคับให้ "จำนวนตั้งต้น" อยู่บรรทัดเดียวเสมอ
   sheet.getRange(4, 2, 2, 1).setWrap(false);
-  if (!isBlankForm && activeWk >= 1 && activeWk <= totalWk) {
-    sheet.getRange(5, 2 + activeWk).setBackground('#eff6ff').setFontColor('#1e3a8a');
-  }
   sheet.setRowHeight(4, 22);
-  sheet.setRowHeight(5, 28);
+  sheet.setRowHeight(5, 30);
 
   // Build body rows with Group Banners (merged across nCols)
   var rows = data.rows || [];
   var startRow = 6;
   var renderedRows = [];
   var groupBannerIndices = [];
-  var expRedIndices = [];
+  var expRichRows = [];
   var badWeekCoords = [];
   var lastGroup = null;
 
@@ -1734,8 +2016,16 @@ function writeEmergencyReport_(ss, data) {
       }
       rowLine.push(val);
     }
-    rowLine.push(r.exp || '-');
-    if (r.expHasRed) expRedIndices.push(curRowOffset);
+    var expTextVal = r.exp || '-';
+    rowLine.push(expTextVal);
+    if (expTextVal && expTextVal !== '-') {
+      expRichRows.push({
+        rowOffset: curRowOffset,
+        text: expTextVal,
+        redLines: Array.isArray(r.expRedLines) ? r.expRedLines : null,
+        expHasRed: !!r.expHasRed
+      });
+    }
     renderedRows.push(rowLine);
   }
 
@@ -1766,6 +2056,10 @@ function writeEmergencyReport_(ss, data) {
     sheet.insertRowsAfter(sheet.getMaxRows(), lastUsedRow - sheet.getMaxRows());
   }
 
+  // วาดเส้นขอบสีขาวทั่วทั้งหมดก่อน แล้วค่อยลงตารางจริงเพื่อไม่ให้เกิดขอบจางเวลา Ctrl+P
+  sheet.getRange(1, 1, lastUsedRow, nCols)
+       .setBorder(true, true, true, true, true, true, '#ffffff', SpreadsheetApp.BorderStyle.SOLID);
+
   var bodyRange = sheet.getRange(startRow, 1, totalRowsCount, nCols);
   bodyRange.setNumberFormat('@');
   bodyRange.setValues(renderedRows);
@@ -1782,9 +2076,29 @@ function writeEmergencyReport_(ss, data) {
     sheet.setRowHeight(absBannerRow, 22);
   }
 
-  // Highlight expiring EXP red & bad week checks red
-  for (var ei = 0; ei < expRedIndices.length; ei++) {
-    sheet.getRange(startRow + expRedIndices[ei], nCols).setFontColor('#dc2626').setFontWeight('bold');
+  // Highlight ONLY expiring sub-lines in EXP using RichTextValue (leave valid lines dark)
+  var redBoldStyle = SpreadsheetApp.newTextStyle().setForegroundColor('#dc2626').setBold(true).build();
+  var normalBlackStyle = SpreadsheetApp.newTextStyle().setForegroundColor('#0f172a').setBold(false).build();
+  for (var ei = 0; ei < expRichRows.length; ei++) {
+    var er = expRichRows[ei];
+    var expCell = sheet.getRange(startRow + er.rowOffset, nCols);
+    if (er.redLines && er.redLines.length > 0) {
+      var lines = String(er.text).split('\\n');
+      var redSet = {};
+      for (var rl = 0; rl < er.redLines.length; rl++) redSet[er.redLines[rl]] = true;
+      var rtv = SpreadsheetApp.newRichTextValue().setText(er.text);
+      var pos = 0;
+      for (var li = 0; li < lines.length; li++) {
+        var lineLen = lines[li].length;
+        if (lineLen > 0) {
+          rtv.setTextStyle(pos, pos + lineLen, redSet[li] ? redBoldStyle : normalBlackStyle);
+        }
+        pos += lineLen + 1;
+      }
+      expCell.setRichTextValue(rtv.build());
+    } else if (er.expHasRed && (!er.redLines || er.redLines.length === 0)) {
+      expCell.setFontColor('#dc2626').setFontWeight('bold');
+    }
   }
   for (var bi = 0; bi < badWeekCoords.length; bi++) {
     var coord = badWeekCoords[bi];
@@ -1797,10 +2111,6 @@ function writeEmergencyReport_(ss, data) {
   sheet.setRowHeight(absInsp1Row, 26);
   sheet.setRowHeight(absInsp1Row + 1, 26);
 
-  // วาดเส้นขอบสีขาวช่วงหัวด้านบน (แถว 1-3) เพื่อไม่ให้เกิดกรอบเทาจางเวลา Ctrl+P
-  sheet.getRange(1, 1, 3, nCols)
-       .setBorder(true, true, true, true, true, true, '#ffffff', SpreadsheetApp.BorderStyle.SOLID);
-
   sheet.getRange(4, 1, 2 + totalRowsCount, nCols)
        .setBorder(true, true, true, true, true, true, '#000000', SpreadsheetApp.BorderStyle.SOLID);
 
@@ -1808,17 +2118,17 @@ function writeEmergencyReport_(ss, data) {
   return sheet;
 }
 
-// ----------------- 5. เขียนชีตคลังยา & สารน้ำ (8 คอลัมน์ ตรง PDF 100%) -----------------
+// ----------------- 5. เขียนชีตคลังยา & สารน้ำ (7 คอลัมน์ มาตรฐาน ไร้คอลัมน์เบิกชุด) -----------------
 function writeDrugReport_(ss, data) {
   var baseName = computeSheetName_(data);
   var sheet = getOrUpsertSheet_(ss, baseName, data.reportKey, data.date);
-  var drugCols = 8;
+  var drugCols = 7;
 
   if (sheet.getMaxColumns() < drugCols) {
     sheet.insertColumnsAfter(sheet.getMaxColumns(), drugCols - sheet.getMaxColumns());
   }
 
-  var widths = [215, 68, 92, 76, 66, 74, 80, 200];
+  var widths = [235, 72, 96, 80, 70, 78, 225];
   for (var c = 0; c < drugCols; c++) sheet.setColumnWidth(c + 1, widths[c]);
 
   var clinic = data.clinicName || 'คลินิกงานบริการผู้ป่วยในวิสัญญี';
@@ -1827,25 +2137,25 @@ function writeDrugReport_(ss, data) {
   var dateTh = thaiDate_(data.date);
   var who = data.who || '-';
 
-  cell_(sheet, 'A1:H1', mainTitle, 14, true, 'center');
+  cell_(sheet, 'A1:G1', mainTitle, 14, true, 'center');
   sheet.setRowHeight(1, 28);
 
   if (headerNote) {
-    cell_(sheet, 'A2:H2', headerNote, 10.5, true, 'center').setFontColor('#b45309');
+    cell_(sheet, 'A2:G2', headerNote, 10.5, true, 'center').setFontColor('#b45309');
   } else {
-    cell_(sheet, 'A2:H2', '', 10, false, 'center');
+    cell_(sheet, 'A2:G2', '', 10, false, 'center');
   }
   sheet.setRowHeight(2, headerNote ? 20 : 8);
 
   cell_(sheet, 'A3:C3', clinic, 10.5, true, 'left');
-  cell_(sheet, 'D3:H3', 'วัน, เดือน, ปี ที่สำรวจ: ' + (dateTh || '-') + '   |   ผู้ตรวจ: ' + who, 10.5, true, 'right');
+  cell_(sheet, 'D3:G3', 'วัน, เดือน, ปี ที่สำรวจ: ' + (dateTh || '-') + '   |   ผู้ตรวจ: ' + who, 10.5, true, 'right');
   sheet.setRowHeight(3, 22);
 
   // แถว 4: ผสานเซลล์เว้นระยะเต็มความกว้าง
-  sheet.getRange('A4:H4').merge().setValue('');
+  sheet.getRange('A4:G4').merge().setValue('');
   sheet.setRowHeight(4, 8);
 
-  var drugHeads = ['ชนิดยา/สารน้ำ', 'คงเหลือ', 'วันที่รับ', 'จำนวนที่รับ', 'รวม', 'ยอดต่ำสุด', 'เบิกครั้งละ', 'หมายเหตุ'];
+  var drugHeads = ['ชนิดยา/สารน้ำ', 'คงเหลือ', 'วันที่รับ', 'จำนวนที่รับ', 'รวม', 'ยอดต่ำสุด', 'หมายเหตุ'];
   for (var i = 0; i < drugHeads.length; i++) {
     sheet.getRange(5, i + 1).setValue(drugHeads[i]);
   }
@@ -1861,7 +2171,7 @@ function writeDrugReport_(ss, data) {
   for (var n = 0; n < total; n++) {
     var r = rows[n];
     if (!r) {
-      out.push(['', '', '', '', '', '', '', '']);
+      out.push(['', '', '', '', '', '', '']);
       continue;
     }
     var remVal = r.remaining !== undefined && r.remaining !== null && r.remaining !== '' ? r.remaining : '-';
@@ -1884,43 +2194,32 @@ function writeDrugReport_(ss, data) {
       recVal,
       totVal,
       r.minStock !== undefined && r.minStock !== null && r.minStock !== '' ? r.minStock : '-',
-      r.batchRequest || '-',
       noteDisplay
     ]);
   }
 
   var ds = 6;
-  var signRow = ds + total + 2;
-  if (sheet.getMaxRows() < signRow + 2) {
-    sheet.insertRowsAfter(sheet.getMaxRows(), (signRow + 2) - sheet.getMaxRows());
+  var lastUsedRow = ds + total - 1;
+  if (sheet.getMaxRows() < lastUsedRow) {
+    sheet.insertRowsAfter(sheet.getMaxRows(), lastUsedRow - sheet.getMaxRows());
   }
+
+  // วาดเส้นขอบสีขาวให้พื้นที่นอกตารางทั้งหมดก่อน เพื่อไม่ให้เกิดเส้นตารางสีเทาจางเวลา Ctrl+P
+  sheet.getRange(1, 1, lastUsedRow, drugCols)
+       .setBorder(true, true, true, true, true, true, '#ffffff', SpreadsheetApp.BorderStyle.SOLID);
 
   var bodyRange = sheet.getRange(ds, 1, total, drugCols);
   bodyRange.setNumberFormat('@');
   bodyRange.setValues(out).setFontFamily(CFG.font).setFontSize(10).setVerticalAlignment('middle').setWrap(true);
   sheet.getRange(ds, 1, total, 1).setHorizontalAlignment('left');
-  sheet.getRange(ds, 2, total, 6).setHorizontalAlignment('center');
+  sheet.getRange(ds, 2, total, 5).setHorizontalAlignment('center');
   sheet.getRange(ds, 5, total, 1).setFontWeight('bold').setFontColor('#1d4ed8');
-  sheet.getRange(ds, 8, total, 1).setHorizontalAlignment('left');
-
-  // วาดเส้นขอบสีขาวให้พื้นที่นอกตารางทั้งหมดก่อน เพื่อไม่ให้เกิดเส้นตารางสีเทาจางเวลา Ctrl+P
-  sheet.getRange(1, 1, signRow + 1, drugCols)
-       .setBorder(true, true, true, true, true, true, '#ffffff', SpreadsheetApp.BorderStyle.SOLID);
+  sheet.getRange(ds, 7, total, 1).setHorizontalAlignment('left');
 
   sheet.getRange(5, 1, total + 1, drugCols)
        .setBorder(true, true, true, true, true, true, '#000000', SpreadsheetApp.BorderStyle.SOLID);
 
-  sheet.getRange(ds + total, 1, 1, drugCols).merge().setValue('');
-  sheet.getRange(ds + total + 1, 1, 1, drugCols).merge().setValue('');
-  sheet.getRange(signRow, 1, 1, 4).merge().setValue('ลงชื่อ .................................................... ผู้ตรวจสอบ');
-  sheet.getRange(signRow + 1, 1, 1, 4).merge().setValue('(' + (who !== '-' ? who : '....................................................') + ')');
-  sheet.getRange(signRow, 5, 1, 4).merge().setValue('ลงชื่อ .................................................... หัวหน้างาน');
-  sheet.getRange(signRow + 1, 5, 1, 4).merge().setValue('(....................................................)');
-  sheet.getRange(signRow, 1, 2, drugCols)
-       .setFontFamily(CFG.font).setFontSize(10)
-       .setHorizontalAlignment('center').setVerticalAlignment('middle').setWrap(false);
-
-  applyA4PrintStyle_(sheet, 5, drugCols, signRow + 1);
+  applyA4PrintStyle_(sheet, 5, drugCols, lastUsedRow);
   return sheet;
 }
 

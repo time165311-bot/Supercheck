@@ -383,6 +383,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   const [masterSearch, setMasterSearch] = useState('');
   const [masterVisibleLimit, setMasterVisibleLimit] = useState(60);
   const [dirtyRows, setDirtyRows] = useState<Record<string, Partial<MasterDataRowEdit>>>({});
+  const [confirmDiscardDirty, setConfirmDiscardDirty] = useState(false);
   const [masterSaving, setMasterSaving] = useState(false);
   const [uploadingRowKey, setUploadingRowKey] = useState<string | null>(null);
   const [confirmDeleteRowKey, setConfirmDeleteRowKey] = useState<string | null>(null);
@@ -437,7 +438,8 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
   const [auditLogs, setAuditLogs] = useState<HaAuditLogEntry[]>([]);
   const [auditSearch, setAuditSearch] = useState('');
   const [restoringTrashId, setRestoringTrashId] = useState<string | null>(null);
-  const [, setDeletingLogId] = useState<string | null>(null);
+  const [locallyRestoredTrashIds, setLocallyRestoredTrashIds] = useState<Record<string, boolean>>({});
+  const [deletingLogId, setDeletingLogId] = useState<string | null>(null);
   const [confirmRestoreSnapId, setConfirmRestoreSnapId] = useState<string | null>(null);
   const [restoringSnapId, setRestoringSnapId] = useState<string | null>(null);
   const [capturingSnap, setCapturingSnap] = useState(false);
@@ -1153,13 +1155,29 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
     setRoomCodeError(null);
     setPermBanner(null);
     try {
-      const res = await onUpdateWardCode(wardId, cleaned);
+      const res = await new Promise<{ ok: boolean; wardId: string; name?: string; error?: string }>(
+        (resolve, reject) => {
+          const timer = window.setTimeout(() => {
+            reject(new Error('หมดเวลาเชื่อมต่อเซิร์ฟเวอร์ (18 วินาที) กรุณาตรวจสอบอินเทอร์เน็ตหรือโควตา Firestore แล้วลองใหม่'));
+          }, 18000);
+          onUpdateWardCode(wardId, cleaned).then(
+            (r) => {
+              window.clearTimeout(timer);
+              resolve(r);
+            },
+            (err) => {
+              window.clearTimeout(timer);
+              reject(err);
+            }
+          );
+        }
+      );
       if (res.ok) {
         setIsEditingRoomCode(false);
         setShowWardCode(true);
         setPermBanner({
           type: 'ok',
-          text: `อัปเดตรหัสเข้าห้องวอร์ดเป็น "${res.wardId}" บน Firestore เรียบร้อยแล้ว`,
+          text: `อัปเดตรหัสเข้าห้องวอร์ดเป็น "${res.wardId}" เรียบร้อยแล้ว`,
         });
       } else {
         setRoomCodeError(res.error || 'ไม่สามารถเปลี่ยนรหัสห้องได้');
@@ -1498,12 +1516,22 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
     }
   };
 
-  const unRestoredTrash = trashItems.filter((t) => !t.restoredAt);
+  const unRestoredTrash = trashItems.filter(
+    (t) => !t.restoredAt && !locallyRestoredTrashIds[t.id]
+  );
+
+  const handleRequestClose = () => {
+    if (dirtyCount > 0) {
+      setConfirmDiscardDirty(true);
+      return;
+    }
+    onClose();
+  };
 
   return (
     <AnimatedModal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={handleRequestClose}
       zIndexClass="z-[9999]"
       backdropClassName="items-center justify-center p-2 sm:p-4 bg-black/50"
       panelClassName={`w-full max-w-5xl h-[92vh] sm:h-[88vh] rounded-2xl border flex flex-col overflow-hidden shadow-2xl ${
@@ -1531,7 +1559,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
         </div>
         <button
           type="button"
-          onClick={onClose}
+          onClick={handleRequestClose}
           className="p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 transition cursor-pointer shrink-0"
           aria-label="ปิดหน้าต่าง Admin Center"
         >
@@ -1846,7 +1874,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           <th className="py-2.5 px-2.5 min-w-[125px] whitespace-nowrap">คลังย่อย</th>
                           <th className="py-2.5 px-2.5 w-24 min-w-[88px] whitespace-nowrap">คงเหลือ</th>
                           <th className="py-2.5 px-2.5 w-28 min-w-[105px] whitespace-nowrap">รับเพิ่ม / รวม</th>
-                          <th className="py-2.5 px-2.5 w-32 min-w-[120px] whitespace-nowrap">ขั้นต่ำ / เบิกครั้งละ</th>
+                          <th className="py-2.5 px-2.5 w-32 min-w-[120px] whitespace-nowrap">ยอดขั้นต่ำ</th>
                           <th className="py-2.5 px-2.5 min-w-[140px] whitespace-nowrap">EXP / หมายเหตุ</th>
                         </>
                       ) : masterCatFilter === 'room' ? (
@@ -2036,11 +2064,6 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                                   }`}
                                   title="ยอดต่ำสุด"
                                 />
-                                {merged.batchRequest && (
-                                  <div className={`text-xs mt-0.5 truncate max-w-[115px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                                    เบิก: {merged.batchRequest}
-                                  </div>
-                                )}
                               </td>
                               <td className="py-1.5 px-2">
                                 <input
@@ -2653,6 +2676,11 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       <span>{roomCodeError}</span>
                     </p>
                   )}
+                  {resolveWardId(wardId) === DEFAULT_WARD_ID && (
+                    <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      หมายเหตุ: การเปลี่ยนรหัสวอร์ดหลักจะคัดลอกข้อมูลไปยังห้องรหัสใหม่ โดยรหัสเดิมยังถูกสำรองไว้เพื่อความปลอดภัย
+                    </p>
+                  )}
                 </form>
               )}
             </div>
@@ -2946,26 +2974,34 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                 isDark ? 'bg-white/[0.03] divide-white/10' : 'bg-slate-50/80 divide-slate-200/70'
               }`}
             >
-              <div className="pb-3">
+              <div className="pb-3 space-y-1">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
                   สิทธิ์การทำงานของเจ้าหน้าที่
                 </h3>
+                {(hasAdminAccess || canAccessAdmin) && (
+                  <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    หมายเหตุ: สวิตช์ด้านล่างมีผลเฉพาะบัญชีเจ้าหน้าที่ (Staff) เท่านั้น บัญชีแอดมินของคุณจะยังลบ/แก้ไข/ส่งออกได้ตามปกติ
+                  </p>
+                )}
               </div>
 
               {[
                 {
                   key: 'lockStaffDeleteItems' as const,
                   title: 'ล็อกการลบรายการของเจ้าหน้าที่',
+                  desc: 'ซ่อนและบล็อกปุ่มลบทุกหมวดสำหรับบัญชี Staff',
                   value: wardPermissionLocks.lockStaffDeleteItems,
                 },
                 {
                   key: 'lockStaffEditStructure' as const,
                   title: 'ล็อกการเพิ่ม/แก้ไขโครงสร้างหลัก',
+                  desc: 'บล็อกการเพิ่ม/แก้ไขหมวดหมู่และโครงสร้างหลักสำหรับบัญชี Staff',
                   value: wardPermissionLocks.lockStaffEditStructure,
                 },
                 {
                   key: 'lockGoogleSheetsExport' as const,
                   title: 'ล็อกการตั้งค่าและส่งออก Google Sheets',
+                  desc: 'บล็อกการแก้ไขลิงก์และการส่งออกชีตสำหรับบัญชี Staff',
                   value: wardPermissionLocks.lockGoogleSheetsExport,
                 },
               ].map((row) => (
@@ -2973,12 +3009,22 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                   key={row.key}
                   className="py-3.5 first:pt-3 last:pb-0 flex items-center justify-between gap-4"
                 >
-                  <p className="text-xs font-semibold">{row.title}</p>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold">{row.title}</p>
+                    <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      {row.desc} ·{' '}
+                      <span className={row.value ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : ''}>
+                        {row.value ? 'กำลังล็อก Staff' : 'Staff ใช้งานได้'}
+                      </span>
+                    </p>
+                  </div>
                   <button
                     type="button"
+                    role="switch"
+                    aria-checked={row.value}
                     disabled={lockSavingKey === row.key}
                     onClick={() => void handleToggleLock(row.key, row.value)}
-                    className={`w-11 h-6 rounded-full transition relative cursor-pointer p-0.5 shrink-0 ${
+                    className={`w-11 h-6 rounded-full transition relative cursor-pointer p-0.5 shrink-0 disabled:opacity-60 ${
                       row.value ? 'bg-emerald-600' : isDark ? 'bg-white/20' : 'bg-slate-300'
                     }`}
                   >
@@ -3073,6 +3119,10 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                                 }
                               } else {
                                 onUpdateRole?.(member.uid, newRole === 'admin' ? 'admin' : 'user');
+                                setPermBanner({
+                                  type: 'err',
+                                  text: 'ยังไม่ได้เชื่อมต่อรายการสมาชิกบนฐานข้อมูล — เปลี่ยนสิทธิ์เฉพาะในเครื่องนี้เท่านั้น',
+                                });
                               }
                             }}
                             className={`px-2.5 py-1 rounded-lg text-xs font-medium border outline-none cursor-pointer disabled:opacity-60 ${
@@ -3103,6 +3153,10 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                                       });
                                     } else {
                                       onUsersChange?.(allUsers.filter((x) => x.id !== member.uid));
+                                      setPermBanner({
+                                        type: 'err',
+                                        text: 'ยังไม่ได้เชื่อมต่อรายการสมาชิกบนฐานข้อมูล — นำออกเฉพาะในเครื่องนี้เท่านั้น',
+                                      });
                                     }
                                     setRemovingMemberUid(null);
                                     setConfirmRemoveMemberUid(null);
@@ -3171,9 +3225,15 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                   disabled={capturingSnap}
                   onClick={async () => {
                     setCapturingSnap(true);
+                    setSystemBanner(null);
                     try {
                       await onCaptureSnapshot(`จุดบันทึกโดย ${currentUser?.name || 'Admin'}`);
                       setSystemBanner({ type: 'ok', text: 'สร้างจุดย้อนเวลา (Snapshot) สำเร็จแล้ว' });
+                    } catch (err: any) {
+                      setSystemBanner({
+                        type: 'err',
+                        text: err?.message || 'ไม่สามารถสร้างจุดย้อนเวลาได้',
+                      });
                     } finally {
                       setCapturingSnap(false);
                     }
@@ -3218,15 +3278,24 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                             disabled={restoringSnapId === snapMeta.id}
                             onClick={async () => {
                               setRestoringSnapId(snapMeta.id);
-                              const ok = await onRestoreSnapshot(snapMeta.snapshot);
-                              setRestoringSnapId(null);
-                              setConfirmRestoreSnapId(null);
-                              setSystemBanner({
-                                type: ok ? 'ok' : 'err',
-                                text: ok
-                                  ? `ย้อนเวลากลับไปยัง "${snapMeta.label}" เรียบร้อยแล้ว`
-                                  : 'ไม่สามารถย้อนเวลากลับไปยังจุดนี้ได้',
-                              });
+                              setSystemBanner(null);
+                              try {
+                                const ok = await onRestoreSnapshot(snapMeta.snapshot);
+                                setSystemBanner({
+                                  type: ok ? 'ok' : 'err',
+                                  text: ok
+                                    ? `ย้อนเวลากลับไปยัง "${snapMeta.label}" เรียบร้อยแล้ว`
+                                    : 'ไม่สามารถย้อนเวลากลับไปยังจุดนี้ได้',
+                                });
+                              } catch (err: any) {
+                                setSystemBanner({
+                                  type: 'err',
+                                  text: err?.message || 'เกิดข้อผิดพลาดระหว่างย้อนเวลา',
+                                });
+                              } finally {
+                                setRestoringSnapId(null);
+                                setConfirmRestoreSnapId(null);
+                              }
                             }}
                             className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
                           >
@@ -3291,10 +3360,31 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           disabled={restoringTrashId === t.id}
                           onClick={async () => {
                             setRestoringTrashId(t.id);
-                            await onRestoreTrashItem(t);
-                            setRestoringTrashId(null);
+                            setSystemBanner(null);
+                            try {
+                              const res = await onRestoreTrashItem(t);
+                              if (res?.ok) {
+                                setLocallyRestoredTrashIds((prev) => ({ ...prev, [t.id]: true }));
+                                setSystemBanner({
+                                  type: 'ok',
+                                  text: res.message || `กู้คืน "${t.itemName || t.id}" สำเร็จ`,
+                                });
+                              } else {
+                                setSystemBanner({
+                                  type: 'err',
+                                  text: res?.message || 'ไม่สามารถกู้คืนรายการได้',
+                                });
+                              }
+                            } catch (err: any) {
+                              setSystemBanner({
+                                type: 'err',
+                                text: err?.message || 'เกิดข้อผิดพลาดระหว่างกู้คืนรายการ',
+                              });
+                            } finally {
+                              setRestoringTrashId(null);
+                            }
                           }}
-                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer shrink-0 whitespace-nowrap"
                         >
                           {restoringTrashId === t.id ? 'กำลังกู้คืน...' : 'กู้คืน'}
                         </button>
@@ -3354,15 +3444,44 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                         {(hasAdminAccess || canAccessAdmin) && log.id && (
                           <button
                             type="button"
+                            disabled={deletingLogId === log.id}
                             onClick={async () => {
-                              setDeletingLogId(log.id || '');
-                              await onDeleteAuditLog(log.id || '');
-                              setDeletingLogId(null);
+                              const targetId = log.id || '';
+                              setDeletingLogId(targetId);
+                              setSystemBanner(null);
+                              try {
+                                const res = await onDeleteAuditLog(targetId);
+                                if (res?.ok) {
+                                  setAuditLogs((prev) => prev.filter((item) => item.id !== targetId));
+                                  setSystemBanner({
+                                    type: 'ok',
+                                    text: 'ลบรายการประวัติความเคลื่อนไหวเรียบร้อยแล้ว',
+                                  });
+                                } else {
+                                  setSystemBanner({
+                                    type: 'err',
+                                    text: res?.permissionDenied
+                                      ? 'ไม่มีสิทธิ์ลบประวัติ (ต้องใช้บัญชีแอดมินของห้องวอร์ด)'
+                                      : 'ไม่สามารถลบรายการประวัติบนเซิร์ฟเวอร์ได้',
+                                  });
+                                }
+                              } catch (err: any) {
+                                setSystemBanner({
+                                  type: 'err',
+                                  text: err?.message || 'เกิดข้อผิดพลาดระหว่างลบประวัติ',
+                                });
+                              } finally {
+                                setDeletingLogId(null);
+                              }
                             }}
-                            className="p-1 rounded text-slate-400 hover:text-rose-500 cursor-pointer shrink-0"
+                            className="p-1 rounded text-slate-400 hover:text-rose-500 disabled:opacity-50 cursor-pointer shrink-0"
                             title="ลบประวัติ"
                           >
-                            <Trash2 size={12} />
+                            {deletingLogId === log.id ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <Trash2 size={12} />
+                            )}
                           </button>
                         )}
                       </div>
@@ -3567,7 +3686,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
               </form>
             </div>
 
-            {/* 4. Unified 2x2 Standard Master Data Loaders (Bag 22 · Cart 44 · Drugs 47 · Equipment 91) */}
+            {/* 4. Unified 2x2 Standard Master Data Loaders (Bag 22 · Cart 38 · Drugs 47 · Equipment 91) */}
             {(() => {
               const parsedMasterEqItems = buildDefaultEquipmentMasterItems(draftMasterEqText);
               const standardDrugCount = INITIAL_DRUGS_DATA.length;
@@ -3595,7 +3714,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       const res = await onResetBagToStandard22();
                       const msg = res.ok
                         ? res.offlineFallback
-                          ? 'โหลดชุดมาตรฐานกระเป๋าฉุกเฉิน 22 รายการลง Offline Cache แล้ว'
+                          ? 'โหลดชุดมาตรฐานกระเป๋าฉุกเฉิน 22 รายการลงหน่วยความจำในเครื่องแล้ว'
                           : `โหลดชุดมาตรฐานกระเป๋าฉุกเฉิน 22 รายการแล้ว (ลบเดิม ${res.deletedCount ?? 0} รายการ)`
                         : res.error || 'ไม่สามารถโหลดข้อมูลได้';
                       setBagResetFeedback({ type: res.ok ? 'ok' : 'err', text: msg });
@@ -3614,7 +3733,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                   key: 'cart' as const,
                   title: 'รถฉุกเฉิน',
                   subtitle: 'Emergency Crash Cart',
-                  standardCount: 44,
+                  standardCount: 38,
                   currentCount: moduleCounts.cartCount,
                   accentText: 'text-blue-600 dark:text-[#A8C7FA]',
                   btnClass: 'bg-blue-600 hover:bg-blue-500 text-white',
@@ -3632,8 +3751,8 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       const res = await onResetCartToStandard44();
                       const msg = res.ok
                         ? res.offlineFallback
-                          ? 'โหลดชุดมาตรฐานรถฉุกเฉิน 44 รายการลง Offline Cache แล้ว'
-                          : `โหลดชุดมาตรฐานรถฉุกเฉิน 44 รายการแล้ว (ลบเดิม ${res.deletedCount ?? 0} รายการ)`
+                          ? 'โหลดชุดมาตรฐานรถฉุกเฉิน 38 รายการลงหน่วยความจำในเครื่องแล้ว'
+                          : `โหลดชุดมาตรฐานรถฉุกเฉิน 38 รายการแล้ว (ลบเดิม ${res.deletedCount ?? 0} รายการ)`
                         : res.error || 'ไม่สามารถโหลดข้อมูลได้';
                       setCartResetFeedback({ type: res.ok ? 'ok' : 'err', text: msg });
                       setSystemBanner({ type: res.ok ? 'ok' : 'err', text: msg });
@@ -3669,7 +3788,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       const res = await onResetDrugsToStandard47();
                       const msg = res.ok
                         ? res.offlineFallback
-                          ? `โหลดชุดมาตรฐานคลังยา ${res.writtenCount ?? standardDrugCount} รายการลง Offline Cache แล้ว`
+                          ? `โหลดชุดมาตรฐานคลังยา ${res.writtenCount ?? standardDrugCount} รายการลงหน่วยความจำในเครื่องแล้ว`
                           : `โหลดชุดมาตรฐานคลังยา ${res.writtenCount ?? standardDrugCount} รายการแล้ว (ลบเดิม ${res.deletedCount ?? 0} รายการ)`
                         : res.error || 'ไม่สามารถโหลดข้อมูลคลังยาได้';
                       setDrugsResetFeedback({ type: res.ok ? 'ok' : 'err', text: msg });
@@ -3706,7 +3825,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       const res = await onResetEquipmentToStandard(draftMasterEqText);
                       const msg = res.ok
                         ? res.offlineFallback
-                          ? `โหลดชุดมาตรฐานครุภัณฑ์ ${res.writtenCount ?? parsedMasterEqItems.length} รายการลง Offline Cache แล้ว`
+                          ? `โหลดชุดมาตรฐานครุภัณฑ์ ${res.writtenCount ?? parsedMasterEqItems.length} รายการลงหน่วยความจำในเครื่องแล้ว`
                           : `โหลดชุดมาตรฐานครุภัณฑ์ ${res.writtenCount ?? parsedMasterEqItems.length} รายการแล้ว (ลบเดิม ${res.deletedCount ?? 0} รายการ)`
                         : res.error || 'ไม่สามารถโหลดข้อมูลครุภัณฑ์มาตรฐานได้';
                       setEqResetFeedback({ type: res.ok ? 'ok' : 'err', text: msg });
@@ -4518,7 +4637,7 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block font-semibold mb-1">ยอดต่ำสุด (Min Stock)</label>
+                      <label className="block font-semibold mb-1">ยอดต่ำสุด (ขั้นต่ำ)</label>
                       <input
                         type="number"
                         min={0}
@@ -4530,25 +4649,6 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                           )
                         }
                         className={`w-full px-3 py-2 rounded-xl border tabular-nums outline-none disabled:opacity-60 ${
-                          isDark
-                            ? 'bg-black/30 border-white/15 text-white focus:border-blue-500'
-                            : 'bg-slate-50 border-slate-200 text-slate-900 focus:border-blue-500'
-                        }`}
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-semibold mb-1">เบิกครั้งละ</label>
-                      <input
-                        type="text"
-                        disabled={!canEditMasterStructure}
-                        value={editingItemModalDraft.batchRequest || ''}
-                        placeholder="เช่น 20 หลอด"
-                        onChange={(e) =>
-                          setEditingItemModalDraft((d) =>
-                            d ? { ...d, batchRequest: e.target.value } : d
-                          )
-                        }
-                        className={`w-full px-3 py-2 rounded-xl border outline-none disabled:opacity-60 ${
                           isDark
                             ? 'bg-black/30 border-white/15 text-white focus:border-blue-500'
                             : 'bg-slate-50 border-slate-200 text-slate-900 focus:border-blue-500'
@@ -4919,6 +5019,49 @@ export const AdminCenterModal: React.FC<AdminCenterModalProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {confirmDiscardDirty && (
+        <div
+          className="fixed inset-0 z-[10050] bg-black/65 flex items-center justify-center p-4 animate-in fade-in"
+          onClick={() => setConfirmDiscardDirty(false)}
+        >
+          <div
+            className={`w-full max-w-sm rounded-2xl p-5 shadow-2xl border space-y-4 ${
+              isDark ? 'bg-[#1E1F20] border-white/10 text-[#E3E3E3]' : 'bg-white border-slate-200 text-slate-900'
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold">มีการแก้ไขที่ยังไม่บันทึก ({dirtyCount} รายการ)</h3>
+              <p className={`text-xs leading-relaxed ${isDark ? 'text-[#C4C7C5]' : 'text-slate-600'}`}>
+                หากปิดหน้าต่างนี้ การเปลี่ยนแปลงที่คุณแก้ไขในตารางข้อมูลกลางจะไม่ถูกบันทึก
+              </p>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-white/10">
+              <button
+                type="button"
+                onClick={() => setConfirmDiscardDirty(false)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                  isDark ? 'bg-[#282A2C] text-[#E3E3E3] hover:bg-[#333538]' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                กลับไปแก้ไข
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDirtyRows({});
+                  setConfirmDiscardDirty(false);
+                  onClose();
+                }}
+                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                ทิ้งการแก้ไขและปิด
+              </button>
+            </div>
           </div>
         </div>
       )}

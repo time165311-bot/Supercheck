@@ -59,7 +59,7 @@ function getFirebaseWebApiKey(): string {
 const ADMIN_TOKEN_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours in memory only
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_WINDOW_MS = 5 * 60 * 1000;
-const BOOTSTRAPPED_OWNER_EMAIL = 'time165311@gmail.com';
+const BOOTSTRAPPED_OWNER_EMAIL = (process.env.ADMIN_BOOTSTRAP_EMAIL || 'time165311@gmail.com').trim().toLowerCase();
 const WARD_ID_RE = /^[a-zA-Z0-9_-]{2,48}$/;
 const SIX_DIGITS_RE = /^\d{6}$/;
 

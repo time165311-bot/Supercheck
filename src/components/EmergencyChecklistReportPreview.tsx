@@ -212,9 +212,7 @@ const EmergencyPreviewItemRow = React.memo<EmergencyPreviewItemRowProps>(({
         return (
           <td
             key={w}
-            className={`border border-slate-300 p-0 text-center align-middle ${
-              currentWeek === w && !isBlankForm ? 'bg-blue-50/40' : ''
-            }`}
+            className="border border-slate-300 p-0 text-center align-middle"
             style={{ textAlign: 'center' }}
           >
             {isBlankForm ? (
@@ -359,16 +357,23 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
     const formatted: Record<number, string> = {};
     for (let wk = 1; wk <= totalWednesdays; wk++) {
       const d = dates[wk];
+      const hasWeekVal = (items || []).some((it) => {
+        const key = `${it.name}|${it.code || ''}`;
+        const custom = propWeekItemValues?.[key]?.[wk];
+        return Boolean((custom && String(custom).trim() !== '' && custom !== '-') || (it.weekVals?.[wk] && String(it.weekVals[wk]).trim() !== '' && it.weekVals[wk] !== '-'));
+      });
       if (isBlankForm) {
         formatted[wk] = '...../...../.....';
-      } else if (d && d.trim() && d !== '-' && !d.includes('....')) {
+      } else if (d && d.trim() && d !== '-' && !d.includes('....') && (hasWeekVal || wk === currentWeek)) {
         formatted[wk] = formatShortDmy(d);
+      } else if (wk === currentWeek) {
+        formatted[wk] = shortDate || defaultWednesdays[wk] || '-';
       } else {
-        formatted[wk] = defaultWednesdays[wk] || '';
+        formatted[wk] = '-';
       }
     }
     return formatted;
-  }, [propWeekDates, internalWeekDates, defaultWednesdays, totalWednesdays, isBlankForm]);
+  }, [propWeekDates, internalWeekDates, defaultWednesdays, totalWednesdays, isBlankForm, items, propWeekItemValues, currentWeek, shortDate]);
 
   const handleDateChange = (wk: number, val: string) => {
     const updated = { ...resolvedWeekDates, [wk]: val };
@@ -652,17 +657,16 @@ export const EmergencyChecklistReportPreview: React.FC<EmergencyChecklistReportP
           {/* Header Row 2: dynamic weeks header */}
           <tr className="text-center text-xs" style={{ fontSize: '9pt', backgroundColor: '#f1f5f9', color: '#000000' }}>
             {weeks.map((w) => {
-              const wkDate = resolvedWeekDates[w] || (currentWeek === w ? shortDate : '');
+              const wkDate = resolvedWeekDates[w] || '-';
               return (
                 <th
                   key={w}
-                  className={`border border-slate-400 px-0.5 py-1 text-center font-semibold ${
-                    currentWeek === w && !isBlankForm ? 'bg-blue-50/80 font-bold text-blue-900' : ''
-                  }`}
+                  className="border border-slate-400 px-0.5 py-1 text-center font-bold"
+                  style={{ backgroundColor: '#f1f5f9', color: '#0f172a' }}
                 >
                   <div className="font-bold text-[10px] text-black leading-tight">สัปดาห์ที่ {w}</div>
-                  <div style={{ color: '#000000', fontSize: '9px' }}>
-                    {isBlankForm ? '.../.../...' : (wkDate || 'ว/ด/ป')}
+                  <div style={{ color: '#0f172a', fontSize: '9px', fontWeight: 600 }}>
+                    {isBlankForm ? '.../.../...' : wkDate}
                   </div>
                 </th>
               );
@@ -842,12 +846,19 @@ export function generateEmergencyPrintHtml(
   const resolvedPrintWeekDates: Record<number, string> = {};
   for (let w = 1; w <= totalWednesdays; w++) {
     const rawVal = weekDates[w];
+    const hasWeekVal = (items || []).some((it) => {
+      const key = `${it.name}|${it.code || ''}`;
+      const custom = weekItemValues?.[key]?.[w];
+      return Boolean((custom && String(custom).trim() !== '' && custom !== '-') || (it.weekVals?.[w] && String(it.weekVals[w]).trim() !== '' && it.weekVals[w] !== '-'));
+    });
     if (isBlankForm) {
       resolvedPrintWeekDates[w] = 'วันที่ ...../...../.....';
-    } else if (rawVal && rawVal.trim() && rawVal !== '-' && !rawVal.includes('....')) {
+    } else if (rawVal && rawVal.trim() && rawVal !== '-' && !rawVal.includes('....') && (hasWeekVal || w === activeWeek)) {
       resolvedPrintWeekDates[w] = formatShortDmy(rawVal);
+    } else if (w === activeWeek) {
+      resolvedPrintWeekDates[w] = formatShortDmy(date) || defaultPrintWednesdays[w] || '-';
     } else {
-      resolvedPrintWeekDates[w] = defaultPrintWednesdays[w] || '';
+      resolvedPrintWeekDates[w] = '-';
     }
   }
 

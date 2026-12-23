@@ -8,6 +8,7 @@ interface EquipmentDetailModalProps {
   isOpen: boolean;
   item: EquipmentItem | null;
   result?: string;
+  val?: string;
   note?: string;
   onClose: () => void;
   onEdit?: (item: EquipmentItem) => void;
@@ -18,6 +19,7 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
   isOpen,
   item,
   result,
+  val,
   note,
   onClose,
   onEdit,
@@ -28,10 +30,31 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
   const orderNo = item.orderNo || item.no || item.orderNumber || '-';
   const assetCode = item.assetCode || item.code || '-';
   const sapCode = item.sapCode || item.sap || '-';
-  const statusNote = item.statusNote || note || '';
-  const checkStatus = result || item.status || statusNote || 'ยังไม่ได้ตรวจ';
+  const statusNote = String(note || item.statusNote || '').trim();
+  const checkStatus = result || item.status || 'ยังไม่ได้ตรวจ';
+  const isMissingStatus =
+    checkStatus === 'ผิดปกติ' && (val === 'ไม่พบ' || (!val && statusNote.startsWith('ไม่พบ')));
+  const isDamagedStatus = (checkStatus === 'ผิดปกติ' || checkStatus === 'ชำรุด') && !isMissingStatus;
+  const rawExp = String(item.exp || '').trim();
+  const hasExp = Boolean(rawExp && rawExp !== '-' && rawExp.toLowerCase() !== 'null');
+  const displayExp = hasExp ? formatAnyExpDisplayBE(rawExp) || rawExp : '';
+  const displayStatusText =
+    checkStatus === 'ปกติ'
+      ? 'ใช้งานได้ปกติ'
+      : isMissingStatus
+      ? 'ไม่พบรายการ'
+      : isDamagedStatus
+      ? 'ใช้งานไม่ได้ / ชำรุด'
+      : checkStatus;
+  const showNoteParen = Boolean(
+    statusNote &&
+      statusNote !== checkStatus &&
+      statusNote !== displayStatusText &&
+      !(isMissingStatus && statusNote === 'ไม่พบ') &&
+      !(isDamagedStatus && statusNote === 'ชำรุด')
+  );
 
-  const rows = [
+  const rows: Array<{ label: string; value: React.ReactNode }> = [
     { label: 'ลำดับที่', value: orderNo !== '-' ? `#${orderNo}` : '-' },
     { label: 'หมายเลขพัสดุ', value: assetCode },
     { label: 'รหัสสินทรัพย์ SAP', value: sapCode },
@@ -46,26 +69,23 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
     { label: 'อัตราภาษี', value: item.tax ? `${item.tax}%` : '-' },
     { label: 'ราคา (รวมภาษี)', value: item.price && item.price !== '-' ? `${item.price} บาท` : '-' },
     { label: 'สถานที่ตั้ง / ห้อง', value: item.location || (item.roomId ? item.roomId.toUpperCase() : '-') },
-    { label: 'สถานะสำรวจ', value: statusNote || checkStatus },
-    { label: 'วันหมดอายุ (ถ้ามี)', value: formatAnyExpDisplayBE(item.exp) || item.exp || '-' },
+    ...(hasExp ? [{ label: 'วันหมดอายุ', value: displayExp }] : []),
     {
-      label: 'ผลการตรวจสอบพัสดุ',
+      label: 'ผลการตรวจ / สถานะสำรวจ',
       value: (
         <span
           className={`font-bold ${
             checkStatus === 'ปกติ'
               ? 'text-emerald-600 dark:text-emerald-400'
-              : checkStatus === 'ผิดปกติ' || checkStatus === 'ชำรุด'
+              : isMissingStatus
+              ? 'text-amber-600 dark:text-amber-400'
+              : isDamagedStatus
               ? 'text-red-600 dark:text-red-400'
               : 'text-slate-500'
           }`}
         >
-          {checkStatus === 'ปกติ'
-            ? 'ใช้งานได้ปกติ'
-            : checkStatus === 'ผิดปกติ' || checkStatus === 'ชำรุด'
-            ? 'ใช้งานไม่ได้ / มีปัญหา'
-            : checkStatus}
-          {statusNote && statusNote !== checkStatus ? ` (${statusNote})` : ''}
+          {displayStatusText}
+          {showNoteParen ? ` (${statusNote})` : ''}
         </span>
       ),
     },

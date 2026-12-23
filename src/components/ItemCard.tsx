@@ -34,7 +34,6 @@ export interface DrugItemCardProps {
   onHoverLeave?: () => void;
   onDeltaQty: (id: string, delta: number) => void;
   onEdit: (item: DrugItem) => void;
-  onSaveToDatabase?: (item: DrugItem) => Promise<boolean | void> | boolean | void;
   onDelete: (item: DrugItem) => void;
   onZoomImage?: (imgUrl: string) => void;
   onContextMenu?: (e: React.MouseEvent, item: DrugItem) => void;
@@ -63,7 +62,6 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
   onHoverLeave,
   onDeltaQty,
   onEdit,
-  onSaveToDatabase,
   onDelete,
   onZoomImage,
   onContextMenu,
@@ -106,6 +104,13 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
   const rawExp = String(item.expDate || item.exp || '').trim();
   const normalizedExpIso = normalizeExpDateToIso(rawExp);
   const hasValidExp = Boolean(rawExp && rawExp !== '-' && !/^no\s*exp$/i.test(rawExp));
+  const rawLots = Array.isArray(item.lots) && item.lots.length > 0
+    ? item.lots
+    : Array.isArray(item.batches) && item.batches.length > 0
+    ? item.batches
+    : [];
+  const hasLotBatches = rawLots.length > 0;
+  const activeLotsCount = rawLots.filter((l) => Number(l.quantity) > 0).length;
 
   const selectWithoutModal = () => {
     if (onSelectCardOnly) onSelectCardOnly(item);
@@ -113,8 +118,12 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
   };
 
   const handleCardSurfaceClick = () => {
-    // On mobile/tablet (< lg), tapping the card itself toggles the checked frame cleanly
+    // On mobile/tablet (< lg), tapping the card opens its detail/edit modal; on desktop, pins in Right Inspector
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      if (onOpenMobileDetail) {
+        onOpenMobileDetail(item);
+        return;
+      }
       onSelectDetail(item);
       return;
     }
@@ -202,6 +211,14 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
                       data-exp-editor-key={item.id}
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (hasLotBatches) {
+                          if (typeof window !== 'undefined' && window.innerWidth < 1024 && onOpenMobileDetail) {
+                            onOpenMobileDetail(item);
+                          } else {
+                            selectWithoutModal();
+                          }
+                          return;
+                        }
                         selectWithoutModal();
                         onToggleExpEditor(item.id);
                       }}
@@ -212,7 +229,7 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
                             : 'text-slate-600 dark:text-[#D1D5DB] font-medium'
                           : 'text-slate-400 dark:text-[#A3A8AE] hover:text-slate-900 dark:hover:text-white'
                       }`}
-                      title="แตะเพื่อแก้ไขวันหมดอายุ (EXP)"
+                      title={hasLotBatches ? 'จัดการวันหมดอายุและล็อตในแถบรายละเอียด' : 'แตะเพื่อแก้ไขวันหมดอายุ (EXP)'}
                     >
                       {hasValidExp
                         ? `EXP ${normalizedExpIso ? formatDisplayDmy(normalizedExpIso) : rawExp}`
@@ -225,8 +242,14 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
                       </span>
                     )
                   )}
+                  {activeLotsCount > 1 && (
+                    <>
+                      <span className="text-slate-300 dark:text-white/20" aria-hidden="true">·</span>
+                      <span className="text-slate-600 dark:text-zinc-300 font-medium">{activeLotsCount} ล็อต</span>
+                    </>
+                  )}
                   <span className="text-slate-300 dark:text-white/20" aria-hidden="true">·</span>
-                  <span className="text-slate-500 dark:text-[#A3A8AE]">Min {item.minStock}</span>
+                  <span className="text-slate-500 dark:text-[#A3A8AE]">ขั้นต่ำ {item.minStock}</span>
                   <span className="text-slate-300 dark:text-white/20" aria-hidden="true">·</span>
                   <span className={`font-medium ${statusTextTone}`}>
                     {statusLabel}
@@ -258,28 +281,6 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
               <X size={14} strokeWidth={2.5} className="pointer-events-none" />
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onSelectDetail(item);
-            }}
-            aria-label={isOk ? `ยกเลิกสถานะตรวจผ่าน: ${displayName}` : `ตรวจผ่าน: ${displayName}`}
-            aria-pressed={isOk}
-            title={isOk ? 'ตรวจผ่านแล้ว (คลิกเพื่อยกเลิก)' : 'คลิกเพื่อทำเครื่องหมายตรวจผ่าน'}
-            className="hidden lg:flex w-8 h-8 rounded-full items-center justify-center shrink-0 transition cursor-pointer hover:bg-emerald-50 dark:hover:bg-emerald-500/10"
-          >
-            <span
-              className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 pointer-events-none transition-colors ${
-                isOk
-                  ? 'bg-emerald-500/15 border border-emerald-500/60 text-emerald-600 dark:text-emerald-400'
-                  : 'border border-slate-300 dark:border-zinc-600 text-transparent hover:border-emerald-400'
-              }`}
-            >
-              <Check size={12} strokeWidth={2.75} />
-            </span>
-          </button>
 
           {/* Mobile 3-dot Menu via viewport-safe Portal (never clipped at bottom) */}
           <div className="relative lg:hidden">
@@ -314,7 +315,6 @@ export const DrugItemCard: React.FC<DrugItemCardProps> = React.memo(({
                 onToggleMenu?.(null);
               }}
               onEdit={() => onEdit(item)}
-              onSaveToDatabase={onSaveToDatabase ? () => onSaveToDatabase(item) : undefined}
               onToggleDefect={onToggleDefect ? () => onToggleDefect(item) : undefined}
               onDelete={() => onDelete(item)}
             />

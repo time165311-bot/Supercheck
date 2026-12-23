@@ -242,6 +242,7 @@ export interface DataContextType {
   removeWardSnapshot: (id: string) => Promise<void>;
   removeWardMember: (targetUid: string) => Promise<{ ok: boolean; error?: string }>;
   trashItems: TrashItemRecord[];
+  markTrashRestoredLocal: (trashId: string, restoredBy?: string, wardIdOverride?: string) => void;
   currentMemberRole: WardMemberRole | null;
   wardMembers: WardMemberRecord[];
   canAccessAdmin: boolean;
@@ -2036,6 +2037,46 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     DEFAULT_WARD_PERMISSION_LOCKS
   );
   const [trashItems, setTrashItems] = useState<TrashItemRecord[]>([]);
+  const restoredTrashStorageKey = useCallback(
+    (wardId: string) => `anesthesia_restored_trash_${resolveWardId(wardId)}`,
+    []
+  );
+  const readLocalRestoredTrashMap = useCallback(
+    (wardId: string): Record<string, { restoredAt: string; restoredBy: string }> => {
+      try {
+        const raw = getStored<Record<string, { restoredAt: string; restoredBy: string }>>(
+          restoredTrashStorageKey(wardId),
+          {}
+        );
+        return raw && typeof raw === 'object' ? raw : {};
+      } catch {
+        return {};
+      }
+    },
+    [restoredTrashStorageKey]
+  );
+  const markTrashRestoredLocal = useCallback(
+    (trashId: string, restoredBy?: string, wardIdOverride?: string) => {
+      if (!trashId) return;
+      const wardId = resolveWardId(wardIdOverride || activeChannelId);
+      const stamp = new Date().toISOString();
+      const actor = restoredBy || userName || 'Admin';
+      const existingMap = readLocalRestoredTrashMap(wardId);
+      const nextMap = {
+        ...existingMap,
+        [trashId]: { restoredAt: stamp, restoredBy: actor },
+      };
+      setStored(restoredTrashStorageKey(wardId), nextMap);
+      setTrashItems((prev) =>
+        prev.map((item) =>
+          item.id === trashId
+            ? { ...item, restoredAt: item.restoredAt || stamp, restoredBy: item.restoredBy || actor }
+            : item
+        )
+      );
+    },
+    [activeChannelId, readLocalRestoredTrashMap, restoredTrashStorageKey, userName]
+  );
   const firestoreLocksRef = useRef<WardPermissionLocks | null>(null);
   const serverLocksRef = useRef<WardPermissionLocks | null>(null);
 
@@ -2089,7 +2130,19 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     const unsubTrash = subscribeWardTrash(wardId, (items) => {
       if (!active) return;
-      setTrashItems(items);
+      const localRestored = readLocalRestoredTrashMap(wardId);
+      const merged = items.map((item) => {
+        const localMeta = localRestored[item.id];
+        if (localMeta && !item.restoredAt) {
+          return {
+            ...item,
+            restoredAt: localMeta.restoredAt,
+            restoredBy: item.restoredBy || localMeta.restoredBy,
+          };
+        }
+        return item;
+      });
+      setTrashItems(merged);
     });
 
     return () => {
@@ -2097,7 +2150,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       unsubLocks();
       unsubTrash();
     };
-  }, [activeChannelId, reconcileWardLocks]);
+  }, [activeChannelId, readLocalRestoredTrashMap, reconcileWardLocks]);
 
   const updatePermissionLocks = useCallback(
     async (
@@ -2555,6 +2608,7 @@ export const DataProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         removeWardSnapshot,
         removeWardMember,
         trashItems,
+        markTrashRestoredLocal,
         currentMemberRole,
         wardMembers,
         canAccessAdmin,
@@ -2672,6 +2726,7 @@ export const useDataContext = (): DataContextType => {
       removeWardSnapshot: async () => {},
       removeWardMember: async () => ({ ok: false }),
       trashItems: [],
+      markTrashRestoredLocal: () => {},
       currentMemberRole: null,
       wardMembers: [],
       canAccessAdmin: false,

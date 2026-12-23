@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { X, Save, Trash2, Upload, Image as ImageIcon, Plus, Minus, Layers, Hash, Calendar, RotateCcw, RotateCw } from 'lucide-react';
+import { X, Save, Trash2, Upload, Image as ImageIcon, Plus, Minus, Layers, Hash, Calendar, RotateCcw, RotateCw, Pencil, SlidersHorizontal, AlertTriangle } from 'lucide-react';
 import { EquipmentItem } from '../types';
 import { getItemSubItemsInfo, getItemSizes, resolveItemUnitText, parseSubExps, findMatchingSubItemIndex } from '../utils/itemUtils';
 import { normalizeExpDateToIso } from '../utils/dateUtils';
@@ -312,7 +312,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
           ? {
               ...s,
               hasNoExp: checked,
-              date: checked ? (s.date === '' || s.date.match(/^\d{4}-\d{2}-\d{2}$/) ? '-' : s.date) : '',
+              date: checked ? '-' : '',
             }
           : s
       )
@@ -364,15 +364,12 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
     setFormError(null);
 
     if (checkType === 'single') {
-      // แบบที่ 1: ตรวจเช็กรวมตามจำนวนตั้งต้นปกติ (Single Count) - บันทึกสตริงข้อความเต็มตามที่ผู้ใช้พิมพ์โดยตรง
-      const finalQty = qty.trim() || '1';
-      const finalExp = noExp ? (singleExp.trim() || '-') : (singleExp ? singleExp.trim() : '-');
-
-      // Smart unitText for single
-      let finalUnitText = unitText.trim();
-      if (!finalUnitText || /^\d+$/.test(finalUnitText)) {
-        finalUnitText = finalQty;
-      }
+      // แบบที่ 1: ตรวจเช็กรวมตามจำนวนตั้งต้นปกติ (Single Count)
+      const rawStd = unitText.trim() || qty.trim() || '1';
+      const numericMatch = rawStd.match(/^(\d+)/);
+      const finalQty = /^\d+$/.test(rawStd) ? rawStd : (numericMatch ? numericMatch[1] : (qty.trim() || '1'));
+      const finalExp = noExp ? '-' : (singleExp ? singleExp.trim() : '-');
+      const finalUnitText = rawStd;
 
       onSave({
         ...(item || {}),
@@ -461,8 +458,8 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
         {/* Modal Header */}
         <div className="flex justify-between items-center px-5 pt-3 sm:pt-4 pb-3 border-b border-slate-100 dark:border-white/5 shrink-0 bg-white dark:bg-[#181A20] z-10">
           <div className="flex items-center gap-2">
-            <span className="p-1.5 rounded-xl bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 font-bold text-sm">
-              {isAddMode ? '➕' : '✏️'}
+            <span className="p-1.5 rounded-xl bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+              {isAddMode ? <Plus size={15} strokeWidth={2.5} /> : <Pencil size={15} />}
             </span>
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white leading-tight">
@@ -541,8 +538,8 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
             {/* 3. รูปแบบการตรวจเช็ก (Check Type Selector) */}
             <div className="space-y-2 p-3 bg-slate-50 dark:bg-white/5 rounded-2xl border border-slate-200 dark:border-white/10">
               <label className="block text-slate-800 dark:text-slate-200 font-bold flex items-center gap-1.5 text-xs">
-                <span className="text-blue-600 dark:text-blue-400">⚙️</span>
-                <span>รูปแบบการตรวจเช็ก (Check Type)</span>
+                <SlidersHorizontal size={14} className="text-blue-600 dark:text-blue-400" />
+                <span>รูปแบบการตรวจเช็ก</span>
               </label>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
@@ -602,46 +599,44 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
               </div>
             </div>
 
-            {/* Shared Quantity Text Input (Preserves Descriptive Units) */}
-            <div className="p-3.5 bg-blue-50/30 dark:bg-blue-500/5 rounded-2xl border border-blue-100 dark:border-blue-500/20">
-              <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1 flex items-center gap-1.5">
-                <Hash size={14} className="text-blue-600" />
-                <span>จำนวนตั้งต้น (แสดงในตารางรายงาน)</span>
-              </label>
-              <div className="space-y-1.5">
-                <input
-                  type="text"
-                  value={unitText}
-                  disabled={structureLocked}
-                  onChange={(e) => setUnitText(e.target.value)}
-                  placeholder="เช่น อย่างละ 2, 1 set (1, 1, 2 อัน), 3 ขวด"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold text-sm disabled:opacity-60 disabled:cursor-not-allowed"
-                />
-                <p className="text-xs text-slate-500 dark:text-slate-300">
-                  * ข้อความนี้จะแสดงในคอลัมน์ "จำนวน" ของ PDF (เช่น "อย่างละ 2")
-                </p>
-                {/* Quick Unit Presets */}
-                {!structureLocked && (
-                  <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                    <span className="text-xs text-slate-500 dark:text-slate-400 font-bold">ป้ายกำกับด่วน:</span>
-                    {['1', '2', 'อย่างละ 2', '1 set', '2 set'].map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() => setUnitText(p)}
-                        className={`px-2 py-0.5 rounded-md text-xs font-bold border transition cursor-pointer ${
-                          unitText === p
-                            ? 'bg-blue-600 text-white border-blue-600'
-                            : 'bg-white dark:bg-white/5 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10'
-                        }`}
-                      >
-                        {p}
-                      </button>
-                    ))}
-                  </div>
-                )}
+            {/* Shared Quantity Text Input (only shown separately for multi sub-items to avoid duplicate single qty inputs) */}
+            {checkType === 'sub_items' && (
+              <div className="p-3.5 bg-blue-50/30 dark:bg-blue-500/5 rounded-2xl border border-blue-100 dark:border-blue-500/20">
+                <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1 flex items-center gap-1.5">
+                  <Hash size={14} className="text-blue-600" />
+                  <span>จำนวนตั้งต้นรวม (แสดงในรายงาน)</span>
+                </label>
+                <div className="space-y-1.5">
+                  <input
+                    type="text"
+                    value={unitText}
+                    disabled={structureLocked}
+                    onChange={(e) => setUnitText(e.target.value)}
+                    placeholder="เช่น อย่างละ 2, 1 set (1, 1, 2 อัน)"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold text-sm disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
+                  {!structureLocked && (
+                    <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                      <span className="text-xs text-slate-500 dark:text-slate-400 font-bold">ป้ายกำกับด่วน:</span>
+                      {['อย่างละ 1', 'อย่างละ 2', '1 set', '2 set'].map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => setUnitText(p)}
+                          className={`px-2 py-0.5 rounded-md text-xs font-bold border transition cursor-pointer ${
+                            unitText === p
+                              ? 'bg-blue-600 text-white border-blue-600'
+                              : 'bg-white dark:bg-white/5 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10'
+                          }`}
+                        >
+                          {p}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* 4. DETAILS SECTION BASED ON CHECK TYPE */}
             {checkType === 'single' ? (
@@ -650,16 +645,20 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-slate-700 dark:text-slate-300 font-bold mb-1">
-                      ค่าเป้าหมาย (Numeric Target)
+                      จำนวนตามมาตรฐาน / ตั้งต้น
                     </label>
                     <div className="space-y-1.5">
                       <input
                         type="text"
-                        inputMode="numeric"
-                        value={qty}
+                        value={unitText}
                         disabled={structureLocked}
-                        onChange={(e) => setQty(e.target.value)}
-                        placeholder="ระบุตัวเลข เช่น 1, 2, 5"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setUnitText(val);
+                          const m = val.trim().match(/^(\d+)/);
+                          setQty(m ? m[1] : val);
+                        }}
+                        placeholder="เช่น 1, 2 ขวด, 4 ชิ้น"
                         className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-slate-900 dark:text-white outline-none focus:border-blue-500 font-bold text-sm tabular-nums disabled:opacity-60 disabled:cursor-not-allowed"
                       />
                       {/* Presets */}
@@ -670,9 +669,12 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                             <button
                               key={p}
                               type="button"
-                              onClick={() => setQty(p)}
+                              onClick={() => {
+                                setUnitText(p);
+                                setQty(p);
+                              }}
                               className={`px-2 py-0.5 rounded-md text-xs font-bold border transition cursor-pointer ${
-                                qty === p
+                                unitText === p || qty === p
                                   ? 'bg-blue-600 text-white border-blue-600'
                                   : 'bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:bg-slate-200'
                               }`}
@@ -713,27 +715,26 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                         onChange={(e) => {
                           const checked = e.target.checked;
                           setNoExp(checked);
-                          if (!checked && (singleExp === '-' || /^no\s*exp$/i.test(singleExp))) {
+                          if (checked) {
+                            setSingleExp('-');
+                          } else if (singleExp === '-' || /^no\s*exp$/i.test(singleExp)) {
                             setSingleExp('');
                           }
                         }}
                         className="w-3.5 h-3.5 rounded text-blue-600 cursor-pointer"
                       />
-                      <span>ไม่มีวันหมดอายุ (No EXP)</span>
+                      <span>ไม่มีวันหมดอายุ</span>
                     </label>
                   </div>
 
                   {noExp ? (
-                    <div>
-                      <label className="text-xs text-slate-500 dark:text-slate-300 block mb-1">ระบุข้อความ EXP พิมพ์อิสระ (เช่น -, ไม่ระบุ):</label>
-                      <input
-                        type="text"
-                        value={singleExp}
-                        onChange={(e) => setSingleExp(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/20 text-slate-900 dark:text-white outline-none focus:border-blue-500 text-[13px] font-bold"
-                        placeholder="เช่น - หรือ ไม่ระบุวันหมดอายุ"
-                      />
-                    </div>
+                    <input
+                      type="text"
+                      value="-"
+                      readOnly
+                      disabled
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-slate-400 text-[13px] font-bold cursor-not-allowed"
+                    />
                   ) : (
                     <MinimalExpiryDatePicker
                       value={singleExp}
@@ -843,15 +844,15 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                         )}
                       </div>
 
-                      {/* Sub-item Row 2: EXP Date Picker + No EXP Toggle */}
+                      {/* Sub-item Row 2: EXP Date Picker + ไม่มีวันหมดอายุ Toggle */}
                       <div className="flex items-center gap-2 pl-6">
                         {sub.hasNoExp ? (
                           <input
                             type="text"
-                            value={sub.date}
-                            onChange={(e) => handleSubExpChange(sub.id, 'date', e.target.value)}
-                            placeholder="ระบุข้อความ EXP เช่น -, ไม่ระบุ, ดูข้างถัง"
-                            className="flex-1 min-w-[120px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-white/10 bg-slate-100 dark:bg-black/20 text-xs text-slate-700 dark:text-white outline-none focus:border-purple-500 h-8 font-bold"
+                            value="-"
+                            readOnly
+                            disabled
+                            className="flex-1 min-w-[120px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/5 text-xs text-slate-500 dark:text-slate-400 h-8 font-bold cursor-not-allowed"
                           />
                         ) : (
                           <MinimalExpiryDatePicker
@@ -871,7 +872,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                             onChange={(e) => handleSubExpNoExpToggle(sub.id, e.target.checked)}
                             className="w-3.5 h-3.5 rounded text-purple-600 cursor-pointer"
                           />
-                          <span>No EXP</span>
+                          <span>ไม่มีวันหมดอายุ</span>
                         </label>
                       </div>
                     </div>
@@ -970,7 +971,10 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
           {/* Inline Error Alert Banner */}
           {formError && (
             <div className="mx-5 mb-2 px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-between gap-2">
-              <span>⚠️ {formError}</span>
+              <span className="inline-flex items-center gap-1.5">
+                <AlertTriangle size={14} className="shrink-0" />
+                <span>{formError}</span>
+              </span>
               <button type="button" onClick={() => setFormError(null)} className="text-rose-500 hover:text-rose-700 cursor-pointer">
                 <X size={14} />
               </button>

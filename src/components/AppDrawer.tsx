@@ -106,7 +106,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = React.memo(({
   void onManualSync;
   void onPullFromGoogleSheets;
   void onRestoreBackup;
-  const [menuView, setMenuView] = useState<'main' | 'friends' | 'security' | 'firebase'>('main');
+  const [menuView, setMenuView] = useState<'main' | 'friends' | 'firebase'>('main');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const asideRef = useRef<HTMLElement | null>(null);
   const isDraggingSheetRef = useRef<boolean>(false);
@@ -114,13 +114,6 @@ export const AppDrawer: React.FC<AppDrawerProps> = React.memo(({
   const dragStartTimeRef = useRef<number>(0);
   const dragOffsetRef = useRef<number>(0);
   const lastDragEndRef = useRef<number>(0);
-
-  // Security View States
-  const [oldPassword, setOldPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [isPasswordChanging, setIsPasswordChanging] = useState(false);
-  const [passwordStatus, setPasswordStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
   // Firebase View States
   const [isTestingFirebase, setIsTestingFirebase] = useState(false);
@@ -405,7 +398,7 @@ export const AppDrawer: React.FC<AppDrawerProps> = React.memo(({
                     {theme === 'dark' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
                   </div>
                   <span className="text-[13px] font-semibold text-slate-900 dark:text-[#E3E3E3]">
-                    {theme === 'dark' ? 'โหมดกลางคืน (Dark)' : 'โหมดสว่าง (Light)'}
+                    {theme === 'dark' ? 'โหมดกลางคืน' : 'โหมดสว่าง'}
                   </span>
                 </div>
                 <button
@@ -485,119 +478,6 @@ export const AppDrawer: React.FC<AppDrawerProps> = React.memo(({
               wardId={wardId}
               isDark={theme === 'dark'}
             />
-          </div>
-        )}
-
-        {/* VIEW 4: SECURITY SUB-PANEL */}
-        {menuView === 'security' && (
-          <div key="drawer-security" className="tab-content-enter flex flex-col flex-1 min-h-0 bg-white dark:bg-[#141416]">
-            <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between bg-white dark:bg-[#141416]">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMenuView('main');
-                }}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-slate-700 dark:text-zinc-200 flex items-center justify-center cursor-pointer transition-colors"
-              >
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-              <span className="font-bold text-sm text-slate-900 dark:text-[#E3E3E3]">
-                ความปลอดภัย & รหัสผ่าน
-              </span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClose();
-                }}
-                aria-label="ปิดเมนู"
-                className="hidden md:flex w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-slate-700 dark:text-zinc-200 items-center justify-center cursor-pointer transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y p-4 space-y-3.5">
-              {passwordStatus && (
-                <div
-                  className={`p-3 rounded-xl text-xs font-semibold ${
-                    passwordStatus.ok
-                      ? 'bg-emerald-500/12 text-emerald-700 dark:text-[#81C995]'
-                      : 'bg-rose-500/12 text-rose-700 dark:text-[#F28B82]'
-                  }`}
-                >
-                  {passwordStatus.msg}
-                </div>
-              )}
-
-              <div>
-                <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
-                  รหัสผ่านเดิม
-                </label>
-                <input
-                  type="password"
-                  value={oldPassword}
-                  onChange={(e) => setOldPassword(e.target.value)}
-                  placeholder="รหัสผ่านปัจจุบัน"
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-[#1C1D1F] text-xs rounded-xl border border-slate-200 dark:border-white/[0.09] outline-none focus:border-slate-500 dark:focus:border-white/30"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
-                  รหัสผ่านใหม่
-                </label>
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="รหัสผ่านใหม่ (อย่างน้อย 4 ตัว)"
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-[#1C1D1F] text-xs rounded-xl border border-slate-200 dark:border-white/[0.09] outline-none focus:border-slate-500 dark:focus:border-white/30"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
-                  ยืนยันรหัสผ่านใหม่
-                </label>
-                <input
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="กรอกรหัสผ่านใหม่อีกครั้ง"
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-[#1C1D1F] text-xs rounded-xl border border-slate-200 dark:border-white/[0.09] outline-none focus:border-slate-500 dark:focus:border-white/30"
-                />
-              </div>
-
-              <button
-                type="button"
-                disabled={isPasswordChanging || !newPassword || newPassword !== confirmPassword}
-                onClick={async () => {
-                  if (!onChangePasswordSubmit) return;
-                  setIsPasswordChanging(true);
-                  setPasswordStatus(null);
-                  try {
-                    const res = await onChangePasswordSubmit(oldPassword, newPassword);
-                    setPasswordStatus({ ok: res.success, msg: res.message });
-                    if (res.success) {
-                      setOldPassword('');
-                      setNewPassword('');
-                      setConfirmPassword('');
-                      setTimeout(() => setMenuView('main'), 1500);
-                    }
-                  } catch (err: any) {
-                    setPasswordStatus({ ok: false, msg: err.message || 'เกิดข้อผิดพลาด' });
-                  } finally {
-                    setIsPasswordChanging(false);
-                  }
-                }}
-                className="w-full py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-semibold text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5 tap-press disabled:opacity-50"
-              >
-                <ShieldCheck className="w-4 h-4" />
-                <span>{isPasswordChanging ? 'กำลังตรวจสอบ...' : 'เปลี่ยนรหัสผ่าน'}</span>
-              </button>
-            </div>
           </div>
         )}
 

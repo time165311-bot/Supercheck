@@ -201,7 +201,7 @@ export interface DrugItem {
   receivedDate: string;    // วันที่รับ (YYYY-MM-DD)
   receivedQty: number;     // จำนวนที่รับ
   minStock: number;        // ยอดต่ำสุด
-  batchRequest: string;    // เบิกครั้งละ
+  batchRequest?: string;   // (Deprecated) เบิกครั้งละ
   unit?: string;           // หน่วยนับ เช่น amp, vial, box, ขวด, หลอด
   expDate: string;         // วันหมดอายุที่ใกล้ที่สุด (YYYY-MM-DD)
   exp?: string;            // alias for expDate

@@ -3,40 +3,6 @@ import { OfficialReportItemRow, formatAcquiredDate, formatThaiDate, formatRealQu
 import { User } from '../types';
 import { escapeHtml } from '../utils/safeUtils';
 
-// [PERMANENT LOCK]: Hardcoded 30 items to prevent empty tables forever
-export const FALLBACK_EQUIPMENT_ROWS: OfficialReportItemRow[] = [
-  { no: 1, code: '4320-280-0036', sap: '1100045892', name: 'เครื่องดมยาสลบพร้อมเครื่องช่วยหายใจ (Anesthesia Machine)', spec: 'High-end with Gas Monitor', source: 'เงินงบประมาณ', date: '2023-01-15', qty: '1', tax: '7', price: '1,250,000.00', location: 'OR 1', res: 'ใช้งานได้' },
-  { no: 2, code: '4320-280-0037', sap: '1100045893', name: 'เครื่องติดตามสัญญาณชีพ (Patient Monitor)', spec: '5 Parameters with EtCO2', source: 'เงินงบประมาณ', date: '2023-03-20', qty: '1', tax: '7', price: '380,000.00', location: 'OR 1', res: 'ใช้งานได้' },
-  { no: 3, code: '4320-280-0038', sap: '1100045894', name: 'เครื่องกระตุกหัวใจ (Defibrillator)', spec: 'Biphasic with AED mode', source: 'เงินรายได้', date: '2024-06-10', qty: '1', tax: '7', price: '290,000.00', location: 'Prep Area', res: 'ใช้งานได้' },
-  { no: 4, code: '4320-280-0039', sap: '1100045895', name: 'เครื่องให้สารน้ำทางหลอดเลือด (Infusion Pump)', spec: 'Volumetric controlled', source: 'เงินงบประมาณ', date: '2022-11-05', qty: '1', tax: '7', price: '65,000.00', location: 'OR 2', res: 'ใช้งานได้' },
-  { no: 5, code: '4320-280-0040', sap: '1100045896', name: 'เครื่องดูดเสมหะ (Suction Unit)', spec: 'Mobile suction unit', source: 'เงินบำรุง', date: '2023-08-12', qty: '1', tax: '7', price: '45,000.00', location: 'PACU', res: 'ใช้งานได้' },
-  { no: 6, code: '4320-280-0041', sap: '1100045897', name: 'ถังออกซิเจนสำรอง (Oxygen Tank)', spec: '6 Cubic meters', source: 'เงินงบประมาณ', date: '2021-02-01', qty: '2', tax: '7', price: '18,000.00', location: 'Storage', res: 'ใช้งานได้' },
-  { no: 7, code: '4320-280-0042', sap: '1100045898', name: 'เครื่องเป่าลมร้อน (Patient Warmer)', spec: 'Adjustable temperature', source: 'เงินบริจาค', date: '2023-09-18', qty: '1', tax: '7', price: '150,000.00', location: 'OR 3', res: 'ใช้งานได้' },
-  { no: 8, code: '4320-280-0043', sap: '1100045899', name: 'เครื่องส่องหลอดลมวิดีโอ (Video Laryngoscope)', spec: 'Digital display with blades', source: 'เงินงบประมาณ', date: '2023-04-11', qty: '1', tax: '7', price: '220,000.00', location: 'OR 1', res: 'ใช้งานได้' },
-  { no: 9, code: '4320-280-0044', sap: '1100045900', name: 'เครื่องให้ยาควบคุม (TCI Pump)', spec: 'Target Controlled Infusion', source: 'เงินงบประมาณ', date: '2022-07-25', qty: '1', tax: '7', price: '185,000.00', location: 'OR 2', res: 'ใช้งานได้' },
-  { no: 10, code: '4320-280-0045', sap: '1100045901', name: 'เครื่องดมยาสลบ Portable', spec: 'Compact transport type', source: 'เงินงบประมาณ', date: '2021-10-10', qty: '1', tax: '7', price: '1,450,000.00', location: 'Minor OR', res: 'ใช้งานได้' },
-  { no: 11, code: '4320-280-0046', sap: '1100045902', name: 'Transport Monitor', spec: 'Lightweight battery type', source: 'เงินบำรุง', date: '2023-03-03', qty: '1', tax: '7', price: '190,000.00', location: 'Prep Area', res: 'ใช้งานได้' },
-  { no: 12, code: '4320-280-0047', sap: '1100045903', name: 'PCA Pump', spec: 'Patient Controlled Analgesia', source: 'เงินงบประมาณ', date: '2022-08-19', qty: '1', tax: '7', price: '75,000.00', location: 'PACU', res: 'ใช้งานได้' },
-  { no: 13, code: '4320-280-0048', sap: '1100045904', name: 'BIS Monitor', spec: 'Brain function monitor', source: 'เงินบริจาค', date: '2022-12-14', qty: '1', tax: '7', price: '240,000.00', location: 'OR 3', res: 'ใช้งานได้' },
-  { no: 14, code: '4320-280-0049', sap: '1100045905', name: 'Invasive BP Module', spec: 'Direct arterial pressure', source: 'เงินงบประมาณ', date: '2023-01-08', qty: '1', tax: '7', price: '160,000.00', location: 'OR 3', res: 'ใช้งานได้' },
-  { no: 15, code: '4320-280-0050', sap: '1100045906', name: 'Transport Ventilator', spec: 'Pneumatic controlled', source: 'เงินงบประมาณ', date: '2022-05-22', qty: '1', tax: '7', price: '320,000.00', location: 'Prep Area', res: 'ใช้งานได้' },
-  { no: 16, code: '4320-280-0051', sap: '1100045907', name: 'Fiberoptic Bronchoscope', spec: 'Flexible scope set', source: 'เงินงบประมาณ', date: '2021-09-17', qty: '1', tax: '7', price: '480,000.00', location: 'OR 1', res: 'ใช้งานได้' },
-  { no: 17, code: '4320-280-0052', sap: '1100045908', name: 'Ultrasound Machine', spec: 'High frequency linear probe', source: 'เงินงบประมาณ', date: '2022-11-30', qty: '1', tax: '7', price: '890,000.00', location: 'OR 2', res: 'ใช้งานได้' },
-  { no: 18, code: '4320-280-0053', sap: '1100045909', name: 'Fluid Warmer', spec: 'Rapid infusion warming', source: 'เงินบำรุง', date: '2023-02-04', qty: '1', tax: '7', price: '95,000.00', location: 'OR 1', res: 'ใช้งานได้' },
-  { no: 19, code: '4320-280-0054', sap: '1100045910', name: 'Mobile Operating Light', spec: 'LED shadowless', source: 'เงินบริจาค', date: '2021-06-28', qty: '1', tax: '7', price: '130,000.00', location: 'OR 3', res: 'ใช้งานได้' },
-  { no: 20, code: '4320-280-0055', sap: '1100045911', name: 'Electric OR Table', spec: '5 sections positionable', source: 'เงินงบประมาณ', date: '2020-12-12', qty: '1', tax: '7', price: '680,000.00', location: 'OR 1', res: 'ใช้งานได้' },
-  { no: 21, code: '4320-280-0056', sap: '1100045912', name: 'EKG 12 Leads', spec: 'Full digital printing', source: 'เงินงบประมาณ', date: '2022-08-09', qty: '1', tax: '7', price: '120,000.00', location: 'PACU', res: 'ใช้งานได้' },
-  { no: 22, code: '4320-280-0057', sap: '1100045913', name: 'Emergency Cart Set', spec: 'Complete resuscitation set', source: 'เงินงบประมาณ', date: '2023-01-16', qty: '1', tax: '7', price: '98,000.00', location: 'Prep Area', res: 'ใช้งานได้' },
-  { no: 23, code: '4320-280-0058', sap: '1100045914', name: 'Syringe Pump Station', spec: 'Modular 4-docking system', source: 'เงินบำรุง', date: '2022-10-21', qty: '1', tax: '7', price: '210,000.00', location: 'OR 2', res: 'ใช้งานได้' },
-  { no: 24, code: '4320-280-0059', sap: '1100045915', name: 'Peripheral Nerve Stimulator', spec: 'TOF monitoring', source: 'เงินงบประมาณ', date: '2023-04-05', qty: '1', tax: '7', price: '52,000.00', location: 'OR 3', res: 'ใช้งานได้' },
-  { no: 25, code: '4320-280-0060', sap: '1100045916', name: 'Pressure Gauge Set', spec: 'O2/N2O testing kit', source: 'เงินงบประมาณ', date: '2021-11-11', qty: '1', tax: '7', price: '35,000.00', location: 'Service', res: 'ใช้งานได้' },
-  { no: 26, code: '4320-280-0061', sap: '1100045917', name: 'AED Trainer', spec: 'Voice guided training set', source: 'เงินบริจาค', date: '2023-01-29', qty: '1', tax: '7', price: '85,000.00', location: 'PACU', res: 'ใช้งานได้' },
-  { no: 27, code: '4320-280-0062', sap: '1100045918', name: 'CO2 Sidestream Module', spec: 'Standard sampling line', source: 'เงินงบประมาณ', date: '2022-07-07', qty: '1', tax: '7', price: '210,000.00', location: 'OR 2', res: 'ใช้งานได้' },
-  { no: 28, code: '4320-280-0063', sap: '1100045919', name: 'Laryngoscope Set', spec: 'Fiberoptic handles + blades', source: 'เงินงบประมาณ', date: '2023-02-18', qty: '2', tax: '7', price: '45,000.00', location: 'OR 1', res: 'ใช้งานได้' },
-  { no: 29, code: '4320-280-0064', sap: '1100045920', name: 'Oxygen Regulator', spec: 'High pressure click type', source: 'เงินบำรุง', date: '2022-05-14', qty: '2', tax: '7', price: '9,500.00', location: 'Prep Area', res: 'ใช้งานได้' },
-  { no: 30, code: '4320-280-0065', sap: '1100045921', name: 'Wall Suction Unit', spec: 'Regulator with 2L jar', source: 'เงินงบประมาณ', date: '2021-09-23', qty: '1', tax: '7', price: '12,500.00', location: 'PACU', res: 'ใช้งานได้' },
-];
-
 export interface EquipmentReportPreviewProps {
   items: OfficialReportItemRow[];
   date?: string;
@@ -90,11 +56,15 @@ const EquipmentPreviewRow = React.memo<EquipmentPreviewRowProps>(({ item, idx })
   const { isUsable, isUnusable, isNotFound } = getEquipmentCheckStatus(item);
   const itemImg = (item as { img?: string }).img;
 
+  const formattedPrice = item.price
+    ? String(item.price).replace(/\s*บาท\s*$/g, '').trim()
+    : '-';
+
   return (
     <tr className="report-perf-row" style={perfRowStyle}>
       <td style={{ ...cellBaseStyle, textAlign: 'center', fontWeight: 'bold' }}>{idx + 1}</td>
-      <td style={{ ...cellBaseStyle, textAlign: 'center', fontFamily: 'monospace', fontSize: '10px', wordBreak: 'break-all' }}>{item.code || '-'}</td>
-      <td style={{ ...cellBaseStyle, textAlign: 'center', fontFamily: 'monospace', fontSize: '10px', wordBreak: 'break-all' }}>{item.sap || '-'}</td>
+      <td style={{ ...cellBaseStyle, textAlign: 'center', fontFamily: 'monospace', fontSize: '10px', whiteSpace: 'nowrap' }}>{item.code || '-'}</td>
+      <td style={{ ...cellBaseStyle, textAlign: 'center', fontFamily: 'monospace', fontSize: '10px', whiteSpace: 'nowrap' }}>{item.sap || '-'}</td>
       <td style={{ ...cellBaseStyle, padding: '6px', textAlign: 'left', wordBreak: 'keep-all', fontWeight: 500 }}>
         <div className="flex items-center gap-2">
           {itemImg && (
@@ -115,7 +85,7 @@ const EquipmentPreviewRow = React.memo<EquipmentPreviewRowProps>(({ item, idx })
       <td style={{ ...cellBaseStyle, textAlign: 'center', fontSize: '10px' }}>{formatAcquiredDate(item.date)}</td>
       <td style={{ ...cellBaseStyle, textAlign: 'center', whiteSpace: 'nowrap' }}>{item.unitText || item.qty || '1'}</td>
       <td style={{ ...cellBaseStyle, textAlign: 'center' }}>{item.tax || '7'}</td>
-      <td style={{ ...cellBaseStyle, padding: '6px', textAlign: 'left', fontWeight: 600, color: '#374151' }}>{item.price ? `${item.price} บาท` : '-'}</td>
+      <td style={{ ...cellBaseStyle, padding: '6px', textAlign: 'right', fontWeight: 600, color: '#374151', whiteSpace: 'nowrap' }}>{formattedPrice}</td>
       <td style={{ ...cellBaseStyle, padding: '6px', textAlign: 'left', fontSize: '10px' }}>{item.location || '-'}</td>
       <td style={{ ...cellBaseStyle, textAlign: 'center', color: '#15803d', fontWeight: 'bold', fontSize: '14px' }}>{isUsable ? '✓' : ''}</td>
       <td style={{ ...cellBaseStyle, textAlign: 'center', color: '#b91c1c', fontWeight: 'bold', fontSize: '14px' }}>{isUnusable ? '✓' : ''}</td>
@@ -124,22 +94,34 @@ const EquipmentPreviewRow = React.memo<EquipmentPreviewRowProps>(({ item, idx })
   );
 });
 
+function getSafeSignatureSrc(sig?: string): string {
+  const s = String(sig || '').trim();
+  if (!s) return '';
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s) || /^https?:\/\//i.test(s)) {
+    return s;
+  }
+  return '';
+}
+
 export const EquipmentReportPreview: React.FC<EquipmentReportPreviewProps> = React.memo(({
   items = [],
   date: surveyDate = '',
   inspector = '',
   clinicName = 'คลินิกงานบริการผู้ป่วยในวิสัญญี',
+  signature = '',
   mainDocHeading = 'ทะเบียนรายการครุภัณฑ์และอุปกรณ์',
   currentUser = null,
 }) => {
-  // CRITICAL FIX: Ensure tbody is NEVER empty by checking for content and falling back to 30 hardcoded rows
   const effectiveItems = React.useMemo(() => {
-    if (!items || !Array.isArray(items) || items.length === 0) return FALLBACK_EQUIPMENT_ROWS;
-    const hasData = items.some((it) => it && (it.name || it.code || it.sap));
-    return hasData ? items : FALLBACK_EQUIPMENT_ROWS;
+    if (!items || !Array.isArray(items)) return [];
+    return items.filter((it) => Boolean(it && (it.name || it.code || it.sap)));
   }, [items]);
 
   const rawInspector = (inspector || currentUser?.displayName || currentUser?.name || '-').trim();
+  const safeSignatureSrc = getSafeSignatureSrc(signature);
+  const inspectorSignName = rawInspector && rawInspector !== '-'
+    ? rawInspector
+    : '....................................................';
 
   return (
     <div
@@ -184,7 +166,7 @@ export const EquipmentReportPreview: React.FC<EquipmentReportPreviewProps> = Rea
               <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '56px', textAlign: 'center' }}>ว/ด/ป ได้มา</th>
               <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '40px', textAlign: 'center', whiteSpace: 'nowrap' }}>จำนวน</th>
               <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 2px', width: '34px', textAlign: 'center' }}>ภาษี%</th>
-              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 3px', width: '56px', textAlign: 'center' }}>ราคา</th>
+              <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 3px', width: '62px', textAlign: 'center' }}>ราคา (บาท)</th>
               <th rowSpan={3} style={{ border: '1px solid #cbd5e1', padding: '5px 3px', width: '58px', textAlign: 'center' }}>สถานที่ตั้ง</th>
               <th colSpan={3} style={{ border: '1px solid #cbd5e1', padding: '4px 2px', textAlign: 'center' }}>ผลการตรวจสอบพัสดุ</th>
             </tr>
@@ -198,11 +180,52 @@ export const EquipmentReportPreview: React.FC<EquipmentReportPreviewProps> = Rea
             </tr>
           </thead>
           <tbody className="text-gray-800">
-            {effectiveItems.map((item, idx) => (
-              <EquipmentPreviewRow key={`${item.code || item.sap || item.name}_${idx}`} item={item} idx={idx} />
-            ))}
+            {effectiveItems.length > 0 ? (
+              effectiveItems.map((item, idx) => (
+                <EquipmentPreviewRow key={`${item.code || item.sap || item.name}_${idx}`} item={item} idx={idx} />
+              ))
+            ) : (
+              <tr>
+                <td colSpan={14} style={{ border: '1px solid #cbd5e1', padding: '24px 12px', textAlign: 'center', color: '#64748b' }}>
+                  ยังไม่มีรายการครุภัณฑ์และอุปกรณ์ในหมวดนี้
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
+      </div>
+
+      {/* Signature Footer Section (Matches Google Sheets Equipment Export) */}
+      <div
+        className="grid grid-cols-2 gap-8 mt-8 pt-2 text-[11px] text-gray-800"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: '1fr 1fr',
+          gap: '32px',
+          marginTop: '28px',
+          textAlign: 'center',
+          pageBreakInside: 'avoid',
+          breakInside: 'avoid',
+        }}
+      >
+        <div className="flex flex-col items-center justify-end">
+          {safeSignatureSrc ? (
+            <img
+              src={safeSignatureSrc}
+              alt="ลายเซ็นผู้ตรวจสอบ"
+              style={{ maxHeight: '42px', maxWidth: '160px', objectFit: 'contain', marginBottom: '-6px' }}
+            />
+          ) : (
+            <div style={{ height: '24px' }} />
+          )}
+          <div>ลงชื่อ .................................................... ผู้ตรวจสอบ</div>
+          <div className="mt-1">({inspectorSignName})</div>
+        </div>
+        <div className="flex flex-col items-center justify-end">
+          <div style={{ height: '24px' }} />
+          <div>ลงชื่อ .................................................... หัวหน้างาน</div>
+          <div className="mt-1">(....................................................)</div>
+        </div>
       </div>
     </div>
   );
@@ -220,34 +243,42 @@ export function generateEquipmentPrintHtml(
     currentUser?: User | null;
   } = {}
 ): string {
-  const effectivePrintItems = (items && Array.isArray(items) && items.some(i => i.name)) ? items : FALLBACK_EQUIPMENT_ROWS;
+  const effectivePrintItems = (items && Array.isArray(items))
+    ? items.filter((i) => Boolean(i && (i.name || i.code || i.sap)))
+    : [];
   const {
     date = '',
     inspector = '',
     clinicName = 'คลินิกงานบริการผู้ป่วยในวิสัญญี',
+    signature = '',
     mainDocHeading = 'ทะเบียนรายการครุภัณฑ์และอุปกรณ์',
     orientation = 'landscape',
     currentUser = null,
   } = options;
 
   const rawPrintInspector = (inspector || currentUser?.displayName || currentUser?.name || '-').trim();
+  const safePrintSig = getSafeSignatureSrc(signature);
+  const printInspectorSignName = rawPrintInspector && rawPrintInspector !== '-'
+    ? rawPrintInspector
+    : '....................................................';
 
   const rowsHtml = effectivePrintItems
     .map((item, idx) => {
       const { isUsable, isUnusable, isNotFound } = getEquipmentCheckStatus(item);
+      const printPrice = item.price ? String(item.price).replace(/\s*บาท\s*$/g, '').trim() : '-';
 
       return `
         <tr>
           <td style="text-align: center; border: 1px solid #000;">${idx + 1}</td>
-          <td style="text-align: center; border: 1px solid #000; font-family: monospace; font-size: 9pt;">${escapeHtml(item.code || '-')}</td>
-          <td style="text-align: center; border: 1px solid #000; font-family: monospace; font-size: 9pt;">${escapeHtml(item.sap || '-')}</td>
+          <td style="text-align: center; border: 1px solid #000; font-family: monospace; font-size: 9pt; white-space: nowrap;">${escapeHtml(item.code || '-')}</td>
+          <td style="text-align: center; border: 1px solid #000; font-family: monospace; font-size: 9pt; white-space: nowrap;">${escapeHtml(item.sap || '-')}</td>
           <td style="text-align: left; border: 1px solid #000; padding-left: 5px;">${escapeHtml(item.name || '-')}</td>
           <td style="text-align: left; border: 1px solid #000; padding-left: 5px; font-size: 9pt;">${escapeHtml(item.spec || '-')}</td>
           <td style="text-align: center; border: 1px solid #000; font-size: 9pt;">${escapeHtml(item.source || '-')}</td>
           <td style="text-align: center; border: 1px solid #000; font-size: 9pt;">${escapeHtml(formatAcquiredDate(item.date))}</td>
           <td style="text-align: center; border: 1px solid #000; white-space: nowrap;">${escapeHtml(item.unitText || item.qty || '1')}</td>
           <td style="text-align: center; border: 1px solid #000;">${escapeHtml(item.tax || '7')}</td>
-          <td style="text-align: left; border: 1px solid #000; padding-left: 5px; font-weight: 500;">${item.price ? `${escapeHtml(item.price)} บาท` : '-'}</td>
+          <td style="text-align: right; border: 1px solid #000; padding-right: 5px; font-weight: 500; white-space: nowrap;">${escapeHtml(printPrice)}</td>
           <td style="text-align: left; border: 1px solid #000; padding-left: 5px; font-size: 9pt;">${escapeHtml(item.location || '-')}</td>
           <td style="text-align: center; border: 1px solid #000; font-weight: bold; color: #15803d; font-size: 13pt;">${isUsable ? '✓' : ''}</td>
           <td style="text-align: center; border: 1px solid #000; font-weight: bold; color: #b91c1c; font-size: 13pt;">${isUnusable ? '✓' : ''}</td>
@@ -276,7 +307,11 @@ export function generateEquipmentPrintHtml(
           tr { page-break-inside: avoid !important; break-inside: avoid !important; }
           th, td { border: 1px solid #000; padding: 5px 4px; vertical-align: middle; }
           th { background-color: #f1f5f9; font-weight: bold; text-align: center; }
-          .ha-print-footer { margin-top: 8px; display: flex; justify-content: space-between; font-size: 9pt; color: #475569; }
+          .signature-grid { margin-top: 28px; display: flex; justify-content: space-around; align-items: flex-end; gap: 32px; page-break-inside: avoid !important; break-inside: avoid !important; font-size: 11pt; }
+          .signature-col { flex: 1; text-align: center; }
+          .signature-img-wrap { height: 42px; display: flex; align-items: flex-end; justify-content: center; margin-bottom: -4px; }
+          .signature-img { max-height: 42px; max-width: 170px; object-fit: contain; }
+          .ha-print-footer { margin-top: 14px; display: flex; justify-content: space-between; font-size: 9pt; color: #475569; }
         </style>
       </head>
       <body>
@@ -303,7 +338,7 @@ export function generateEquipmentPrintHtml(
               <th rowspan="3" style="width: 78px;">ว/ด/ป ได้มา</th>
               <th rowspan="3" style="width: 68px; white-space: nowrap;">จำนวน</th>
               <th rowspan="3" style="width: 48px;">ภาษี%</th>
-              <th rowspan="3" style="width: 80px;">ราคา</th>
+              <th rowspan="3" style="width: 84px;">ราคา (บาท)</th>
               <th rowspan="3" style="width: 90px;">สถานที่ตั้ง</th>
               <th colspan="3">ผลการตรวจสอบพัสดุ</th>
             </tr>
@@ -320,6 +355,20 @@ export function generateEquipmentPrintHtml(
             ${rowsHtml || '<tr><td colspan="14" style="text-align:center; padding: 20px;">ไม่มีข้อมูลรายการ</td></tr>'}
           </tbody>
         </table>
+        <div class="signature-grid">
+          <div class="signature-col">
+            <div class="signature-img-wrap">
+              ${safePrintSig ? `<img class="signature-img" src="${escapeHtml(safePrintSig)}" alt="ลายเซ็นผู้ตรวจสอบ" />` : ''}
+            </div>
+            <div>ลงชื่อ .................................................... ผู้ตรวจสอบ</div>
+            <div style="margin-top: 4px;">(${escapeHtml(printInspectorSignName)})</div>
+          </div>
+          <div class="signature-col">
+            <div class="signature-img-wrap"></div>
+            <div>ลงชื่อ .................................................... หัวหน้างาน</div>
+            <div style="margin-top: 4px;">(....................................................)</div>
+          </div>
+        </div>
         <div class="ha-print-footer">
           <span>พิมพ์เอกสารเมื่อ: ${escapeHtml(new Date().toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }))}</span>
           <span>ผู้พิมพ์/ผู้ตรวจ: ${escapeHtml(rawPrintInspector)}</span>

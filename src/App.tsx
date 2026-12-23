@@ -185,6 +185,7 @@ export default function App() {
     recordWardSnapshot,
     removeWardMember,
     trashItems,
+    markTrashRestoredLocal,
     wardMembers,
     canAccessAdmin,
     personalScopeId,
@@ -507,6 +508,34 @@ export default function App() {
       emergencyWeekDates: typeof newDates === 'function' ? newDates(prev.emergencyWeekDates || {}) : newDates,
     }));
   };
+  const channelDataRef = useRef(channelData);
+  channelDataRef.current = channelData;
+  const handleWeekDatesChange = useCallback(
+    (category: 'drug' | 'bag' | 'cart', dates: Record<number, string>) => {
+      const channelId = resolveWardId(activeChannelId);
+      const prevData = channelDataRef.current;
+      const nextWeekDates = { ...(prevData.emergencyWeekDates || {}), [category]: dates };
+      channelDataRef.current = { ...prevData, emergencyWeekDates: nextWeekDates };
+      setStored(getChannelWeekDatesKey(activeChannelId), nextWeekDates);
+      if (channelId !== activeChannelId) {
+        setStored(getChannelWeekDatesKey(channelId), nextWeekDates);
+      }
+      updateChannelData((prev) => ({
+        emergencyWeekDates: { ...(prev.emergencyWeekDates || {}), [category]: dates },
+      }));
+      const nextDbPayload = {
+        lists: prevData.lists,
+        globalChecks: prevData.globalChecks || {},
+        emergencyWeekDates: nextWeekDates,
+        deletedItemIds: prevData.deletedItemIds || [],
+      };
+      setStored(getChannelDbKey(channelId), nextDbPayload);
+      void saveChannelDataToFirebase(channelId, nextDbPayload).catch((err) => {
+        console.warn('handleWeekDatesChange cloud sync error:', err);
+      });
+    },
+    [activeChannelId, updateChannelData]
+  );
 
   const [historyRecords, setHistoryRecords] = useState<InspectionHistoryRecord[]>([]);
   const { isLoadingData } = useChannelSync({
@@ -529,8 +558,11 @@ export default function App() {
   const [reportInitialWeekDates, setReportInitialWeekDates] = useState<Record<number, string> | undefined>(undefined);
   const [reportInitialRoundId, setReportInitialRoundId] = useState<string | undefined>(undefined);
 
-  // Confirmation for AI Bulk Clear Inventory
+  // Confirmation for Bulk Clear Inventory
   const [pendingClearCategory, setPendingClearCategory] = useState<string | null>(null);
+  const [clearCategoryConfirmText, setClearCategoryConfirmText] = useState<string>('');
+  const [isClearingCategory, setIsClearingCategory] = useState<boolean>(false);
+  const [pendingNewBarcode, setPendingNewBarcode] = useState<{ code: string; nonce: number } | null>(null);
 
   // Guest Mode Notice Banner & Firestore Quota Fallback Banner
   const [isGuestBannerVisible, setIsGuestBannerVisible] = useState<boolean>(true);
@@ -1656,6 +1688,9 @@ export default function App() {
         result: nextResult,
         weekVals: nextWeekVals,
       };
+      if (week === undefined && customValue !== undefined) {
+        updatedItemState.val = customValue;
+      }
       if (nextResult === '') {
         updatedItemState.val = '';
         updatedItemState.note = '';
@@ -1796,23 +1831,27 @@ export default function App() {
   const handleClearAllEquipmentChecks = useCallback(() => {
     guardWithPin('ล้างค่าการตรวจครุภัณฑ์ทั้งหมด', () => {
       const channelId = resolveWardId(activeChannelId);
+      let payloadToPersist: {
+        lists: Record<string, ListConfig>;
+        globalChecks: Record<string, Record<string, CheckItemState>>;
+        emergencyWeekDates: Record<string, Record<number, string>>;
+        deletedItemIds: string[];
+      } | null = null;
+
       setGlobalChecks((prev) => {
         const nextChecks: Record<string, Record<string, CheckItemState>> = {};
         if (prev.bag) nextChecks.bag = prev.bag;
         if (prev.cart) nextChecks.cart = prev.cart;
         if (prev.drug) nextChecks.drug = prev.drug;
         setStored(getChannelChecksKey(channelId), nextChecks);
-        updateChannelData((chPrev) => {
-          const nextPayload = {
-            lists: chPrev.lists,
-            globalChecks: nextChecks,
-            emergencyWeekDates: chPrev.emergencyWeekDates || {},
-            deletedItemIds: chPrev.deletedItemIds || [],
-          };
-          setStored(getChannelDbKey(channelId), nextPayload);
-          saveChannelDataToFirebase(channelId, nextPayload).catch(() => {});
-          return { globalChecks: nextChecks };
-        });
+        const chPrev = channelDataRef.current;
+        payloadToPersist = {
+          lists: chPrev.lists,
+          globalChecks: nextChecks,
+          emergencyWeekDates: chPrev.emergencyWeekDates || {},
+          deletedItemIds: chPrev.deletedItemIds || [],
+        };
+        setStored(getChannelDbKey(channelId), payloadToPersist);
         return nextChecks;
       });
 
@@ -1827,37 +1866,60 @@ export default function App() {
         details: { channelId },
         currentUser,
       });
-      triggerGameToast('ล้างค่าผลการตรวจครุภัณฑ์ทั้งหมดแล้ว');
+
+      if (payloadToPersist) {
+        void saveChannelDataToFirebase(channelId, payloadToPersist)
+          .then((ok) => {
+            if (ok) {
+              triggerGameToast('ล้างค่าผลการตรวจครุภัณฑ์ทั้งหมดแล้ว');
+            } else {
+              triggerGameToast('ล้างค่าในเครื่องแล้ว แต่ไม่สามารถซิงค์ขึ้นฐานข้อมูลได้');
+            }
+          })
+          .catch(() => {
+            triggerGameToast('ล้างค่าในเครื่องแล้ว แต่ไม่สามารถซิงค์ขึ้นฐานข้อมูลได้');
+          });
+      } else {
+        triggerGameToast('ล้างค่าผลการตรวจครุภัณฑ์ทั้งหมดแล้ว');
+      }
     });
-  }, [activeChannelId, currentUser, guardWithPin, setGlobalChecks, triggerGameToast, updateChannelData]);
+  }, [activeChannelId, currentUser, guardWithPin, setGlobalChecks, triggerGameToast]);
 
   // Inventory actions initialized via useInventoryActions below
 
-  // Update Note for Defective Item
+  // Update Note for Defective Item (strictly remarks, separate from EXP/PSI)
   const handleUpdateNote = (categoryOrRoomId: string, itemKey: string, note: string) => {
     setGlobalChecks((prev) => {
       const currentCategory = prev[categoryOrRoomId] || {};
       const existing = currentCategory[itemKey] || { result: '', weekVals: {} };
 
-      let updatedItem = { ...existing };
-
-      if (note.startsWith('EXP:')) {
-        updatedItem.exp = note.replace('EXP:', '');
-      } else if (note.startsWith('PSI:')) {
-        const psiVal = note.replace('PSI:', '');
-        updatedItem.val = psiVal;
-      } else {
-        updatedItem.note = note;
-      }
-
-      const updatedCategory = {
-        ...currentCategory,
-        [itemKey]: updatedItem,
-      };
-
+      const updatedItem = { ...existing, note };
       const updatedGlobal = {
         ...prev,
-        [categoryOrRoomId]: updatedCategory,
+        [categoryOrRoomId]: {
+          ...currentCategory,
+          [itemKey]: updatedItem,
+        },
+      };
+
+      setStored(getChannelChecksKey(activeChannelId), updatedGlobal);
+      return updatedGlobal;
+    });
+  };
+
+  // Dedicated EXP update handler (decoupled from note)
+  const handleUpdateExp = (categoryOrRoomId: string, itemKey: string, exp: string) => {
+    setGlobalChecks((prev) => {
+      const currentCategory = prev[categoryOrRoomId] || {};
+      const existing = currentCategory[itemKey] || { result: '', weekVals: {} };
+
+      const updatedItem = { ...existing, exp };
+      const updatedGlobal = {
+        ...prev,
+        [categoryOrRoomId]: {
+          ...currentCategory,
+          [itemKey]: updatedItem,
+        },
       };
 
       setStored(getChannelChecksKey(activeChannelId), updatedGlobal);
@@ -2262,6 +2324,11 @@ export default function App() {
       return updatedLists;
     });
 
+    // Keep globalChecks[type][itemId].exp in sync without overloading note
+    if (finalItem.exp !== undefined) {
+      handleUpdateExp(type, itemId, finalItem.exp);
+    }
+
     // 2. Upload any inline data:image/ photo to Firebase Storage first, then persist lightweight URL to Firestore & lists
     void (async () => {
       try {
@@ -2583,19 +2650,20 @@ export default function App() {
           normalizedDrugs.push(item);
         }
       }
-      const ok = await saveChannelBatchDrugsToFirebase(channelId, normalizedDrugs);
-      await saveChannelDataToFirebase(channelId, {
+      const batchOk = await saveChannelBatchDrugsToFirebase(channelId, normalizedDrugs);
+      const docOk = await saveChannelDataToFirebase(channelId, {
         lists,
         globalChecks,
         emergencyWeekDates,
         deletedItemIds: getDeletedItemIds(channelId),
-      }).catch(() => {});
+      }).catch(() => false);
+      const ok = Boolean(batchOk && docOk);
       if (ok) {
         triggerGameToast(`บันทึกคลังยาทั้งหมด (${normalizedDrugs.length} รายการ) เข้าฐานข้อมูลแล้ว`);
       } else {
         triggerGameToast('ไม่สามารถบันทึกคลังยาทั้งหมดได้ กรุณาลองใหม่');
       }
-      return Boolean(ok);
+      return ok;
     } catch (err) {
       console.warn('handleSaveAllDrugsToDb error:', err);
       triggerGameToast('เกิดข้อผิดพลาดในการบันทึกคลังยาทั้งหมด');
@@ -2621,21 +2689,23 @@ export default function App() {
           });
         });
       }
-      if (flatItems.length > 0) {
-        await saveChannelBatchEquipmentToFirebase(channelId, flatItems);
-      }
-      const ok = await saveChannelDataToFirebase(channelId, {
+      const batchOk =
+        flatItems.length > 0
+          ? await saveChannelBatchEquipmentToFirebase(channelId, flatItems)
+          : true;
+      const docOk = await saveChannelDataToFirebase(channelId, {
         lists,
         globalChecks,
         emergencyWeekDates,
         deletedItemIds: getDeletedItemIds(channelId),
-      });
+      }).catch(() => false);
+      const ok = Boolean(batchOk && docOk);
       if (ok) {
         triggerGameToast(`บันทึก${label}ทั้งหมด (${flatItems.length} รายการ) เข้าฐานข้อมูลแล้ว`);
       } else {
         triggerGameToast(`ไม่สามารถบันทึก${label}ทั้งหมดได้ กรุณาลองใหม่`);
       }
-      return Boolean(ok);
+      return ok;
     } catch (err) {
       console.warn('handleSaveAllChecklistToDb error:', err);
       triggerGameToast(`เกิดข้อผิดพลาดในการบันทึก${label}ทั้งหมด`);
@@ -2657,21 +2727,23 @@ export default function App() {
           });
         });
       });
-      if (flatEq.length > 0) {
-        await saveChannelBatchEquipmentToFirebase(channelId, flatEq);
-      }
-      const ok = await saveChannelDataToFirebase(channelId, {
+      const batchOk =
+        flatEq.length > 0
+          ? await saveChannelBatchEquipmentToFirebase(channelId, flatEq)
+          : true;
+      const docOk = await saveChannelDataToFirebase(channelId, {
         lists,
         globalChecks,
         emergencyWeekDates,
         deletedItemIds: getDeletedItemIds(channelId),
-      });
+      }).catch(() => false);
+      const ok = Boolean(batchOk && docOk);
       if (ok) {
         triggerGameToast(`บันทึกครุภัณฑ์ทั้งหมด (${flatEq.length} รายการ) เข้าฐานข้อมูลแล้ว`);
       } else {
         triggerGameToast('ไม่สามารถบันทึกครุภัณฑ์ทั้งหมดได้ กรุณาลองใหม่');
       }
-      return Boolean(ok);
+      return ok;
     } catch (err) {
       console.warn('handleSaveAllEquipmentToDb error:', err);
       triggerGameToast('เกิดข้อผิดพลาดในการบันทึกครุภัณฑ์ทั้งหมด');
@@ -2854,6 +2926,7 @@ export default function App() {
         const persistedTombstones = removeDeletedItemIds(channelId, tokens);
 
         let restoredId = String(trashItem.payload?.id || '');
+        let cloudSyncWarn = '';
 
         if (trashItem.targetType === 'drug') {
           const drugData: DrugItem = {
@@ -2882,8 +2955,9 @@ export default function App() {
             return nextDrugs;
           });
 
-          await persistClearedFlags({ drugsCleared: false }, channelId);
-          await saveChannelDrugItemToFirebase(channelId, drugData);
+          await persistClearedFlags({ drugsCleared: false }, channelId).catch(() => {});
+          const savedDrug = await saveChannelDrugItemToFirebase(channelId, drugData).catch(() => false);
+          if (!savedDrug) cloudSyncWarn = 'กู้คืนลงเครื่องแล้ว แต่ซิงค์รายการยาขึ้นคลาวด์ไม่สำเร็จ';
           updateChannelData((prev) => {
             const nextPayload = {
               lists: prev.lists,
@@ -2921,8 +2995,9 @@ export default function App() {
             return nextEq;
           });
 
-          await persistClearedFlags({ equipmentCleared: false }, channelId);
-          await saveChannelEquipmentItemToFirebase(channelId, roomItem);
+          await persistClearedFlags({ equipmentCleared: false }, channelId).catch(() => {});
+          const savedRoomEq = await saveChannelEquipmentItemToFirebase(channelId, roomItem).catch(() => null);
+          if (!savedRoomEq) cloudSyncWarn = 'กู้คืนลงเครื่องแล้ว แต่ซิงค์ครุภัณฑ์ขึ้นคลาวด์ไม่สำเร็จ';
           updateChannelData((prev) => {
             const nextPayload = {
               lists: prev.lists,
@@ -2959,8 +3034,9 @@ export default function App() {
 
           const clearPatch =
             catType === 'bag' ? { bagCleared: false } : { cartCleared: false };
-          await persistClearedFlags(clearPatch, channelId);
-          await saveChannelEquipmentItemToFirebase(channelId, eqItem);
+          await persistClearedFlags(clearPatch, channelId).catch(() => {});
+          const savedEq = await saveChannelEquipmentItemToFirebase(channelId, eqItem).catch(() => null);
+          if (!savedEq) cloudSyncWarn = 'กู้คืนลงเครื่องแล้ว แต่ซิงค์รายการขึ้นคลาวด์ไม่สำเร็จ';
 
           updateChannelData((prev) => {
             const defaultTitle = catType === 'bag' ? 'กระเป๋าฉุกเฉิน' : 'รถฉุกเฉิน';
@@ -2989,8 +3065,16 @@ export default function App() {
         }
 
         const operator = currentUser?.name || 'Admin';
+        if (trashItem.id) {
+          markTrashRestoredLocal(trashItem.id, operator, channelId);
+        }
         if (trashItem.id && trashItem.id.startsWith('trash_')) {
-          await markTrashRestoredInFirebase(channelId, trashItem.id, operator).catch(() => {});
+          const trashRes = await markTrashRestoredInFirebase(channelId, trashItem.id, operator).catch(() => ({
+            ok: false,
+          }));
+          if (!trashRes.ok && !cloudSyncWarn) {
+            cloudSyncWarn = 'กู้คืนรายการกลับเข้าคลังแล้ว (แต่ไม่สามารถอัปเดตสถานะถังขยะบนคลาวด์ได้ชั่วคราว)';
+          }
         }
         if (linkedAuditLogId) {
           await markAuditLogRestoredInFirebase(channelId, linkedAuditLogId, operator).catch(() => {});
@@ -3009,12 +3093,15 @@ export default function App() {
         });
 
         triggerGameToast(`กู้คืน "${trashItem.itemName}" สำเร็จ`);
-        return { ok: true, message: `กู้คืน "${trashItem.itemName}" กลับเข้าคลังเรียบร้อยแล้ว` };
+        return {
+          ok: true,
+          message: cloudSyncWarn || `กู้คืน "${trashItem.itemName}" กลับเข้าคลังเรียบร้อยแล้ว`,
+        };
       } catch (err: any) {
         return { ok: false, message: err?.message || 'ไม่สามารถกู้คืนรายการได้' };
       }
     },
-    [activeChannelId, currentUser, updateChannelData]
+    [activeChannelId, currentUser, markTrashRestoredLocal, updateChannelData]
   );
 
   // 📥 Import Validated JSON / Excel Backup from Admin Control Center
@@ -3084,10 +3171,12 @@ export default function App() {
           deletedItemIds: [],
         });
 
-        // Push to Firestore
-        if (nextDrugs.length > 0) {
-          await saveChannelBatchDrugsToFirebase(channelId, nextDrugs);
-        }
+        // Push to Firestore and verify every write succeeded
+        const drugsOk =
+          nextDrugs.length > 0
+            ? await saveChannelBatchDrugsToFirebase(channelId, nextDrugs).catch(() => false)
+            : await clearChannelDrugsInFirebase(channelId).catch(() => false);
+
         const flatEq: EquipmentItem[] = [];
         Object.entries(nextEquipment).forEach(([roomId, items]) => {
           (items || []).forEach((it) => {
@@ -3102,19 +3191,29 @@ export default function App() {
             });
           });
         });
-        if (flatEq.length > 0) {
-          await saveChannelBatchEquipmentToFirebase(channelId, flatEq);
-        }
-        await saveChannelDataToFirebase(channelId, nextDbPayload);
-        await persistClearedFlags(
+
+        const eqRoomEmpty = Object.values(nextEquipment).every((arr) => (arr || []).length === 0);
+        const eqOk =
+          flatEq.length > 0
+            ? await saveChannelBatchEquipmentToFirebase(channelId, flatEq).catch(() => false)
+            : eqRoomEmpty
+            ? await clearChannelEquipmentInFirebase(channelId, 'room').catch(() => false)
+            : true;
+
+        const docOk = await saveChannelDataToFirebase(channelId, nextDbPayload).catch(() => false);
+        const flagsOk = await persistClearedFlags(
           {
             drugsCleared: nextDrugs.length === 0,
-            equipmentCleared: Object.values(nextEquipment).every((arr) => (arr || []).length === 0),
+            equipmentCleared: eqRoomEmpty,
             bagCleared: false,
             cartCleared: false,
           },
           channelId
-        );
+        )
+          .then(() => true)
+          .catch(() => false);
+
+        const allCloudOk = Boolean(drugsOk && eqOk && docOk && flagsOk);
 
         void logAuditEvent({
           action: 'RESTORE',
@@ -3124,9 +3223,17 @@ export default function App() {
           category: 'สำรองและกู้คืนข้อมูล',
           oldValue: '-',
           newValue: `ยา ${nextDrugs.length} · ครุภัณฑ์ ${flatEq.length} รายการ`,
-          details: { channelId, drugs: nextDrugs.length, equipmentItems: flatEq.length },
+          details: { channelId, drugs: nextDrugs.length, equipmentItems: flatEq.length, allCloudOk },
           currentUser,
         });
+
+        if (!allCloudOk) {
+          triggerGameToast(`นำเข้าในเครื่องสำเร็จ แต่บางส่วนซิงค์ขึ้นฐานข้อมูลไม่สำเร็จ`);
+          return {
+            ok: false,
+            message: `นำเข้าข้อมูลในเครื่องแล้ว (ยา ${nextDrugs.length} รายการ, อุปกรณ์ ${flatEq.length} รายการ) แต่ไม่สามารถบันทึกขึ้นฐานข้อมูลครบทุกส่วน กรุณาลองใหม่`,
+          };
+        }
 
         triggerGameToast(`นำเข้าข้อมูลสำรองวอร์ด ${channelId} สำเร็จ`);
         return {
@@ -3239,7 +3346,7 @@ export default function App() {
       category: 'กระเป๋าฉุกเฉิน',
       oldValue: `ลบรายการเดิม ${res.deletedCount || 0} รายการ`,
       newValue: isOfflineFallback
-        ? `บันทึกข้อมูลมาตรฐาน ${expectedCount} รายการลง Offline Cache`
+        ? `บันทึกข้อมูลมาตรฐาน ${expectedCount} รายการลงหน่วยความจำในเครื่อง`
         : `เขียนทับข้อมูลจริง ${res.writtenCount} รายการ`,
       details: {
         channelId,
@@ -3252,7 +3359,7 @@ export default function App() {
 
     triggerGameToast(
       isOfflineFallback
-        ? 'รีเซ็ตกระเป๋าฉุกเฉิน 22 รายการลง Offline Cache ในเครื่องแล้ว'
+        ? 'รีเซ็ตกระเป๋าฉุกเฉิน 22 รายการลงหน่วยความจำในเครื่องแล้ว'
         : 'รีเซ็ตกระเป๋าฉุกเฉิน 22 รายการตรงตามตารางจริงแล้ว'
     );
     return {
@@ -3300,7 +3407,7 @@ export default function App() {
       await recordWardSnapshot(
         {
           id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          label: 'ก่อนโหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการ',
+          label: 'ก่อนโหลดข้อมูลมาตรฐานรถฉุกเฉิน 38 รายการ',
           createdAt: new Date().toISOString(),
           channelId,
           drugs: JSON.parse(JSON.stringify(drugs)),
@@ -3373,11 +3480,11 @@ export default function App() {
       action: 'RESTORE',
       targetCollection: 'cart',
       targetId: channelId,
-      itemName: 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการ',
+      itemName: 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 38 รายการ',
       category: 'รถฉุกเฉิน',
       oldValue: `ลบรายการเดิม ${res.deletedCount || 0} รายการ`,
       newValue: isOfflineFallback
-        ? `บันทึกข้อมูลมาตรฐาน ${expectedCount} รายการลง Offline Cache`
+        ? `บันทึกข้อมูลมาตรฐาน ${expectedCount} รายการลงหน่วยความจำในเครื่อง`
         : `บันทึกข้อมูลมาตรฐาน ${res.writtenCount} รายการ`,
       details: {
         channelId,
@@ -3390,8 +3497,8 @@ export default function App() {
 
     triggerGameToast(
       isOfflineFallback
-        ? 'โหลดข้อมูลรถฉุกเฉิน 44 รายการลง Offline Cache ในเครื่องแล้ว'
-        : 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 44 รายการลงฐานข้อมูลแล้ว'
+        ? 'โหลดข้อมูลรถฉุกเฉิน 38 รายการลงหน่วยความจำในเครื่องแล้ว'
+        : 'โหลดข้อมูลมาตรฐานรถฉุกเฉิน 38 รายการลงฐานข้อมูลแล้ว'
     );
     return {
       ok: true,
@@ -3560,7 +3667,7 @@ export default function App() {
         category: 'ครุภัณฑ์ห้องผ่าตัด',
         oldValue: `ลบรายการเดิม ${res.deletedCount || 0} รายการ`,
         newValue: isOfflineFallback
-          ? `บันทึกครุภัณฑ์ ${expectedCount} รายการลง Offline Cache`
+          ? `บันทึกครุภัณฑ์ ${expectedCount} รายการลงหน่วยความจำในเครื่อง`
           : `บันทึกครุภัณฑ์ ${res.writtenCount} รายการ`,
         details: {
           channelId,
@@ -3574,7 +3681,7 @@ export default function App() {
 
       triggerGameToast(
         isOfflineFallback
-          ? `โหลดครุภัณฑ์มาตรฐาน ${expectedCount} รายการลง Offline Cache ในเครื่องแล้ว`
+          ? `โหลดครุภัณฑ์มาตรฐาน ${expectedCount} รายการลงหน่วยความจำในเครื่องแล้ว`
           : `โหลดครุภัณฑ์มาตรฐาน ${res.writtenCount || expectedCount} รายการลงฐานข้อมูลแล้ว`
       );
       return {
@@ -3713,7 +3820,7 @@ export default function App() {
       category: 'คลังยาและสารน้ำ',
       oldValue: `ลบรายการเดิม ${res.deletedCount || 0} รายการ`,
       newValue: isOfflineFallback
-        ? `บันทึกคลังยา ${standardDrugs.length} รายการลง Offline Cache`
+        ? `บันทึกคลังยา ${standardDrugs.length} รายการลงหน่วยความจำในเครื่อง`
         : `บันทึกคลังยา ${res.writtenCount} รายการ`,
       details: {
         channelId,
@@ -3727,7 +3834,7 @@ export default function App() {
 
     triggerGameToast(
       isOfflineFallback
-        ? `โหลดคลังยามาตรฐาน ${standardDrugs.length} รายการลง Offline Cache ในเครื่องแล้ว`
+        ? `โหลดคลังยามาตรฐาน ${standardDrugs.length} รายการลงหน่วยความจำในเครื่องแล้ว`
         : `โหลดคลังยามาตรฐาน ${res.writtenCount || standardDrugs.length} รายการลงฐานข้อมูลแล้ว`
     );
     return {
@@ -3920,8 +4027,10 @@ export default function App() {
     return merged;
   }, [globalChecks]);
 
-  // Report Initial Category
+  // Report Initial Category & Drug Filters
   const [reportCategory, setReportCategory] = useState<'eq' | 'bag' | 'cart' | 'drug'>('eq');
+  const [reportDrugSubCategory, setReportDrugSubCategory] = useState<'all' | 'monthly' | 'quarterly' | 'adhoc'>('all');
+  const [reportDrugStockFilter, setReportDrugStockFilter] = useState<'all' | 'low' | 'expiring'>('all');
 
   // Format all equipment from all rooms for official report
   const formattedEqItems = useMemo<OfficialReportItemRow[]>(() => {
@@ -3939,7 +4048,9 @@ export default function App() {
         let res = 'ใช้งานได้';
         if (st && st.result) {
           if (st.result === 'ผิดปกติ') {
-            res = 'ใช้งานไม่ได้';
+            const isMissing =
+              st.val === 'ไม่พบ' || (!st.val && String(st.note || '').trim().startsWith('ไม่พบ'));
+            res = isMissing ? 'ไม่พบรายการ' : 'ใช้งานไม่ได้';
           } else if (st.result === 'ปกติ') {
             res = 'ใช้งานได้';
           }
@@ -4275,6 +4386,8 @@ export default function App() {
     emergencyWeekDates,
     setEmergencyWeekDates,
     setPendingClearCategory,
+    updateChannelData,
+    onToast: triggerGameToast,
     reRenderData,
   });
 
@@ -4683,6 +4796,15 @@ export default function App() {
     ]
   );
 
+  const drugsRefForQuickDelete = useRef(drugs);
+  drugsRefForQuickDelete.current = drugs;
+  const executeDrugsChangeRef = useRef(executeDrugsChange);
+  executeDrugsChangeRef.current = executeDrugsChange;
+  const executeDeleteRoomEquipmentRef = useRef(executeDeleteRoomEquipment);
+  executeDeleteRoomEquipmentRef.current = executeDeleteRoomEquipment;
+  const executeDeleteItemRef = useRef(executeDeleteItem);
+  executeDeleteItemRef.current = executeDeleteItem;
+
   const handleQuickDeleteMasterItem = useCallback(
     async (row: MasterDataRowEdit): Promise<{ ok: boolean; message?: string }> => {
       if (!canDelete) {
@@ -4690,19 +4812,19 @@ export default function App() {
       }
       try {
         if (row.categoryType === 'drugs') {
-          const nextDrugs = drugs.filter((d) => d.id !== row.itemId);
-          await executeDrugsChange(nextDrugs);
+          const nextDrugs = drugsRefForQuickDelete.current.filter((d) => d.id !== row.itemId);
+          await executeDrugsChangeRef.current(nextDrugs);
         } else if (row.categoryType === 'room') {
-          await executeDeleteRoomEquipment(row.groupOrRoom, row.itemId);
+          await executeDeleteRoomEquipmentRef.current(row.groupOrRoom, row.itemId);
         } else {
-          await executeDeleteItem(row.categoryType, row.itemId);
+          await executeDeleteItemRef.current(row.categoryType, row.itemId);
         }
         return { ok: true, message: `ย้าย "${row.name}" ไปถังขยะแล้ว` };
       } catch (err: any) {
         return { ok: false, message: err?.message || 'ไม่สามารถลบรายการได้' };
       }
     },
-    [canDelete, drugs]
+    [canDelete]
   );
 
     const isSavingReportRef = useRef<boolean>(false);
@@ -5239,14 +5361,14 @@ export default function App() {
       </div>
 
       {/* MAIN VIEW CONTENT CONTAINER (Native Document Scroll + overflow-x-clip so sticky sidebars & headers work cleanly across all viewports) */}
-      <main className="relative w-full max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-6 xl:px-8 py-4 lg:py-6 flex-1 overflow-x-clip pb-28 md:pb-32">
+      <main className="relative w-full max-w-[1920px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 py-4 lg:py-6 flex-1 overflow-x-clip pb-28 md:pb-32">
         {quotaStatus.quotaExceeded && (
           <div className="mb-4 rounded-2xl border border-amber-300 dark:border-amber-500/35 bg-amber-50/95 dark:bg-amber-950/40 px-4 py-3 text-xs sm:text-sm text-amber-900 dark:text-amber-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="flex items-start gap-2.5 min-w-0">
               <AlertTriangle className="w-4 h-4 sm:w-5 sm:h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <p className="font-bold">
-                  โควตาการเขียนข้อมูล Cloud Firestore ประจำวันเต็มชั่วคราว — ระบบสลับมาบันทึกใน Offline Cache ในเครื่องให้อัตโนมัติแล้ว
+                  โควตาการเขียนข้อมูล Cloud Firestore ประจำวันเต็มชั่วคราว — ระบบสลับมาบันทึกในหน่วยความจำในเครื่องให้อัตโนมัติแล้ว
                 </p>
                 <p className="text-xs sm:text-[13px] opacity-90 mt-0.5">
                   ข้อมูลทั้งหมดที่คุณแก้ไขยังคงปลอดภัยในเครื่อง และโควตาฟรีจะรีเซ็ตอัตโนมัติเวลา 15:00 น. (เวลาไทย)
@@ -5287,7 +5409,7 @@ export default function App() {
           const isCompactHeader = !isTopHeaderVisible;
           return (
             <div
-              className={`sticky top-0 z-40 flex items-center justify-between flex-wrap xl:flex-nowrap bg-white/95 dark:bg-[#131314]/95 backdrop-blur-md -mx-4 sm:-mx-6 xl:-mx-8 px-4 sm:px-6 xl:px-8 border-b border-slate-200/70 dark:border-white/[0.07] transition-[padding,gap,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
+              className={`sticky top-0 z-40 flex items-center justify-between flex-wrap xl:flex-nowrap bg-white/95 dark:bg-[#131314]/95 backdrop-blur-md -mx-4 sm:-mx-6 lg:-mx-8 xl:-mx-10 2xl:-mx-12 px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 border-b border-slate-200/70 dark:border-white/[0.07] transition-[padding,gap,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transform-gpu ${
                 isCompactHeader
                   ? 'py-1.5 gap-1.5 mb-3 xl:py-2.5 xl:gap-2.5 xl:mb-4'
                   : 'py-2.5 gap-2.5 mb-4'
@@ -5323,7 +5445,7 @@ export default function App() {
                   {/* Collapsible Search Row on Mobile Scroll Down (always visible on xl+ single-row bar) */}
                   <div
                     data-open={isTopHeaderVisible ? 'true' : 'false'}
-                    className="order-4 w-full xl:order-3 xl:flex-1 xl:min-w-[200px] xl:max-w-[300px] collapsible-grid xl:!grid-rows-[1fr] xl:!opacity-100 xl:!transform-none"
+                    className="order-4 w-full xl:order-3 xl:flex-1 xl:min-w-[220px] xl:max-w-[360px] 2xl:max-w-[460px] collapsible-grid xl:!grid-rows-[1fr] xl:!opacity-100 xl:!transform-none"
                   >
                     <div className="collapsible-inner">
                       <div className="flex items-center gap-1.5 min-w-0">
@@ -5445,8 +5567,7 @@ export default function App() {
                   setAdminCenterInitialTab('backup');
                   setIsAdminCenterOpen(true);
                 } else {
-                  setDrawerView('main');
-                  setIsDrawerOpen(true);
+                  triggerGameToast('ยังไม่ได้ตั้งค่าลิงก์ Google Sheets กรุณาติดต่อผู้ดูแลระบบ');
                 }
               }}
               sheetUrl={sheetUrl}
@@ -5471,8 +5592,10 @@ export default function App() {
               apiUrl={apiUrl}
               drugs={drugs}
               onDrugsChange={handleDrugsChange}
-              onOpenPreview={() => {
+              onOpenPreview={(subCategory, stockFilter) => {
                 setReportCategory('drug');
+                setReportDrugSubCategory(subCategory || 'all');
+                setReportDrugStockFilter(stockFilter || 'all');
                 setReportInitialWeekDates(emergencyWeekDates.drug);
                 setIsOfficialReportOpen(true);
               }}
@@ -5487,19 +5610,14 @@ export default function App() {
               }
               onUpdateNote={(itemKey, note) => handleUpdateNote('drug', itemKey, note)}
               weekDates={emergencyWeekDates.drug}
-              onWeekDatesChange={(dates) => {
-                setEmergencyWeekDates((prev) => {
-                  const updated = { ...prev, drug: dates };
-                  setStored(getChannelWeekDatesKey(activeChannelId), updated);
-                  return updated;
-                });
-              }}
+              onWeekDatesChange={(dates) => handleWeekDatesChange('drug', dates)}
               onClearWeekChecks={(week) => handleClearEmergencyWeek('drug', week)}
               onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('drug', week, itemTargets)}
               onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
               onZoomImage={(imgUrl) => setZoomedImgUrl(imgUrl)}
               onSaveItemToDb={handleSaveSingleDrugToDb}
               onSaveAllToDb={handleSaveAllDrugsToDb}
+              prefillNewBarcode={pendingNewBarcode}
               filterHost={subViewFilterHost}
               actionsHost={subViewActionsHost}
             />
@@ -5519,6 +5637,7 @@ export default function App() {
                 handleToggleCheck('bag', itemKey, result, itemName, week, isMass, custom)
               }
               onUpdateNote={(itemKey, note) => handleUpdateNote('bag', itemKey, note)}
+              onUpdateExp={(itemKey, exp) => handleUpdateExp('bag', itemKey, exp)}
               onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
               onZoomImage={(imgUrl) => setZoomedImgUrl(imgUrl)}
               onBack={handleUiBackToHome}
@@ -5526,18 +5645,21 @@ export default function App() {
               onDeleteItem={handleDeleteItem}
               onEditItem={(item) => handleEditItem('bag', item)}
               weekDates={emergencyWeekDates.bag}
-              onWeekDatesChange={(dates) => {
-                setEmergencyWeekDates((prev) => {
-                  const updated = { ...prev, bag: dates };
-                  setStored(getChannelWeekDatesKey(activeChannelId), updated);
-                  return updated;
-                });
-              }}
+              onWeekDatesChange={(dates) => handleWeekDatesChange('bag', dates)}
               onSaveByWeek={(week, dates) => handleSaveEmergencyAndPreview('bag', week, dates)}
               onClearWeekChecks={(week) => handleClearEmergencyWeek('bag', week)}
               onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('bag', week, itemTargets)}
               isSavingReport={isSavingReport}
-              onClearAll={handleClearInventory}
+              onClearAll={(targetType, skipConfirm) => {
+                if (skipConfirm) {
+                  return new Promise<void>((resolve) => {
+                    guardWithPin('ล้างข้อมูลกระเป๋าฉุกเฉินทั้งหมด', () => {
+                      void executeClearInventory(targetType).finally(resolve);
+                    });
+                  });
+                }
+                return handleClearInventory(targetType, false);
+              }}
               onResetBagToStandard22={canEditStructure ? handleResetBagToStandard22 : undefined}
               canDelete={canDelete}
               canEditStructure={canEditStructure}
@@ -5566,6 +5688,7 @@ export default function App() {
                 handleToggleCheck('cart', itemKey, result, itemName, week, isMass, custom)
               }
               onUpdateNote={(itemKey, note) => handleUpdateNote('cart', itemKey, note)}
+              onUpdateExp={(itemKey, exp) => handleUpdateExp('cart', itemKey, exp)}
               onOpenBarcodeScan={() => setIsBarcodeScannerOpen(true)}
               onZoomImage={(imgUrl) => setZoomedImgUrl(imgUrl)}
               onBack={handleUiBackToHome}
@@ -5573,18 +5696,21 @@ export default function App() {
               onDeleteItem={handleDeleteItem}
               onEditItem={(item) => handleEditItem('cart', item)}
               weekDates={emergencyWeekDates.cart}
-              onWeekDatesChange={(dates) => {
-                setEmergencyWeekDates((prev) => {
-                  const updated = { ...prev, cart: dates };
-                  setStored(getChannelWeekDatesKey(activeChannelId), updated);
-                  return updated;
-                });
-              }}
+              onWeekDatesChange={(dates) => handleWeekDatesChange('cart', dates)}
               onSaveByWeek={(week, dates) => handleSaveEmergencyAndPreview('cart', week, dates)}
               onClearWeekChecks={(week) => handleClearEmergencyWeek('cart', week)}
               onPassAllWeekChecks={(week, itemTargets) => handlePassAllEmergencyWeek('cart', week, itemTargets)}
               isSavingReport={isSavingReport}
-              onClearAll={handleClearInventory}
+              onClearAll={(targetType, skipConfirm) => {
+                if (skipConfirm) {
+                  return new Promise<void>((resolve) => {
+                    guardWithPin('ล้างข้อมูลรถฉุกเฉินทั้งหมด', () => {
+                      void executeClearInventory(targetType).finally(resolve);
+                    });
+                  });
+                }
+                return handleClearInventory(targetType, false);
+              }}
               onResetCartToStandard44={handleResetCartToStandard44}
               canDelete={canDelete}
               canEditStructure={canEditStructure}
@@ -5862,14 +5988,18 @@ export default function App() {
                     onClick={(e) => {
                       e.stopPropagation();
                       setIsDrawerOpen(false);
-                      if (sheetUrl?.trim()) {
-                        window.open(sheetUrl.trim(), '_blank', 'noopener,noreferrer');
+                      const safeSheetUrl = sheetUrl?.trim() || '';
+                      if (safeSheetUrl && /^https?:\/\//i.test(safeSheetUrl)) {
+                        const opened = window.open(safeSheetUrl, '_blank', 'noopener,noreferrer');
+                        if (!opened) {
+                          navigator.clipboard?.writeText(safeSheetUrl).catch(() => {});
+                          triggerGameToast('คัดลอกลิงก์ Google Sheets แล้ว (เบราว์เซอร์บล็อกหน้าต่างใหม่)');
+                        }
                       } else if (canAccessAdmin) {
                         setAdminCenterInitialTab('backup');
                         setIsAdminCenterOpen(true);
                       } else {
-                        setDrawerView('main');
-                        setIsDrawerOpen(true);
+                        triggerGameToast('ยังไม่ได้ตั้งค่าลิงก์ Google Sheets กรุณาติดต่อผู้ดูแลระบบ');
                       }
                     }}
                     className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl text-sm font-semibold transition-[transform,background-color,color] duration-150 cursor-pointer active:scale-[0.985] bg-gradient-to-b from-neutral-50 to-neutral-100/90 hover:from-neutral-100 hover:to-neutral-200/80 text-neutral-900 dark:from-[#1E1F22] dark:to-[#18191B] dark:hover:from-[#25272B] dark:hover:to-[#1E1F22] dark:text-[#E3E3E3] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
@@ -6446,8 +6576,12 @@ export default function App() {
             setReportInitialWeek(undefined);
             setReportInitialWeekDates(undefined);
             setReportInitialRoundId(undefined);
+            setReportDrugSubCategory('all');
+            setReportDrugStockFilter('all');
           }}
           initialCategory={reportCategory}
+          initialDrugSubCategory={reportDrugSubCategory}
+          initialDrugStockFilter={reportDrugStockFilter}
           initialRoundId={reportInitialRoundId}
           initialWeek={reportInitialWeek}
           initialWeekDates={reportInitialWeekDates}
@@ -6530,43 +6664,79 @@ export default function App() {
       )}
 
       {/* ⚠️ Bulk Clear Inventory Confirmation Modal */}
-      {pendingClearCategory && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 animate-in fade-in duration-150">
-          <div className="w-full max-w-md bg-white dark:bg-[#1E2024] rounded-3xl p-6 pb-7 shadow-2xl border border-rose-500/30 space-y-4">
-            <div className="flex items-center gap-3 text-rose-500">
-              <div className="p-3 rounded-2xl bg-rose-500/10">
-                <AlertTriangle className="w-6 h-6" />
+      {pendingClearCategory && (() => {
+        const q = pendingClearCategory.toLowerCase();
+        const displayCategoryName =
+          q === 'cart' || q.includes('รถ')
+            ? 'รถฉุกเฉิน'
+            : q === 'bag' || q.includes('เป๋า') || q.includes('กระเป๋า')
+            ? 'กระเป๋าฉุกเฉิน'
+            : q.includes('drug') || q.includes('ยา')
+            ? 'คลังยาและสารน้ำ'
+            : q.includes('equipment') || q.includes('ครุ')
+            ? 'ครุภัณฑ์ห้องผ่าตัด'
+            : pendingClearCategory;
+        return (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 animate-in fade-in duration-150">
+            <div className="w-full max-w-md bg-white dark:bg-[#1E2024] rounded-3xl p-6 pb-7 shadow-2xl border border-rose-500/30 space-y-4">
+              <div className="flex items-center gap-3 text-rose-500">
+                <div className="p-3 rounded-2xl bg-rose-500/10">
+                  <AlertTriangle className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">ยืนยันการล้างข้อมูลยกชุด</h3>
+                  <p className="text-xs text-rose-500 font-semibold">การกระทำนี้จะลบข้อมูลและไม่สามารถย้อนกลับได้</p>
+                </div>
               </div>
-              <div>
-                <h3 className="text-lg font-bold text-slate-900 dark:text-white">ยืนยันการล้างข้อมูลยกชุด</h3>
-                <p className="text-xs text-rose-500 font-semibold">การกระทำนี้จะลบข้อมูลและไม่สามารถย้อนกลับได้</p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                คุณต้องการล้างรายการทั้งหมดในหมวด <span className="font-bold text-rose-600 dark:text-rose-400">"{displayCategoryName}"</span> หรือไม่? ข้อมูลจะถูกลบและบันทึกในประวัติการแก้ไข
+              </p>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400">
+                  พิมพ์คำว่า <span className="font-bold text-rose-600 dark:text-rose-400">ลบทั้งหมด</span> เพื่อยืนยัน
+                </label>
+                <input
+                  type="text"
+                  value={clearCategoryConfirmText}
+                  onChange={(e) => setClearCategoryConfirmText(e.target.value)}
+                  placeholder="ลบทั้งหมด"
+                  disabled={isClearingCategory}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-rose-500 disabled:opacity-50"
+                />
               </div>
-            </div>
-            <p className="text-sm text-slate-600 dark:text-slate-300">
-              คุณต้องการล้างรายการทั้งหมดในหมวด <span className="font-bold text-rose-600 dark:text-rose-400">"{pendingClearCategory}"</span> หรือไม่? ข้อมูลจะถูกลบและบันทึกใน Audit Log
-            </p>
-            <div className="flex gap-3 pt-2">
-              <button
-                onClick={() => setPendingClearCategory(null)}
-                className="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-              >
-                ยกเลิก
-              </button>
-              <button
-                onClick={() => {
-                  const targetCat = pendingClearCategory;
-                  guardWithPin(`ล้างข้อมูลหมวด "${targetCat}"`, () => {
-                    void executeClearInventory(targetCat);
-                  });
-                }}
-                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold transition-colors shadow-lg shadow-rose-600/30 cursor-pointer"
-              >
-                ยืนยันการลบ
-              </button>
+              <div className="flex gap-3 pt-2">
+                <button
+                  disabled={isClearingCategory}
+                  onClick={() => {
+                    setClearCategoryConfirmText('');
+                    setPendingClearCategory(null);
+                  }}
+                  className="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  disabled={clearCategoryConfirmText.trim() !== 'ลบทั้งหมด' || isClearingCategory}
+                  onClick={() => {
+                    if (clearCategoryConfirmText.trim() !== 'ลบทั้งหมด' || isClearingCategory) return;
+                    const targetCat = pendingClearCategory;
+                    setClearCategoryConfirmText('');
+                    guardWithPin(`ล้างข้อมูลหมวด "${displayCategoryName}"`, () => {
+                      setIsClearingCategory(true);
+                      void executeClearInventory(targetCat).finally(() => {
+                        setIsClearingCategory(false);
+                      });
+                    });
+                  }}
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold transition-colors shadow-lg shadow-rose-600/30 cursor-pointer"
+                >
+                  {isClearingCategory ? 'กำลังลบ...' : 'ยืนยันการลบ'}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 📱 Barcode Quick Action Sheet Modal */}
       {scannedItemResult && (
@@ -6612,10 +6782,10 @@ export default function App() {
                 <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-[#141416] border border-neutral-200/80 dark:border-white/[0.07]">
                   <div className="flex items-center gap-2 mb-1.5">
                     <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-neutral-200/70 text-neutral-800 dark:bg-[#25262A] dark:text-[#E3E3E3]">
-                      {scannedItemResult.type === 'drug' && '💊 คลังยาและสารน้ำ'}
-                      {scannedItemResult.type === 'equipment' && `🩺 ครุภัณฑ์ประจำห้อง (${scannedItemResult.roomId?.toUpperCase()})`}
-                      {scannedItemResult.type === 'bag' && '🎒 กระเป๋าฉุกเฉิน'}
-                      {scannedItemResult.type === 'cart' && '🛒 รถฉุกเฉิน'}
+                      {scannedItemResult.type === 'drug' && 'คลังยาและสารน้ำ'}
+                      {scannedItemResult.type === 'equipment' && `ครุภัณฑ์ประจำห้อง (${scannedItemResult.roomId?.toUpperCase()})`}
+                      {scannedItemResult.type === 'bag' && 'กระเป๋าฉุกเฉิน'}
+                      {scannedItemResult.type === 'cart' && 'รถฉุกเฉิน'}
                     </span>
                     {scannedItemResult.groupName && (
                       <span className="text-xs text-neutral-500 dark:text-[#A3A8AE]">
@@ -6754,21 +6924,25 @@ export default function App() {
                 <div className="flex flex-col sm:flex-row gap-2 pt-2">
                   <button
                     onClick={() => {
+                      const code = scannedItemResult.code;
                       setScannedItemResult(null);
+                      setPendingNewBarcode({ code, nonce: Date.now() });
                       changeView('drug_check');
                     }}
-                    className="flex-1 py-3 px-4 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-bold text-xs transition cursor-pointer"
+                    className="flex-1 py-3 px-4 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                   >
-                    ➕ เพิ่มเข้าคลังยาใหม่
+                    <Plus className="w-4 h-4 shrink-0" />
+                    <span>เพิ่มรายการใหม่ด้วยรหัสนี้</span>
                   </button>
                   <button
                     onClick={() => {
                       setScannedItemResult(null);
                       setIsBarcodeScannerOpen(true);
                     }}
-                    className="flex-1 py-3 px-4 rounded-xl bg-neutral-200 dark:bg-[#1C1D1F] hover:bg-neutral-300 dark:hover:bg-[#25262A] dark:border dark:border-white/[0.08] text-neutral-800 dark:text-[#C4C7C5] font-bold text-xs transition cursor-pointer"
+                    className="flex-1 py-3 px-4 rounded-xl bg-neutral-200 dark:bg-[#1C1D1F] hover:bg-neutral-300 dark:hover:bg-[#25262A] dark:border dark:border-white/[0.08] text-neutral-800 dark:text-[#C4C7C5] font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                   >
-                    🔄 ลองสแกนใหม่
+                    <RefreshCw className="w-4 h-4 shrink-0" />
+                    <span>ลองสแกนใหม่</span>
                   </button>
                 </div>
               </div>
@@ -6784,8 +6958,15 @@ export default function App() {
         alerts={expiryAlerts}
         onSelectAlert={(alert) => {
           setIsNotificationOpen(false);
+          const catStr = String(alert.category || '');
           const targetView =
-            alert.category === 'bag' ? 'bag_check' : 'cart_check';
+            catStr === 'bag'
+              ? 'bag_check'
+              : catStr === 'cart'
+              ? 'cart_check'
+              : catStr === 'drug'
+              ? 'drug_check'
+              : 'room_check';
           setPendingFocusAlertItem({
             category: alert.category,
             itemKey: alert.item.id || alert.item.name,
@@ -6797,7 +6978,16 @@ export default function App() {
         }}
         onNavigateToCategory={(cat) => {
           setIsNotificationOpen(false);
-          changeView(cat === 'bag' ? 'bag_check' : 'cart_check');
+          const catStr = String(cat || '');
+          changeView(
+            catStr === 'bag'
+              ? 'bag_check'
+              : catStr === 'cart'
+              ? 'cart_check'
+              : catStr === 'drug'
+              ? 'drug_check'
+              : 'room_check'
+          );
         }}
         onMarkAllAsRead={handleMarkAllAsRead}
         onOpenReport={() => {
@@ -6877,6 +7067,8 @@ export default function App() {
         apiUrl={apiUrl}
         sheetUrl={sheetUrl}
         theme={theme}
+        onToggleTheme={toggleTheme}
+        expiryAlertDays={wardAppRules.expiryAlertDays || 90}
         onUpdateAvatar={(newAvatar) => {
           if (!currentUser) return;
           const targetUid =

@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Check,
-  CheckCheck,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -30,7 +29,7 @@ import {
   User,
 } from '../types';
 import { INITIAL_DRUGS_DATA } from '../constants/initialDrugs';
-import { recomputeDrugFromLots, sanitizeItemName } from '../utils/itemUtils';
+import { deductDrugLotsFEFO, recomputeDrugFromLots, sanitizeItemName } from '../utils/itemUtils';
 import { isValidInventoryItem } from '../utils/inventoryStats';
 import {
   diffDaysFromBangkokToday,
@@ -39,21 +38,12 @@ import {
   isCurrentYearExpBangkok,
   normalizeExpDateToIso,
 } from '../utils/dateUtils';
-import { getWednesdaysInfoForMonth } from '../utils/wednesdayUtils';
 import { DrugItemCard } from './ItemCard';
 import { MinimalExpiryDatePicker, formatDisplayDmy } from './MinimalExpiryDatePicker';
 import { ItemContextMenu } from './ItemContextMenu';
 import { useHistoryLayer } from '../hooks/useNavigationHistory';
 import { compressImageForFirestore } from '../utils/helpers';
 import { generateSafeId } from '../utils/safeUtils';
-
-function getDeviceTodayDateStr(): string {
-  const d = new Date();
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
 
 const CANONICAL_DRUG_ORDER = new Map<string, number>(
   INITIAL_DRUGS_DATA.map((d, idx) => [d.id, idx])
@@ -64,7 +54,7 @@ interface DrugInventoryViewProps {
   onBack: () => void;
   sheetUrl?: string;
   apiUrl?: string;
-  onOpenPreview?: (category: DrugCategory) => void;
+  onOpenPreview?: (category: DrugCategory | 'all', stockFilter?: 'all' | 'low' | 'expiring') => void;
   drugs?: DrugItem[];
   onDrugsChange?: (drugs: DrugItem[]) => void;
   onCelebrate?: () => void;
@@ -88,6 +78,7 @@ interface DrugInventoryViewProps {
   onClearWeekChecks?: (week: number) => void;
   onPassAllWeekChecks?: (week: number, itemTargets: Array<{ itemKey: string; passVal: string }>) => void;
   onOpenBarcodeScan?: () => void;
+  prefillNewBarcode?: { code: string; nonce: number } | null;
   onZoomImage?: (imgUrl: string) => void;
   onSaveItemToDb?: (item: DrugItem) => Promise<boolean>;
   onSaveAllToDb?: () => Promise<boolean>;
@@ -102,7 +93,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
   onOpenPreview,
   drugs: externalDrugs,
   onDrugsChange,
-  onCelebrate,
+  onCelebrate: _onCelebrate,
   canDelete = true,
   canEditStructure = true,
   expiryAlertDays = 90,
@@ -110,20 +101,27 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
   onSearchQueryChange,
   checks: externalChecks,
   onToggleCheck: externalOnToggleCheck,
-  weekDates: externalWeekDates,
-  onWeekDatesChange: externalOnWeekDatesChange,
-  onClearWeekChecks,
-  onPassAllWeekChecks,
+  weekDates: _weekDates,
+  onWeekDatesChange: _onWeekDatesChange,
+  onClearWeekChecks: _onClearWeekChecks,
+  onPassAllWeekChecks: _onPassAllWeekChecks,
   onOpenBarcodeScan,
+  prefillNewBarcode,
   onZoomImage,
-  onSaveItemToDb,
+  onSaveItemToDb: _onSaveItemToDb,
   onSaveAllToDb,
   filterHost: _filterHost,
   actionsHost,
 }) => {
   void _filterHost;
+  void _onCelebrate;
+  void _weekDates;
+  void _onWeekDatesChange;
+  void _onClearWeekChecks;
+  void _onPassAllWeekChecks;
+  void _onSaveItemToDb;
 
-  // Unified single-bar dropdown filter: All | Monthly | High Risk (3m) | Emergency (adhoc) | Low Stock | Expiring | Expired
+  // Unified single-bar dropdown filter
   type UnifiedDrugFilter = 'all' | 'low' | 'expiring' | 'expired' | 'quarterly' | 'adhoc' | 'monthly';
   const [drugFilter, setDrugFilter] = useState<UnifiedDrugFilter>('all');
   const activeTab: DrugCategory =
@@ -131,36 +129,6 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
   const [isOverflowOpen, setIsOverflowOpen] = useState(false);
   const [isSavingAllToDb, setIsSavingAllToDb] = useState(false);
   const overflowRef = useRef<HTMLDivElement>(null);
-
-  // Dynamic Wednesdays Per Current Month (4 or 5 weeks) matching EmergencyChecklistView
-  const wedInfo = useMemo(() => getWednesdaysInfoForMonth(new Date()), []);
-  const totalWeeksInMonth = wedInfo.totalWednesdays;
-  const availableWeeks = wedInfo.weeks;
-  const [selectedWeek, setSelectedWeek] = useState<number>(1);
-
-  useEffect(() => {
-    if (selectedWeek > totalWeeksInMonth) {
-      setSelectedWeek(totalWeeksInMonth);
-    }
-  }, [totalWeeksInMonth, selectedWeek]);
-
-  // Fallback local weekDates / checks if rendered standalone without App props
-  const [internalWeekDates, setInternalWeekDates] = useState<Record<number, string>>({});
-  const weekDates = externalWeekDates ?? internalWeekDates;
-  const onWeekDatesChange = externalOnWeekDatesChange ?? setInternalWeekDates;
-
-  const effectiveWeekDates = useMemo(() => {
-    const todayStr = getDeviceTodayDateStr();
-    const next: Record<number, string> = { ...(weekDates || {}) };
-    if (!next[selectedWeek] || !next[selectedWeek].trim()) {
-      next[selectedWeek] = todayStr;
-    }
-    return next;
-  }, [selectedWeek, weekDates]);
-
-  const handleDateChange = (wk: number, dateVal: string) => {
-    onWeekDatesChange({ ...effectiveWeekDates, [wk]: dateVal });
-  };
 
   const [internalChecks, setInternalChecks] = useState<Record<string, CheckItemState>>({});
   const checks = externalChecks ?? internalChecks;
@@ -178,29 +146,15 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
         externalOnToggleCheck(itemKey, result, itemName, week, isMassAction, customValue);
         return;
       }
-      const wk = week ?? selectedWeek;
       setInternalChecks((prev) => {
         const existing = prev[itemKey] || { result: '', weekVals: {} };
-        const nextWeekVals = { ...(existing.weekVals || {}) };
-        if (result === '' || (isMassAction && customValue === '')) {
-          delete nextWeekVals[wk];
-        } else {
-          nextWeekVals[wk] = customValue ?? (result === 'ปกติ' ? '1' : '0');
-        }
-        const remainingVals = Object.values(nextWeekVals).filter((v) => String(v || '').trim() !== '');
-        const nextResult: 'ปกติ' | 'ผิดปกติ' | '' =
-          remainingVals.length === 0
-            ? ''
-            : remainingVals.some((v) => v === '0' || v === '✗')
-            ? 'ผิดปกติ'
-            : 'ปกติ';
         return {
           ...prev,
-          [itemKey]: { ...existing, result: nextResult, weekVals: nextWeekVals },
+          [itemKey]: { ...existing, result },
         };
       });
     },
-    [externalOnToggleCheck, selectedWeek]
+    [externalOnToggleCheck]
   );
 
   // Internal drug state fallback (strict Fixed Stable Order independent of check status or Firestore doc snapshot order)
@@ -246,9 +200,11 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
   const [detailItem, setDetailItem] = useState<DrugItem | null>(null);
   const [selectedDrugId, setSelectedDrugId] = useState<string | null>(null);
   const [hoveredDrugId, setHoveredDrugId] = useState<string | null>(null);
-  const [previewMode, setPreviewMode] = useState<'hover' | 'click'>('hover');
+  const [previewMode, setPreviewMode] = useState<'hover' | 'click'>('click');
   const [isInspectorEditing, setIsInspectorEditing] = useState<boolean>(false);
   const [showInspDetails, setShowInspDetails] = useState<boolean>(false);
+  const [showInspRefCodes, setShowInspRefCodes] = useState<boolean>(false);
+  const [showFormRefCodes, setShowFormRefCodes] = useState<boolean>(false);
   const hoverTimerRef = useRef<number | null>(null);
   const [editingExpDrugId, setEditingExpDrugId] = useState<string | null>(null);
   const [openItemMenuId, setOpenItemMenuId] = useState<string | null>(null);
@@ -260,7 +216,8 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
   const [editingDrug, setEditingDrug] = useState<DrugItem | null>(null);
   const [itemToDelete, setItemToDelete] = useState<DrugItem | null>(null);
   const [contextMenuState, setContextMenuState] = useState<{ x: number; y: number; item: DrugItem } | null>(null);
-  const [pendingBulkAction, setPendingBulkAction] = useState<null | 'clear_all' | 'clear_checks' | 'pass_5_weeks' | 'pass_all_week' | 'uncheck_all_week'>(null);
+  const [pendingBulkAction, setPendingBulkAction] = useState<null | 'clear_all' | 'clear_defects'>(null);
+  const [clearAllConfirmText, setClearAllConfirmText] = useState('');
   const [formError, setFormError] = useState<string>('');
 
   // Form State for Add / Edit
@@ -268,7 +225,6 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
   const [formCategory, setFormCategory] = useState<DrugCategory>('monthly');
   const [formRemaining, setFormRemaining] = useState<number>(10);
   const [formMinStock, setFormMinStock] = useState<number>(5);
-  const [formBatchRequest, setFormBatchRequest] = useState('10');
   const [formUnit, setFormUnit] = useState('amp');
   const [formReceivedDate, setFormReceivedDate] = useState('');
   const [formReceivedQty, setFormReceivedQty] = useState<number>(0);
@@ -291,8 +247,9 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
   const [inspName, setInspName] = useState('');
   const [inspCategory, setInspCategory] = useState<DrugCategory>('monthly');
   const [inspRemaining, setInspRemaining] = useState<number>(0);
+  const [inspReceivedDate, setInspReceivedDate] = useState('');
+  const [inspReceivedQty, setInspReceivedQty] = useState<number>(0);
   const [inspMinStock, setInspMinStock] = useState<number>(0);
-  const [inspBatchRequest, setInspBatchRequest] = useState('10');
   const [inspUnit, setInspUnit] = useState('amp');
   const [inspExpDate, setInspExpDate] = useState('');
   const [inspSpec, setInspSpec] = useState('');
@@ -399,22 +356,27 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
     id: 'drug-confirm-clear',
     isOpen: Boolean(pendingBulkAction),
     priority: 1,
-    onClose: () => setPendingBulkAction(null),
+    onClose: () => {
+      setPendingBulkAction(null);
+      setClearAllConfirmText('');
+    },
   });
 
   // Toast Feedback state with cancellable timer and optional Undo callback
   const [toastMsg, setToastMsg] = useState('');
+  const [toastVariant, setToastVariant] = useState<'ok' | 'warn'>('ok');
   const [toastUndoAction, setToastUndoAction] = useState<(() => void) | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string, onUndo?: () => void) => {
+  const showToast = useCallback((msg: string, onUndo?: () => void, variant: 'ok' | 'warn' = 'ok') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToastMsg(msg);
+    setToastVariant(variant);
     setToastUndoAction(() => onUndo || null);
     toastTimerRef.current = setTimeout(() => {
       setToastMsg('');
       setToastUndoAction(null);
       toastTimerRef.current = null;
-    }, onUndo ? 5000 : 3500);
+    }, onUndo || variant === 'warn' ? 5000 : 3500);
   }, []);
   useEffect(() => {
     return () => {
@@ -434,35 +396,33 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
     [onDrugsChange]
   );
 
-  // Per-week inspection status helper (matches EmergencyChecklistView)
-  const getDrugWeekStatus = useCallback(
-    (drug: DrugItem): 'normal' | 'defective' | '' => {
+  // Monthly drug condition status helper (decoupled from W1-W5)
+  const getDrugConditionStatus = useCallback(
+    (drug: DrugItem): 'defective' | '' => {
       const c = checks[drug.id];
-      const weekVal = c?.weekVals?.[selectedWeek];
-      if (weekVal === undefined || String(weekVal).trim() === '') return '';
-      const valStr = String(weekVal).trim();
-      if (valStr === '0' || valStr === '✗') return 'defective';
-      return 'normal';
+      return c?.result === 'ผิดปกติ' ? 'defective' : '';
     },
-    [checks, selectedWeek]
+    [checks]
   );
 
-  // True Toggle handler for ✓ ปกติ and ✕ ชำรุด
-  const handleToggleDrugWeekStatus = useCallback(
-    (drug: DrugItem, target: 'normal' | 'defective') => {
-      const currentStatus = getDrugWeekStatus(drug);
+  // Clean 2-way condition toggle ('พร้อมใช้' vs 'ชำรุด')
+  const handleToggleDrugCondition = useCallback(
+    (drug: DrugItem, target: 'ready' | 'defective') => {
+      const currentStatus = getDrugConditionStatus(drug);
       const displayName = sanitizeItemName(drug.name);
-      if ((target === 'normal' && currentStatus === 'normal') || (target === 'defective' && currentStatus === 'defective')) {
-        toggleCheck(drug.id, '', displayName, selectedWeek, true, '');
+      if (target === 'ready') {
+        if (currentStatus === 'defective') {
+          toggleCheck(drug.id, '', displayName, undefined, true);
+        }
         return;
       }
-      if (target === 'normal') {
-        toggleCheck(drug.id, 'ปกติ', displayName, selectedWeek, true, '1');
+      if (currentStatus === 'defective') {
+        toggleCheck(drug.id, '', displayName, undefined, true);
       } else {
-        toggleCheck(drug.id, 'ผิดปกติ', displayName, selectedWeek, true, '0');
+        toggleCheck(drug.id, 'ผิดปกติ', displayName, undefined, true);
       }
     },
-    [getDrugWeekStatus, selectedWeek, toggleCheck]
+    [getDrugConditionStatus, toggleCheck]
   );
 
   const handleToggleExpEditorCard = useCallback(
@@ -477,36 +437,25 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
     setOpenItemMenuId(id);
   }, []);
 
-  const handlePassCard = useCallback(
+  const handleSelectOrClearDefectCard = useCallback(
     (d: DrugItem) => {
-      handleToggleDrugWeekStatus(d, 'normal');
+      handleSelectDrugCard(d.id);
     },
-    [handleToggleDrugWeekStatus]
+    [handleSelectDrugCard]
   );
 
   const handleDefectCard = useCallback(
     (d: DrugItem) => {
-      const prevStatus = getDrugWeekStatus(d);
-      handleToggleDrugWeekStatus(d, 'defective');
+      const prevStatus = getDrugConditionStatus(d);
+      handleToggleDrugCondition(d, 'defective');
       const label = sanitizeItemName(d.name);
       if (prevStatus === 'defective') {
-        showToast(`✓ ยกเลิกสถานะชำรุด "${label}" แล้ว`);
+        showToast(`ยกเลิกสถานะชำรุด "${label}" แล้ว`);
       } else {
-        showToast(`! แจ้งชำรุด "${label}" เรียบร้อยแล้ว`);
+        showToast(`แจ้งชำรุด "${label}" เรียบร้อยแล้ว`, undefined, 'warn');
       }
     },
-    [getDrugWeekStatus, handleToggleDrugWeekStatus]
-  );
-
-  const handleSaveSingleDrugToDb = useCallback(
-    async (d: DrugItem) => {
-      if (!onSaveItemToDb) return;
-      const ok = await onSaveItemToDb(d);
-      const label = sanitizeItemName(d.name);
-      if (ok) showToast(`✓ บันทึก "${label}" ลงฐานข้อมูลแล้ว`);
-      else showToast(`! ไม่สามารถบันทึก "${label}" ได้ กรุณาลองใหม่`);
-    },
-    [onSaveItemToDb]
+    [getDrugConditionStatus, handleToggleDrugCondition, showToast]
   );
 
   const handleOpenMobileDetailCard = useCallback(
@@ -605,25 +554,13 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
     });
   }, [drugs, drugFilter, searchTerm, getExpirationInfo]);
 
-  // Week summary stats across all drugs
+  // Inventory health summary stats
   const totalCount = drugs.length;
-  const normalCount = drugs.filter((d) => getDrugWeekStatus(d) === 'normal').length;
-  const defectiveCount = drugs.filter((d) => getDrugWeekStatus(d) === 'defective').length;
-  const readinessPct = totalCount > 0 ? Math.round((normalCount / totalCount) * 100) : 0;
-
-  const areAllPassed = useMemo(() => {
-    if (displayedDrugs.length === 0) return false;
-    return displayedDrugs.every((d) => getDrugWeekStatus(d) === 'normal');
-  }, [displayedDrugs, getDrugWeekStatus]);
-
-  const handleTogglePassAll = () => {
-    if (displayedDrugs.length === 0) return;
-    if (areAllPassed) {
-      setPendingBulkAction('uncheck_all_week');
-    } else {
-      setPendingBulkAction('pass_all_week');
-    }
-  };
+  const defectiveCount = useMemo(
+    () => drugs.filter((d) => getDrugConditionStatus(d) === 'defective').length,
+    [drugs, getDrugConditionStatus]
+  );
+  const issueCount = filterCounts.low + filterCounts.expiring + filterCounts.expired + defectiveCount;
 
   const effectiveSelectedDrugId =
     previewMode === 'click'
@@ -671,6 +608,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
   }, [activeSelectedDrug?.id, displayedDrugs]);
 
   // Sync Right Inspector Form whenever activeSelectedDrug changes or updates externally
+  const activeDrugLotsKey = JSON.stringify(activeSelectedDrug?.lots || []);
   useEffect(() => {
     if (!activeSelectedDrug) return;
     setInspError(null);
@@ -678,8 +616,9 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
     setInspName(sanitizeItemName(activeSelectedDrug.name));
     setInspCategory(activeSelectedDrug.category);
     setInspRemaining(Number(activeSelectedDrug.remaining || 0));
+    setInspReceivedDate(normalizeExpDateToIso(activeSelectedDrug.receivedDate) || activeSelectedDrug.receivedDate || '');
+    setInspReceivedQty(Number(activeSelectedDrug.receivedQty || 0));
     setInspMinStock(Number(activeSelectedDrug.minStock || 0));
-    setInspBatchRequest(activeSelectedDrug.batchRequest || '10');
     setInspUnit(activeSelectedDrug.unit || 'amp');
     setInspExpDate(normalizeExpDateToIso(activeSelectedDrug.expDate || activeSelectedDrug.exp) || activeSelectedDrug.expDate || '');
     setInspSpec(activeSelectedDrug.spec || '');
@@ -694,8 +633,9 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
     activeSelectedDrug?.name,
     activeSelectedDrug?.category,
     activeSelectedDrug?.remaining,
+    activeSelectedDrug?.receivedDate,
+    activeSelectedDrug?.receivedQty,
     activeSelectedDrug?.minStock,
-    activeSelectedDrug?.batchRequest,
     activeSelectedDrug?.unit,
     activeSelectedDrug?.expDate,
     activeSelectedDrug?.exp,
@@ -703,6 +643,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
     activeSelectedDrug?.note,
     activeSelectedDrug?.img,
     activeSelectedDrug?.lotNumber,
+    activeDrugLotsKey,
   ]);
 
   const showInspSaved = (msg: string) => {
@@ -769,14 +710,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
     if (!activeSelectedDrug) return;
     setInspExpDate('');
     handleUpdateDrugExp(activeSelectedDrug.id, '');
-    showInspSaved('✓ ล้างวันที่หมดอายุแล้ว');
-  };
-
-  const handleSaveInspectorExpInline = () => {
-    if (!activeSelectedDrug) return;
-    const normalized = inspExpDate ? normalizeExpDateToIso(inspExpDate) || inspExpDate.trim() : '';
-    handleUpdateDrugExp(activeSelectedDrug.id, normalized);
-    showInspSaved('✓ บันทึกวันหมดอายุ (EXP) แล้ว');
+    showInspSaved('ล้างวันที่หมดอายุแล้ว');
   };
 
   const handleSaveInspectorDrugAll = (e: React.FormEvent) => {
@@ -795,7 +729,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
         lotNumber: l.lotNumber.trim() || 'LOT-DEFAULT',
         expiryDate: normalizeExpDateToIso(l.expiryDate) || l.expiryDate.trim(),
         quantity: Math.max(0, Number(l.quantity) || 0),
-        receivedDate: l.receivedDate || getBangkokTodayIso(),
+        receivedDate: l.receivedDate || inspReceivedDate || getBangkokTodayIso(),
       }));
 
     const nextList = drugs.map((d) => {
@@ -805,8 +739,9 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
         name: canEditStructure ? cleanedName : d.name,
         category: canEditStructure ? inspCategory : d.category,
         remaining: Math.max(0, Number(inspRemaining) || 0),
+        receivedDate: inspReceivedDate.trim(),
+        receivedQty: Math.max(0, Number(inspReceivedQty) || 0),
         minStock: canEditStructure ? Math.max(0, Number(inspMinStock) || 0) : d.minStock,
-        batchRequest: canEditStructure ? (inspBatchRequest.trim() || '10') : d.batchRequest,
         unit: canEditStructure ? (inspUnit.trim() || 'amp') : d.unit,
         expDate: normalizedExp,
         exp: normalizedExp,
@@ -822,31 +757,71 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
       return cleanedLots.length > 0 ? recomputeDrugFromLots(updatedBase) : updatedBase;
     });
     updateDrugsList(nextList);
-    showInspSaved('✓ บันทึกการเปลี่ยนแปลงเรียบร้อยแล้ว');
+    showInspSaved('บันทึกการเปลี่ยนแปลงเรียบร้อยแล้ว');
   };
 
-  // Adjust stock count (+/-) with instant Undo toast feedback
+  // Adjust stock count (+/-) with FEFO lot deduction, Undo toast, and immediate Min Stock alert
   const handleDeltaQty = useCallback(
     (drugId: string, delta: number) => {
       const target = drugsRef.current.find((d) => d.id === drugId);
-      if (!target) return;
+      if (!target || delta === 0) return;
+
+      const prevSnapshot: DrugItem = {
+        ...target,
+        lots: Array.isArray(target.lots) ? target.lots.map((l) => ({ ...l })) : undefined,
+        batches: Array.isArray(target.batches) ? target.batches.map((l) => ({ ...l })) : undefined,
+      };
       const prevRem = Number(target.remaining || 0);
-      const nextRem = Math.max(0, prevRem + delta);
+      let updatedTarget: DrugItem;
+
+      if (delta < 0) {
+        if (Array.isArray(target.lots) && target.lots.length > 0) {
+          updatedTarget = deductDrugLotsFEFO(target, Math.abs(delta)).updatedDrug;
+        } else {
+          const nextRemVal = Math.max(0, prevRem + delta);
+          updatedTarget = { ...target, remaining: nextRemVal, totalQty: nextRemVal };
+        }
+      } else {
+        if (Array.isArray(target.lots) && target.lots.length > 0) {
+          const sorted = recomputeDrugFromLots(target);
+          const lotsCopy = (sorted.lots || []).map((l) => ({ ...l }));
+          if (lotsCopy.length > 0) {
+            const targetIdx = lotsCopy.length - 1;
+            lotsCopy[targetIdx] = {
+              ...lotsCopy[targetIdx],
+              quantity: Math.max(0, Number(lotsCopy[targetIdx].quantity || 0) + delta),
+            };
+          }
+          updatedTarget = recomputeDrugFromLots({ ...sorted, lots: lotsCopy, batches: lotsCopy });
+        } else {
+          const nextRemVal = Math.max(0, prevRem + delta);
+          updatedTarget = { ...target, remaining: nextRemVal, totalQty: nextRemVal };
+        }
+      }
+
+      const nextRem = Number(updatedTarget.remaining || 0);
       if (nextRem === prevRem) return;
 
-      const nextList = drugsRef.current.map((d) =>
-        d.id === drugId ? { ...d, remaining: nextRem } : d
-      );
+      const nextList = drugsRef.current.map((d) => (d.id === drugId ? updatedTarget : d));
       updateDrugsList(nextList);
 
       const shortName = sanitizeItemName(target.name);
       const deltaLabel = delta > 0 ? `+${delta}` : `${delta}`;
-      showToast(`${shortName}: ${prevRem} → ${nextRem} (${deltaLabel})`, () => {
-        const restoredList = drugsRef.current.map((d) =>
-          d.id === drugId ? { ...d, remaining: prevRem } : d
-        );
+      const undoAction = () => {
+        const restoredList = drugsRef.current.map((d) => (d.id === drugId ? prevSnapshot : d));
         updateDrugsList(restoredList);
-      });
+      };
+
+      const isBelowOrAtMin = delta < 0 && nextRem <= Number(target.minStock);
+      if (isBelowOrAtMin) {
+        showToast(
+          `${shortName} เหลือ ${nextRem} ${target.unit || ''} (ถึง/ต่ำกว่ายอดขั้นต่ำ ${target.minStock})`,
+          undoAction,
+          'warn'
+        );
+      } else {
+        showToast(`${shortName}: ${prevRem} → ${nextRem} (${deltaLabel})`, undoAction, 'ok');
+      }
     },
     [showToast, updateDrugsList]
   );
@@ -859,9 +834,8 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
     setFormCategory(drug.category);
     setFormRemaining(drug.remaining);
     setFormMinStock(drug.minStock);
-    setFormBatchRequest(drug.batchRequest || '10');
     setFormUnit(drug.unit || 'amp');
-    setFormReceivedDate(drug.receivedDate || '');
+    setFormReceivedDate(normalizeExpDateToIso(drug.receivedDate) || drug.receivedDate || '');
     setFormReceivedQty(drug.receivedQty || 0);
     setFormExpDate(drug.expDate || '');
     setFormNote(drug.note || '');
@@ -871,32 +845,40 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
     setFormLotNumber(drug.lotNumber || '');
     setFormLots(Array.isArray(drug.lots) ? drug.lots : []);
     setFormImg(drug.img || '');
+    setShowFormRefCodes(Boolean(drug.tmtCode || drug.hospitalDrugCode));
     setShowAddModal(true);
   }, []);
 
   // Open Add Modal
-  const handleOpenAdd = () => {
+  const handleOpenAdd = (initialBarcode = '') => {
     if (!canEditStructure) return;
     setEditingDrug(null);
     setFormName('');
     setFormCategory(activeTab);
     setFormRemaining(10);
     setFormMinStock(5);
-    setFormBatchRequest('10');
     setFormUnit('amp');
     setFormReceivedDate(getBangkokTodayIso());
     setFormReceivedQty(10);
     setFormExpDate('');
     setFormNote('');
-    setFormBarcode('');
+    setFormBarcode(initialBarcode);
     setFormTmtCode('');
     setFormHospitalDrugCode('');
     setFormLotNumber('');
     setFormLots([]);
     setFormImg('');
     setFormError('');
+    setShowFormRefCodes(false);
     setShowAddModal(true);
   };
+
+  useEffect(() => {
+    if (prefillNewBarcode?.code && canEditStructure) {
+      handleOpenAdd(prefillNewBarcode.code);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefillNewBarcode?.nonce]);
 
   const handleFormPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -938,7 +920,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
         lotNumber: l.lotNumber.trim() || 'LOT-DEFAULT',
         expiryDate: normalizeExpDateToIso(l.expiryDate) || l.expiryDate.trim(),
         quantity: Math.max(0, Number(l.quantity) || 0),
-        receivedDate: l.receivedDate || getBangkokTodayIso(),
+        receivedDate: l.receivedDate || formReceivedDate || getBangkokTodayIso(),
       }));
 
     if (editingDrug) {
@@ -950,7 +932,6 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
             category: canEditStructure ? formCategory : d.category,
             remaining: Number(formRemaining),
             minStock: canEditStructure ? Number(formMinStock) : d.minStock,
-            batchRequest: canEditStructure ? formBatchRequest.trim() : d.batchRequest,
             unit: canEditStructure ? formUnit.trim() : d.unit,
             receivedDate: formReceivedDate,
             receivedQty: Number(formReceivedQty),
@@ -969,7 +950,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
         return d;
       });
       updateDrugsList(nextList);
-      showToast(`✓ แก้ไขข้อมูลยา "${canEditStructure ? cleanedName : editingDrug.name}" เรียบร้อยแล้ว`);
+      showToast(`แก้ไขข้อมูลยา "${canEditStructure ? cleanedName : editingDrug.name}" เรียบร้อยแล้ว`);
     } else {
       const baseDrug: DrugItem = {
         id: generateSafeId('drug'),
@@ -977,7 +958,6 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
         category: formCategory,
         remaining: Number(formRemaining),
         minStock: Number(formMinStock),
-        batchRequest: formBatchRequest.trim() || '10',
         unit: formUnit.trim() || 'amp',
         receivedDate: formReceivedDate,
         receivedQty: Number(formReceivedQty),
@@ -993,7 +973,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
       };
       const newDrug = cleanedLots.length > 0 ? recomputeDrugFromLots(baseDrug) : baseDrug;
       updateDrugsList([...drugs, newDrug]);
-      showToast(`✓ เพิ่มรายการยา "${cleanedName}" เรียบร้อยแล้ว`);
+      showToast(`เพิ่มรายการยา "${cleanedName}" เรียบร้อยแล้ว`);
     }
 
     setShowAddModal(false);
@@ -1010,73 +990,38 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
     showToast(`✓ ลบรายการยา "${targetName}" เรียบร้อยแล้ว`);
   };
 
+  const previewCategoryArg: DrugCategory | 'all' =
+    drugFilter === 'monthly' || drugFilter === 'quarterly' || drugFilter === 'adhoc'
+      ? drugFilter
+      : 'all';
+  const previewStockFilterArg: 'all' | 'low' | 'expiring' =
+    drugFilter === 'low'
+      ? 'low'
+      : drugFilter === 'expiring' || drugFilter === 'expired'
+      ? 'expiring'
+      : 'all';
+
   const headerActionsNode = (
     <>
-      <div className="flex-1 xl:flex-none min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-        <div
-          role="tablist"
-          aria-label="สัปดาห์ตรวจเช็กคลังยา"
-          className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-[#1E1F20] shrink-0"
-        >
-        {availableWeeks.map((wk) => (
-          <button
-            key={wk}
-            type="button"
-            role="tab"
-            aria-selected={selectedWeek === wk}
-            onClick={() => setSelectedWeek(wk)}
-            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap tabular-nums ${
-              selectedWeek === wk
-                ? 'bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] shadow-2xs'
-                : 'text-slate-500 dark:text-[#B4BAC2] hover:text-slate-800 dark:hover:text-[#E3E3E3]'
-            }`}
-          >
-            W{wk}
-          </button>
-        ))}
-      </div>
-
-      <input
-        type="date"
-        aria-label={`วันที่ตรวจเช็กสัปดาห์ที่ ${selectedWeek}`}
-        value={effectiveWeekDates[selectedWeek] || getDeviceTodayDateStr()}
-        onChange={(e) => handleDateChange(selectedWeek, e.target.value)}
-        className="h-8 px-2 rounded-xl border border-slate-200 dark:border-white/10 bg-transparent text-xs font-semibold text-slate-700 dark:text-[#E3E3E3] focus:border-blue-500 dark:focus:border-[#A8C7FA] outline-none tabular-nums w-[124px] sm:w-[132px] shrink-0"
-      />
-
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex-1 xl:flex-none min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
         <span
-          title={`ปกติ ${normalCount}/${totalCount} (${readinessPct}%)${defectiveCount > 0 ? ` · ชำรุด ${defectiveCount}` : ''}`}
+          title={`ทั้งหมด ${totalCount} รายการ · สต็อกต่ำ ${filterCounts.low} · ใกล้หมด/หมดอายุ ${filterCounts.expiring + filterCounts.expired}${defectiveCount > 0 ? ` · ชำรุด ${defectiveCount}` : ''}`}
           className={`text-xs font-bold tabular-nums whitespace-nowrap shrink-0 px-1.5 ${
-            readinessPct === 100 && totalCount > 0
+            issueCount === 0 && totalCount > 0
               ? 'text-emerald-600 dark:text-[#81C995]'
-              : defectiveCount > 0
+              : filterCounts.expired > 0 || defectiveCount > 0
               ? 'text-rose-600 dark:text-[#F28B82]'
-              : 'text-slate-600 dark:text-[#C4C7C5]'
+              : 'text-amber-600 dark:text-[#FDD663]'
           }`}
         >
-          {normalCount}/{totalCount}
-          {defectiveCount > 0 && <span className="ml-1 text-rose-600 dark:text-[#F28B82]">· เสีย {defectiveCount}</span>}
+          {totalCount} รายการ
+          {issueCount > 0 ? ` · ต้องติดตาม ${issueCount}` : ' · พร้อมใช้ครบ'}
         </span>
-
-        <button
-          type="button"
-          onClick={handleTogglePassAll}
-          className={`h-8 px-2.5 rounded-xl font-semibold text-xs transition flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap shrink-0 border ${
-            areAllPassed
-              ? 'border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-[#F28B82] hover:bg-rose-50 dark:hover:bg-rose-500/10'
-              : 'border-slate-200 dark:border-white/15 text-slate-700 dark:text-[#E3E3E3] hover:border-emerald-400 hover:text-emerald-700 dark:hover:text-[#81C995]'
-          }`}
-          title={areAllPassed ? `ยกเลิกการตรวจทั้งหมด (W${selectedWeek})` : `ตรวจผ่านทั้งหมด (W${selectedWeek})`}
-        >
-          {areAllPassed ? <X size={13} strokeWidth={2.25} /> : <Check size={13} strokeWidth={2.25} />}
-          <span>{areAllPassed ? 'ยกเลิกตรวจ' : 'ตรวจผ่านทั้งหมด'}</span>
-        </button>
 
         {onOpenPreview && (
           <button
             type="button"
-            onClick={() => onOpenPreview(activeTab)}
+            onClick={() => onOpenPreview(previewCategoryArg, previewStockFilterArg)}
             className="h-8 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-semibold text-xs transition flex items-center gap-1 cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
             title="บันทึกและพรีวิว PDF"
           >
@@ -1084,7 +1029,6 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
             <span>PDF</span>
           </button>
         )}
-        </div>
       </div>
 
       <div className="relative shrink-0" ref={overflowRef}>
@@ -1112,8 +1056,10 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                       const ok = await onSaveAllToDb();
                       showToast(
                         ok
-                          ? `✓ บันทึกคลังยาทั้งหมด (${drugs.length} รายการ) ลงฐานข้อมูลแล้ว`
-                          : '! ไม่สามารถบันทึกข้อมูลทั้งหมดได้ กรุณาลองใหม่'
+                          ? `บันทึกคลังยาทั้งหมด (${drugs.length} รายการ) ลงฐานข้อมูลแล้ว`
+                          : 'ไม่สามารถบันทึกข้อมูลทั้งหมดได้ กรุณาลองใหม่',
+                        undefined,
+                        ok ? 'ok' : 'warn'
                       );
                     } finally {
                       setIsSavingAllToDb(false);
@@ -1145,31 +1091,19 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                 </button>
               )}
 
-              {totalWeeksInMonth === 5 && (
+              {defectiveCount > 0 && (
                 <button
                   type="button"
                   onClick={() => {
                     setIsOverflowOpen(false);
-                    setPendingBulkAction('pass_5_weeks');
+                    setPendingBulkAction('clear_defects');
                   }}
                   className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
                 >
-                  <CheckCheck size={14} />
-                  <span>ตรวจผ่าน 5 สัปดาห์</span>
+                  <Eraser size={14} />
+                  <span>ล้างสถานะชำรุดทั้งหมด ({defectiveCount})</span>
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setIsOverflowOpen(false);
-                  setPendingBulkAction('clear_checks');
-                }}
-                className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
-              >
-                <Eraser size={14} />
-                <span>ล้างค่า (W{selectedWeek})</span>
-              </button>
 
               {onOpenBarcodeScan && (
                 <button
@@ -1191,6 +1125,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                   disabled={drugs.length === 0}
                   onClick={() => {
                     setIsOverflowOpen(false);
+                    setClearAllConfirmText('');
                     setPendingBulkAction('clear_all');
                   }}
                   className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-500/15 text-rose-600 dark:text-[#F28B82] border-t border-slate-100 dark:border-white/10 mt-0.5 pt-2 disabled:opacity-40 cursor-pointer"
@@ -1207,7 +1142,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
 
   return (
     <div className="w-full pb-8 space-y-3 font-sans">
-      {/* Portal Week/Actions directly into the single App Top Bar */}
+      {/* Portal Actions directly into the single App Top Bar */}
       {actionsHost ? createPortal(headerActionsNode, actionsHost) : null}
 
       {/* Toast Feedback Notification Banner */}
@@ -1215,9 +1150,17 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
         <div
           role="status"
           aria-live="polite"
-          className="toast-enter fixed top-4 right-4 z-[1100] bg-emerald-700 text-white font-bold px-3.5 py-2 rounded-xl shadow-lg text-xs flex items-center gap-2.5 border border-emerald-400/70 max-w-[calc(100vw-2rem)]"
+          className={`toast-enter fixed top-4 right-4 z-[1100] font-bold px-3.5 py-2 rounded-xl shadow-lg text-xs flex items-center gap-2.5 border max-w-[calc(100vw-2rem)] ${
+            toastVariant === 'warn'
+              ? 'bg-amber-600 text-white border-amber-400/70'
+              : 'bg-emerald-700 text-white border-emerald-400/70'
+          }`}
         >
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          {toastVariant === 'warn' ? (
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          )}
           <span className="truncate">{toastMsg}</span>
           {toastUndoAction && (
             <button
@@ -1247,28 +1190,27 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
         className="hidden"
       />
 
-      {/* Minimalist Split-Screen: 12-Col Master-Detail on Desktop */}
-      <div className="flex flex-col lg:grid lg:grid-cols-12 lg:gap-5 lg:items-start gap-3">
+      {/* Minimalist Split-Screen: Fluid Canvas + Optimal Fixed Inspector on Desktop */}
+      <div className="flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_350px] xl:grid-cols-[minmax(0,1fr)_390px] 2xl:grid-cols-[minmax(0,1fr)_420px] lg:gap-5 xl:gap-6 lg:items-start gap-3">
         {/* Right Dedicated Sticky Inspector Panel on Desktop */}
         <aside
           data-inspector-panel="true"
           onMouseEnter={clearHoverIntent}
-          className="hidden lg:block order-1 lg:order-2 lg:col-span-4 lg:sticky lg:top-[68px] min-w-0"
+          className="hidden lg:block order-1 lg:order-2 lg:sticky lg:top-[72px] min-w-0"
         >
           {activeSelectedDrug && (() => {
             const sel = activeSelectedDrug;
             const selExpInfo = getExpirationInfo(inspExpDate || sel.expDate);
             const selLowStock = Number(inspRemaining) <= Number(inspMinStock);
             const selIdx = displayedDrugs.findIndex((d) => d.id === sel.id);
-            const selWeekStatus = getDrugWeekStatus(sel);
-            const selIsOk = selWeekStatus === 'normal';
-            const selIsBad = selWeekStatus === 'defective';
+            const selCondition = getDrugConditionStatus(sel);
+            const selIsBad = selCondition === 'defective';
             const catLabel =
               sel.category === 'quarterly'
-                ? 'ความเสี่ยงสูง (3 เดือน)'
+                ? 'ยาเบิกทุก 3 เดือน'
                 : sel.category === 'adhoc'
-                ? 'ยาฉุกเฉิน'
-                : 'ประจำเดือน';
+                ? 'ยาเบิกเป็นครั้งๆ'
+                : 'ยาในคลังรายเดือน';
             const structureLocked = !canEditStructure;
 
             return (
@@ -1369,19 +1311,21 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                       <div className="flex items-center justify-between gap-2 mt-1 text-[13px] tabular-nums">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span className="text-slate-500 dark:text-zinc-300">
-                            Min {inspMinStock} {inspUnit || sel.unit || ''}
+                            ขั้นต่ำ {inspMinStock} {inspUnit || sel.unit || ''}
                           </span>
                           <span className="text-slate-300 dark:text-white/20" aria-hidden="true">·</span>
                           <span
                             className={`font-medium ${
-                              selExpInfo.status === 'expired'
+                              selIsBad || selExpInfo.status === 'expired'
                                 ? 'text-rose-600 dark:text-[#F28B82]'
                                 : selExpInfo.status === 'expiring' || selLowStock
                                 ? 'text-amber-600 dark:text-[#FDD663]'
                                 : 'text-emerald-600 dark:text-[#81C995]'
                             }`}
                           >
-                            {selExpInfo.status === 'expired'
+                            {selIsBad
+                              ? 'ชำรุด'
+                              : selExpInfo.status === 'expired'
                               ? 'หมดอายุ'
                               : selExpInfo.status === 'expiring'
                               ? selExpInfo.text
@@ -1446,19 +1390,22 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                   <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-zinc-800/80 text-xs">
                     {/* Stock Qty Quick Stepper */}
                     <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-slate-600 dark:text-zinc-300">
-                        คงเหลือในคลัง ({inspUnit || sel.unit || 'ชิ้น'})
-                      </span>
+                      <div className="min-w-0">
+                        <span className="font-semibold text-slate-600 dark:text-zinc-300 block">
+                          คงเหลือในคลัง ({inspUnit || sel.unit || 'ชิ้น'})
+                        </span>
+                        {inspLots.length > 0 && (
+                          <span className="text-[11px] text-slate-400 dark:text-zinc-400 tabular-nums">
+                            รวมอัตโนมัติจาก {inspLots.length} ล็อต
+                          </span>
+                        )}
+                      </div>
                       <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 divide-x divide-slate-200 dark:divide-zinc-700 overflow-hidden">
                         <button
                           type="button"
-                          onClick={() => {
-                            const next = Math.max(0, Number(inspRemaining || 0) - 1);
-                            setInspRemaining(next);
-                            handleDeltaQty(sel.id, -1);
-                          }}
+                          onClick={() => handleDeltaQty(sel.id, -1)}
                           className="w-7 h-7 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white flex items-center justify-center cursor-pointer select-none"
-                          title="ลดจำนวน 1"
+                          title="ลดจำนวน 1 (FEFO)"
                         >
                           <Minus size={12} className="pointer-events-none" />
                         </button>
@@ -1466,18 +1413,15 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                           type="number"
                           inputMode="numeric"
                           min={0}
+                          disabled={inspLots.length > 0}
                           aria-label="จำนวนยาคงเหลือ"
-                          value={inspRemaining}
+                          value={inspLots.length > 0 ? inspLots.reduce((s, l) => s + (Number(l.quantity) || 0), 0) : inspRemaining}
                           onChange={(e) => setInspRemaining(Math.max(0, Number(e.target.value) || 0))}
-                          className="w-12 h-7 px-1 text-center bg-transparent tabular-nums font-semibold text-slate-900 dark:text-white outline-none"
+                          className="w-12 h-7 px-1 text-center bg-transparent tabular-nums font-semibold text-slate-900 dark:text-white outline-none disabled:opacity-70"
                         />
                         <button
                           type="button"
-                          onClick={() => {
-                            const next = Number(inspRemaining || 0) + 1;
-                            setInspRemaining(next);
-                            handleDeltaQty(sel.id, 1);
-                          }}
+                          onClick={() => handleDeltaQty(sel.id, 1)}
                           className="w-7 h-7 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white flex items-center justify-center cursor-pointer select-none"
                           title="เพิ่มจำนวน 1"
                         >
@@ -1486,23 +1430,23 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                       </div>
                     </div>
 
-                    {/* Unified 3-Way Segmented Status Track */}
-                    <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100/90 dark:bg-[#24262a]">
+                    {/* Clean 2-Way Condition Toggle (Ready vs Defective) */}
+                    <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100/90 dark:bg-[#24262a]">
                       <button
                         type="button"
-                        onClick={() => handleToggleDrugWeekStatus(sel, 'normal')}
+                        onClick={() => handleToggleDrugCondition(sel, 'ready')}
                         className={`py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer select-none touch-manipulation ${
-                          selIsOk
+                          !selIsBad
                             ? 'bg-white dark:bg-[#1c1d20] text-emerald-600 dark:text-[#81C995] shadow-2xs'
                             : 'text-slate-600 dark:text-zinc-300 hover:text-emerald-600'
                         }`}
                       >
                         <Check size={13} strokeWidth={2.5} className="pointer-events-none" />
-                        <span className="pointer-events-none">ปกติ (W{selectedWeek})</span>
+                        <span className="pointer-events-none">พร้อมใช้</span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleToggleDrugWeekStatus(sel, 'defective')}
+                        onClick={() => handleToggleDrugCondition(sel, 'defective')}
                         className={`py-1.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer select-none touch-manipulation ${
                           selIsBad
                             ? 'bg-white dark:bg-[#1c1d20] text-rose-600 dark:text-[#F28B82] shadow-2xs'
@@ -1512,53 +1456,213 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                         <X size={13} strokeWidth={2.5} className="pointer-events-none" />
                         <span className="pointer-events-none">ชำรุด</span>
                       </button>
-                      <button
-                        type="button"
-                        disabled={!selIsOk && !selIsBad}
-                        onClick={() => toggleCheck(sel.id, '', activeSelectedDrugClean, selectedWeek, true, '')}
-                        className="py-1.5 rounded-lg text-xs font-medium text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200 disabled:opacity-40 cursor-pointer transition-colors"
-                      >
-                        ล้างสถานะ
-                      </button>
                     </div>
 
-                    {/* Inline EXP Quick Editor */}
-                    <div className="space-y-1.5 pt-1">
+                    {/* Received Date & Received Qty */}
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-slate-600 dark:text-zinc-300 font-semibold mb-1">
+                          วันที่รับเข้า
+                        </label>
+                        <input
+                          type="date"
+                          value={normalizeExpDateToIso(inspReceivedDate)}
+                          onChange={(e) => setInspReceivedDate(e.target.value)}
+                          className="w-full h-8 px-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#17181b] text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400 tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-600 dark:text-zinc-300 font-semibold mb-1">
+                          จำนวนที่รับเข้า
+                        </label>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          value={inspReceivedQty}
+                          onChange={(e) => setInspReceivedQty(Math.max(0, Number(e.target.value) || 0))}
+                          className="w-full h-8 px-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#17181b] text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400 tabular-nums font-semibold"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Inline EXP Quick Editor (single unified footer Save button) */}
+                    <div className="space-y-1.5 pt-0.5">
                       <label className="block text-slate-600 dark:text-zinc-300 font-semibold">
                         วันหมดอายุ (EXP)
                       </label>
-                      <div className="flex items-center gap-1.5">
-                        <MinimalExpiryDatePicker
-                          resetKey={sel.id}
-                          value={normalizeExpDateToIso(inspExpDate)}
-                          onChange={(val) => setInspExpDate(val)}
-                          onClear={handleClearInspectorExpInline}
-                          hideInlineClear={true}
-                          compact={true}
-                          showQuickPresets={false}
-                          placeholder="เลือกวันหมดอายุ"
-                          className="flex-1 min-w-0"
-                        />
-                        {inspExpDate && inspExpDate !== '-' && (
+                      {inspLots.length > 0 ? (() => {
+                        const activeSorted = [...inspLots]
+                          .filter((l) => (Number(l.quantity) || 0) > 0 && Boolean(normalizeExpDateToIso(l.expiryDate) || l.expiryDate))
+                          .sort((a, b) => (normalizeExpDateToIso(a.expiryDate) || '9999-12-31').localeCompare(normalizeExpDateToIso(b.expiryDate) || '9999-12-31'));
+                        const fallbackSorted = [...inspLots]
+                          .filter((l) => Boolean(normalizeExpDateToIso(l.expiryDate) || l.expiryDate))
+                          .sort((a, b) => (normalizeExpDateToIso(a.expiryDate) || '9999-12-31').localeCompare(normalizeExpDateToIso(b.expiryDate) || '9999-12-31'));
+                        const earliest = activeSorted[0] || fallbackSorted[0];
+                        const earliestIso = earliest ? normalizeExpDateToIso(earliest.expiryDate) : '';
+                        const earliestText = earliestIso
+                          ? formatDisplayDmy(earliestIso)
+                          : (earliest?.expiryDate || '-');
+                        return (
+                          <div className="px-2.5 py-2 rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/80 dark:bg-[#141517] flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-slate-800 dark:text-zinc-100 tabular-nums">
+                              {earliestText}
+                            </span>
+                            <span className="text-[11px] text-slate-500 dark:text-zinc-400 text-right">
+                              ดึงจากล็อตที่หมดอายุเร็วที่สุด
+                            </span>
+                          </div>
+                        );
+                      })() : (
+                        <div className="flex items-center gap-1.5">
+                          <MinimalExpiryDatePicker
+                            resetKey={sel.id}
+                            value={normalizeExpDateToIso(inspExpDate)}
+                            onChange={(val) => setInspExpDate(val)}
+                            onClear={handleClearInspectorExpInline}
+                            hideInlineClear={true}
+                            compact={true}
+                            showQuickPresets={false}
+                            placeholder="เลือกวันหมดอายุ"
+                            className="flex-1 min-w-0"
+                          />
+                          {inspExpDate && inspExpDate !== '-' && (
+                            <button
+                              type="button"
+                              onClick={handleClearInspectorExpInline}
+                              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 dark:bg-[#24262a] dark:text-zinc-300 dark:hover:text-[#F28B82] font-medium text-xs shrink-0 cursor-pointer whitespace-nowrap"
+                              title="ล้างวันที่หมดอายุ"
+                            >
+                              ล้าง
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Direct Multi-Lot / Batch FEFO Editor */}
+                    <div className="p-2.5 rounded-xl bg-slate-50/90 dark:bg-[#141517] border border-slate-200/80 dark:border-zinc-800 space-y-2">
+                      <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                        <span className="font-semibold text-slate-700 dark:text-zinc-200">
+                          ล็อต / รุ่นผลิต (FEFO)
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {inspLots.some((l) => (Number(l.quantity) || 0) <= 0) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInspLots((prev) => {
+                                  const next = prev.filter((l) => (Number(l.quantity) || 0) > 0);
+                                  if (next.length > 0) {
+                                    setInspRemaining(next.reduce((s, x) => s + (Number(x.quantity) || 0), 0));
+                                  }
+                                  return next;
+                                })
+                              }
+                              className="px-2 py-1 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-zinc-400 dark:hover:text-[#F28B82] dark:hover:bg-rose-500/10 font-medium text-xs cursor-pointer"
+                              title="ลบล็อตที่ยอดคงเหลือเป็น 0"
+                            >
+                              ล้างล็อตที่หมด
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={handleClearInspectorExpInline}
-                            className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 dark:bg-[#24262a] dark:text-zinc-300 dark:hover:text-[#F28B82] font-medium text-xs shrink-0 cursor-pointer whitespace-nowrap"
-                            title="ล้างวันที่หมดอายุ"
+                            onClick={() =>
+                              setInspLots((prev) => [
+                                ...prev,
+                                {
+                                  lotNumber: '',
+                                  expiryDate: normalizeExpDateToIso(inspExpDate) || '',
+                                  quantity: prev.length === 0 ? Math.max(0, Number(inspRemaining) || 0) : 0,
+                                  receivedDate: inspReceivedDate || getBangkokTodayIso(),
+                                },
+                              ])
+                            }
+                            className="px-2 py-1 rounded-lg bg-white dark:bg-[#24262a] border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-[#A8C7FA] font-semibold text-xs hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
                           >
-                            ล้าง
+                            + เพิ่ม Lot
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={handleSaveInspectorExpInline}
-                          className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white hover:bg-slate-50 text-slate-700 dark:bg-[#24262a] dark:hover:bg-zinc-800 dark:text-zinc-200 font-medium text-xs shrink-0 cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
-                          title="อัปเดตวันหมดอายุทันที"
-                        >
-                          <Check size={12} className="pointer-events-none" />
-                          <span>อัปเดต</span>
-                        </button>
+                        </div>
                       </div>
+
+                      {inspLots.length === 0 ? (
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={inspLotNumber}
+                            onChange={(e) => setInspLotNumber(e.target.value)}
+                            placeholder="เลขล็อตหลัก (ถ้ามี เช่น LOT-...)"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] text-slate-900 dark:text-white font-mono text-xs outline-none"
+                          />
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+                          {inspLots.map((lot, lIdx) => (
+                            <div
+                              key={lIdx}
+                              className={`grid grid-cols-12 gap-1 items-center transition-opacity ${
+                                (Number(lot.quantity) || 0) <= 0 ? 'opacity-50' : ''
+                              }`}
+                            >
+                              <input
+                                type="text"
+                                value={lot.lotNumber}
+                                onChange={(e) =>
+                                  setInspLots((prev) =>
+                                    prev.map((it, i) => (i === lIdx ? { ...it, lotNumber: e.target.value } : it))
+                                  )
+                                }
+                                placeholder="Lot"
+                                className="col-span-4 px-1.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] text-slate-900 dark:text-white font-mono text-xs outline-none"
+                              />
+                              <MinimalExpiryDatePicker
+                                value={normalizeExpDateToIso(lot.expiryDate)}
+                                onChange={(val) =>
+                                  setInspLots((prev) =>
+                                    prev.map((it, i) => (i === lIdx ? { ...it, expiryDate: val } : it))
+                                  )
+                                }
+                                compact={true}
+                                showQuickPresets={false}
+                                placeholder="EXP"
+                                className="col-span-5"
+                              />
+                              <input
+                                type="number"
+                                inputMode="numeric"
+                                min={0}
+                                value={lot.quantity}
+                                onChange={(e) => {
+                                  const qtyVal = Math.max(0, Number(e.target.value) || 0);
+                                  setInspLots((prev) => {
+                                    const next = prev.map((it, i) => (i === lIdx ? { ...it, quantity: qtyVal } : it));
+                                    setInspRemaining(next.reduce((s, x) => s + (Number(x.quantity) || 0), 0));
+                                    return next;
+                                  });
+                                }}
+                                placeholder="จำนวน"
+                                className="col-span-2 px-1 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#1c1d20] text-slate-900 dark:text-white text-center text-xs tabular-nums outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setInspLots((prev) => {
+                                    const next = prev.filter((_, i) => i !== lIdx);
+                                    if (next.length > 0) {
+                                      setInspRemaining(next.reduce((s, x) => s + (Number(x.quantity) || 0), 0));
+                                    }
+                                    return next;
+                                  });
+                                }}
+                                className="col-span-1 h-7 flex items-center justify-center text-rose-500 dark:text-[#F28B82] hover:text-rose-700 cursor-pointer"
+                                title="ลบ Lot นี้"
+                              >
+                                <X size={13} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     {/* Note Input */}
@@ -1576,14 +1680,14 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                     </div>
                   </div>
 
-                  {/* Collapsible Details, Structure & Lots */}
+                  {/* Collapsible Details, Structure & Ref Codes */}
                   <div className="pt-1 border-t border-slate-100 dark:border-zinc-800/80 text-xs">
                     <button
                       type="button"
                       onClick={() => setShowInspDetails((prev) => !prev)}
                       className="w-full py-1.5 flex items-center justify-between text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white font-semibold cursor-pointer"
                     >
-                      <span>แก้ไขชื่อ หมวดหมู่ สเปก และ Lot</span>
+                      <span>แก้ไขชื่อ หมวดหมู่ และสเปก</span>
                       {showInspDetails ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                     </button>
 
@@ -1620,16 +1724,16 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                             onChange={(e) => setInspCategory(e.target.value as DrugCategory)}
                             className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#24262a] text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400 font-semibold disabled:opacity-55"
                           >
-                            <option value="monthly">ประจำเดือน (Monthly)</option>
-                            <option value="quarterly">ความเสี่ยงสูง 3 เดือน (Quarterly)</option>
-                            <option value="adhoc">ยาฉุกเฉิน (Ad-hoc)</option>
+                            <option value="monthly">ยาในคลังรายเดือน</option>
+                            <option value="quarterly">ยาเบิกทุก 3 เดือน</option>
+                            <option value="adhoc">ยาเบิกเป็นครั้งๆ</option>
                           </select>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2">
+                        <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="block text-slate-500 dark:text-zinc-400 font-medium mb-1">
-                              Min Stock
+                              ยอดขั้นต่ำ
                             </label>
                             <input
                               type="number"
@@ -1654,19 +1758,6 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                               className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400 font-semibold disabled:opacity-55"
                             />
                           </div>
-                          <div>
-                            <label className="block text-slate-500 dark:text-zinc-400 font-medium mb-1">
-                              เบิกชุด
-                            </label>
-                            <input
-                              type="text"
-                              value={inspBatchRequest}
-                              disabled={structureLocked}
-                              onChange={(e) => setInspBatchRequest(e.target.value)}
-                              placeholder="10"
-                              className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white outline-none focus:border-slate-500 dark:focus:border-zinc-400 font-semibold tabular-nums disabled:opacity-55"
-                            />
-                          </div>
                         </div>
 
                         <div>
@@ -1682,31 +1773,45 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                           />
                         </div>
 
-                        {sel.lots && sel.lots.length > 0 && (
-                          <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-zinc-800/80">
-                            <span className="block font-bold text-slate-700 dark:text-zinc-200">
-                              Lot / Batch (FEFO {sel.lots.length} ล็อต)
-                            </span>
-                            <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
-                              {sel.lots.map((l, lIdx) => (
-                                <div
-                                  key={lIdx}
-                                  className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-slate-50/80 dark:bg-[#24262a] border border-slate-200/80 dark:border-zinc-700/80 text-xs tabular-nums"
-                                >
-                                  <span className="font-mono font-bold text-slate-800 dark:text-zinc-100 truncate">
-                                    {l.lotNumber}
-                                  </span>
-                                  <span className="text-slate-500 dark:text-zinc-400 shrink-0">
-                                    EXP {formatAnyExpDisplayBE(l.expiryDate) || l.expiryDate || '-'}
-                                  </span>
-                                  <span className="font-bold text-blue-600 dark:text-[#A8C7FA] shrink-0">
-                                    {l.quantity} {sel.unit || ''}
-                                  </span>
-                                </div>
-                              ))}
+                        {/* Collapsible TMT / HIS reference codes */}
+                        <div className="pt-1 border-t border-slate-100 dark:border-zinc-800/80">
+                          <button
+                            type="button"
+                            onClick={() => setShowInspRefCodes((prev) => !prev)}
+                            className="w-full py-1 flex items-center justify-between text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200 font-medium cursor-pointer"
+                          >
+                            <span>รหัสอ้างอิงเพิ่มเติม (TMT / HIS)</span>
+                            {showInspRefCodes ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                          </button>
+                          {showInspRefCodes && (
+                            <div className="grid grid-cols-2 gap-2 pt-1.5">
+                              <div>
+                                <label className="block text-slate-500 dark:text-zinc-400 font-medium mb-1">
+                                  รหัส TMT
+                                </label>
+                                <input
+                                  type="text"
+                                  value={inspTmtCode}
+                                  onChange={(e) => setInspTmtCode(e.target.value)}
+                                  placeholder="TMT-..."
+                                  className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white font-mono outline-none"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-slate-500 dark:text-zinc-400 font-medium mb-1">
+                                  รหัส HIS
+                                </label>
+                                <input
+                                  type="text"
+                                  value={inspHospitalDrugCode}
+                                  onChange={(e) => setInspHospitalDrugCode(e.target.value)}
+                                  placeholder="HOS-..."
+                                  className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-transparent text-slate-900 dark:text-white font-mono outline-none"
+                                />
+                              </div>
                             </div>
-                          </div>
-                        )}
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1765,14 +1870,14 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
         </aside>
 
         {/* Left Open Canvas (No heavy container box) */}
-        <section className="order-2 lg:order-1 lg:col-span-8 min-w-0">
+        <section className="order-2 lg:order-1 min-w-0">
           {/* Minimalist Single-Line Underline Tabs */}
           <div className="flex items-center gap-4 overflow-x-auto border-b border-slate-200/80 dark:border-white/10 mb-3 scrollbar-none touch-pan-x">
             {[
               { key: 'all' as const, label: 'ทั้งหมด', count: filterCounts.all },
-              { key: 'monthly' as const, label: 'ประจำเดือน', count: filterCounts.monthly },
-              { key: 'quarterly' as const, label: 'ความเสี่ยงสูง 3 เดือน', count: filterCounts.quarterly },
-              { key: 'adhoc' as const, label: 'ยาฉุกเฉิน', count: filterCounts.adhoc },
+              { key: 'monthly' as const, label: 'ยาในคลังรายเดือน', count: filterCounts.monthly },
+              { key: 'quarterly' as const, label: 'ยาเบิกทุก 3 เดือน', count: filterCounts.quarterly },
+              { key: 'adhoc' as const, label: 'ยาเบิกเป็นครั้งๆ', count: filterCounts.adhoc },
               { key: 'low' as const, label: 'สต็อกต่ำ', count: filterCounts.low },
               { key: 'expiring' as const, label: 'ใกล้หมดอายุ', count: filterCounts.expiring },
               ...(filterCounts.expired > 0 ? [{ key: 'expired' as const, label: 'หมดอายุ', count: filterCounts.expired }] : []),
@@ -1807,14 +1912,14 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
               ไม่พบรายการยาที่ตรงกับเงื่อนไขการค้นหา
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 items-start">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 min-[1720px]:grid-cols-4 gap-2.5 xl:gap-3 items-start">
               {displayedDrugs.map((item, idx) => {
                 const expInfo = getExpirationInfo(item.expDate);
                 const isLowStock = Number(item.remaining) <= Number(item.minStock);
                 const isExpired = expInfo.status === 'expired';
                 const isExpiringSoon = expInfo.status === 'expiring';
                 const isCurrentYear = isExpCurrentYear(item.expDate);
-                const weekStatus = getDrugWeekStatus(item);
+                const weekStatus = getDrugConditionStatus(item);
 
                 return (
                   <DrugItemCard
@@ -1832,7 +1937,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                     onToggleExpEditor={handleToggleExpEditorCard}
                     onUpdateExp={handleUpdateDrugExp}
                     onToggleMenu={handleToggleMenuCard}
-                    onSelectDetail={handlePassCard}
+                    onSelectDetail={handleSelectOrClearDefectCard}
                     onToggleDefect={handleDefectCard}
                     onOpenMobileDetail={handleOpenMobileDetailCard}
                     onSelectCardOnly={handleSelectCardOnlyCard}
@@ -1840,7 +1945,6 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                     onHoverLeave={clearHoverIntent}
                     onDeltaQty={handleDeltaQty}
                     onEdit={handleOpenEdit}
-                    onSaveToDatabase={onSaveItemToDb ? handleSaveSingleDrugToDb : undefined}
                     onDelete={setItemToDelete}
                     onZoomImage={onZoomImage}
                     onContextMenu={handleCardContextMenu}
@@ -1855,8 +1959,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
 
       {/* Quick Detail Pop-up Modal (Mobile & Tablet) */}
       {syncedDetailItem && typeof document !== 'undefined' && createPortal((() => {
-        const modalStatus = getDrugWeekStatus(syncedDetailItem);
-        const modalIsOk = modalStatus === 'normal';
+        const modalStatus = getDrugConditionStatus(syncedDetailItem);
         const modalIsBad = modalStatus === 'defective';
         const modalExpIso = normalizeExpDateToIso(syncedDetailItem.expDate || syncedDetailItem.exp);
         return (
@@ -1883,23 +1986,23 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                 </button>
               </div>
 
-              {/* True Toggle Status Buttons on Mobile Modal */}
+              {/* Clean 2-Way Condition Toggle on Mobile Modal */}
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => handleToggleDrugWeekStatus(syncedDetailItem, 'normal')}
+                  onClick={() => handleToggleDrugCondition(syncedDetailItem, 'ready')}
                   className={`flex-1 py-2.5 rounded-xl text-[13px] font-bold flex items-center justify-center gap-1.5 border transition-colors duration-100 cursor-pointer select-none touch-manipulation ${
-                    modalIsOk
+                    !modalIsBad
                       ? 'bg-emerald-500/15 text-emerald-700 border-emerald-500/40 dark:text-[#81C995]'
                       : 'bg-slate-50 dark:bg-[#282A2C] text-slate-700 dark:text-[#D1D5DB] border-slate-200 dark:border-white/10'
                   }`}
                 >
                   <Check size={14} strokeWidth={2.5} className="pointer-events-none" />
-                  <span className="pointer-events-none">ปกติ (W{selectedWeek})</span>
+                  <span className="pointer-events-none">พร้อมใช้</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleToggleDrugWeekStatus(syncedDetailItem, 'defective')}
+                  onClick={() => handleToggleDrugCondition(syncedDetailItem, 'defective')}
                   className={`flex-1 py-2.5 rounded-xl text-[13px] font-bold flex items-center justify-center gap-1.5 border transition-colors duration-100 cursor-pointer select-none touch-manipulation ${
                     modalIsBad
                       ? 'bg-rose-500/15 text-rose-700 border-rose-500/40 dark:text-[#F28B82]'
@@ -1937,36 +2040,68 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                   </div>
                 </div>
                 <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#131314] border border-slate-200 dark:border-white/10">
-                  <span className="text-slate-500 dark:text-[#A3A8AE] block text-xs font-medium">ยอดขั้นต่ำ (Min Stock)</span>
+                  <span className="text-slate-500 dark:text-[#A3A8AE] block text-xs font-medium">ยอดขั้นต่ำ</span>
                   <span className="text-lg font-black text-slate-700 dark:text-[#F1F3F5] tabular-nums">{syncedDetailItem.minStock} {syncedDetailItem.unit || ''}</span>
                 </div>
               </div>
 
+              {(syncedDetailItem.receivedQty > 0 || syncedDetailItem.receivedDate) && (
+                <div className="px-3 py-2 rounded-2xl bg-slate-50 dark:bg-[#131314] border border-slate-200 dark:border-white/10 flex items-center justify-between text-xs tabular-nums">
+                  <span className="text-slate-500 dark:text-[#A3A8AE]">รับล่าสุด</span>
+                  <span className="font-semibold text-slate-800 dark:text-[#F1F3F5]">
+                    {syncedDetailItem.receivedQty > 0 ? `+${syncedDetailItem.receivedQty} ${syncedDetailItem.unit || ''}` : ''}
+                    {syncedDetailItem.receivedDate ? ` (${formatAnyExpDisplayBE(syncedDetailItem.receivedDate) || syncedDetailItem.receivedDate})` : ''}
+                  </span>
+                </div>
+              )}
+
               <div className="space-y-1 text-[13px]">
                 <span className="block font-bold text-slate-700 dark:text-[#D1D5DB]">วันหมดอายุ (EXP)</span>
-                <MinimalExpiryDatePicker
-                  resetKey={syncedDetailItem.id}
-                  value={modalExpIso}
-                  onChange={(val) => handleUpdateDrugExp(syncedDetailItem.id, val)}
-                  onClear={() => handleUpdateDrugExp(syncedDetailItem.id, '')}
-                  compact={true}
-                  showQuickPresets={false}
-                />
+                {syncedDetailItem.lots && syncedDetailItem.lots.length > 0 ? (
+                  <div className="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#131314] flex items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-slate-800 dark:text-[#F1F3F5] tabular-nums">
+                      {modalExpIso ? formatDisplayDmy(modalExpIso) : (syncedDetailItem.expDate || '-')}
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-[#A3A8AE]">
+                      ดึงจากล็อตที่หมดอายุเร็วที่สุด
+                    </span>
+                  </div>
+                ) : (
+                  <MinimalExpiryDatePicker
+                    resetKey={syncedDetailItem.id}
+                    value={modalExpIso}
+                    onChange={(val) => handleUpdateDrugExp(syncedDetailItem.id, val)}
+                    onClear={() => handleUpdateDrugExp(syncedDetailItem.id, '')}
+                    compact={true}
+                    showQuickPresets={false}
+                  />
+                )}
               </div>
 
               {syncedDetailItem.lots && syncedDetailItem.lots.length > 0 && (
                 <div className="p-3 rounded-2xl bg-blue-50/70 dark:bg-[#282A2C] border border-blue-200 dark:border-white/10 space-y-1.5 text-[13px]">
-                  <div className="font-bold text-blue-900 dark:text-[#A8C7FA]">รายการ Lot / Batch (FEFO)</div>
+                  <div className="font-bold text-blue-900 dark:text-[#A8C7FA]">รายการล็อต / รุ่นผลิต (FEFO)</div>
                   <div className="space-y-1">
-                    {syncedDetailItem.lots.map((l, lIdx) => (
-                      <div key={lIdx} className="flex items-center justify-between bg-white dark:bg-[#131314] px-2.5 py-1.5 rounded-xl border border-blue-100 dark:border-white/10 text-xs">
-                        <span className="font-mono font-bold text-slate-800 dark:text-[#F1F3F5]">{l.lotNumber}</span>
-                        <span className="text-slate-600 dark:text-[#A3A8AE] tabular-nums">
-                          EXP: {normalizeExpDateToIso(l.expiryDate) ? formatDisplayDmy(l.expiryDate) : l.expiryDate || '-'}
-                        </span>
-                        <span className="font-bold text-blue-700 dark:text-[#A8C7FA] tabular-nums">{l.quantity} {syncedDetailItem.unit || ''}</span>
-                      </div>
-                    ))}
+                    {syncedDetailItem.lots.map((l, lIdx) => {
+                      const isEmpty = (Number(l.quantity) || 0) <= 0;
+                      return (
+                        <div
+                          key={lIdx}
+                          className={`flex items-center justify-between bg-white dark:bg-[#131314] px-2.5 py-1.5 rounded-xl border border-blue-100 dark:border-white/10 text-xs ${
+                            isEmpty ? 'opacity-50' : ''
+                          }`}
+                        >
+                          <span className="font-mono font-bold text-slate-800 dark:text-[#F1F3F5]">
+                            {l.lotNumber}
+                            {isEmpty && <span className="ml-1.5 font-sans font-normal text-slate-400">(หมดแล้ว)</span>}
+                          </span>
+                          <span className="text-slate-600 dark:text-[#A3A8AE] tabular-nums">
+                            EXP: {normalizeExpDateToIso(l.expiryDate) ? formatDisplayDmy(l.expiryDate) : l.expiryDate || '-'}
+                          </span>
+                          <span className="font-bold text-blue-700 dark:text-[#A8C7FA] tabular-nums">{l.quantity} {syncedDetailItem.unit || ''}</span>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -2119,9 +2254,9 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                   onChange={(e) => setFormCategory(e.target.value as DrugCategory)}
                   className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <option value="monthly">💊 ยาและสารน้ำประจำเดือน</option>
-                  <option value="quarterly">🚨 ยาความเสี่ยงสูง/กู้ชีพ (3 เดือน)</option>
-                  <option value="adhoc">📦 ยาฉุกเฉินเฉพาะกิจ (ครั้งคราว)</option>
+                  <option value="monthly">ยาในคลังรายเดือน</option>
+                  <option value="quarterly">ยาเบิกทุก 3 เดือน</option>
+                  <option value="adhoc">ยาเบิกเป็นครั้งๆ</option>
                 </select>
               </div>
 
@@ -2137,7 +2272,7 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">ยอดขั้นต่ำ (Min)</label>
+                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">ยอดขั้นต่ำ</label>
                   <input
                     type="number"
                     inputMode="numeric"
@@ -2145,6 +2280,29 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                     disabled={!canEditStructure && Boolean(editingDrug)}
                     onChange={(e) => setFormMinStock(Number(e.target.value))}
                     className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] tabular-nums disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">วันที่รับเข้าล่าสุด</label>
+                  <input
+                    type="date"
+                    value={normalizeExpDateToIso(formReceivedDate)}
+                    onChange={(e) => setFormReceivedDate(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">จำนวนที่รับเข้า</label>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    value={formReceivedQty}
+                    onChange={(e) => setFormReceivedQty(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] tabular-nums"
                   />
                 </div>
               </div>
@@ -2172,63 +2330,94 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
                 </div>
               </div>
 
-              {/* Standard Drug Codes & Lot */}
-              <div className="grid grid-cols-3 gap-2">
+              {/* Primary Lot + Collapsible TMT/HIS Reference Codes */}
+              <div className="space-y-2">
                 <div>
-                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">รหัส TMT</label>
-                  <input
-                    type="text"
-                    value={formTmtCode}
-                    onChange={(e) => setFormTmtCode(e.target.value)}
-                    placeholder="TMT-..."
-                    className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">รหัส HIS</label>
-                  <input
-                    type="text"
-                    value={formHospitalDrugCode}
-                    onChange={(e) => setFormHospitalDrugCode(e.target.value)}
-                    placeholder="HOS-..."
-                    className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">Lot ปัจจุบัน</label>
+                  <label className="block text-slate-700 dark:text-[#C4C7C5] font-bold mb-1">ล็อต / รุ่นผลิตปัจจุบัน</label>
                   <input
                     type="text"
                     value={formLotNumber}
                     onChange={(e) => setFormLotNumber(e.target.value)}
                     placeholder="LOT-..."
-                    className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] font-mono"
+                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] font-mono"
                   />
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 dark:border-white/10 px-3 py-2 bg-slate-50/70 dark:bg-[#141517]">
+                  <button
+                    type="button"
+                    onClick={() => setShowFormRefCodes((prev) => !prev)}
+                    className="w-full flex items-center justify-between text-xs font-semibold text-slate-600 dark:text-[#C4C7C5] cursor-pointer"
+                  >
+                    <span>รหัสอ้างอิงเพิ่มเติม (TMT / HIS)</span>
+                    {showFormRefCodes ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  </button>
+                  {showFormRefCodes && (
+                    <div className="grid grid-cols-2 gap-2 pt-2">
+                      <div>
+                        <label className="block text-slate-600 dark:text-[#A3A8AE] font-semibold mb-1">รหัส TMT</label>
+                        <input
+                          type="text"
+                          value={formTmtCode}
+                          onChange={(e) => setFormTmtCode(e.target.value)}
+                          placeholder="TMT-..."
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-600 dark:text-[#A3A8AE] font-semibold mb-1">รหัส HIS</label>
+                        <input
+                          type="text"
+                          value={formHospitalDrugCode}
+                          onChange={(e) => setFormHospitalDrugCode(e.target.value)}
+                          placeholder="HOS-..."
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#282A2C] text-slate-900 dark:text-[#E3E3E3] outline-none focus:border-blue-500 dark:focus:border-[#A8C7FA] font-mono"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
               {/* Multi-Lot / Batch FEFO Section */}
               <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#131314] border border-slate-200 dark:border-white/10 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-700 dark:text-[#E3E3E3]">จัดการหลาย Lot (FEFO หมดอายุก่อนตัดก่อน)</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setFormLots((prev) => [
-                        ...prev,
-                        { lotNumber: '', expiryDate: formExpDate || '', quantity: 0, receivedDate: getBangkokTodayIso() },
-                      ])
-                    }
-                    className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-[#A8C7FA]/15 text-blue-700 dark:text-[#A8C7FA] border border-blue-200 dark:border-[#A8C7FA]/30 font-bold text-xs cursor-pointer"
-                  >
-                    + เพิ่ม Lot
-                  </button>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-bold text-slate-700 dark:text-[#E3E3E3]">จัดการหลายล็อต (FEFO หมดอายุก่อนตัดก่อน)</span>
+                  <div className="flex items-center gap-1.5">
+                    {formLots.some((l) => (Number(l.quantity) || 0) <= 0) && (
+                      <button
+                        type="button"
+                        onClick={() => setFormLots((prev) => prev.filter((l) => (Number(l.quantity) || 0) > 0))}
+                        className="px-2 py-1 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-zinc-400 dark:hover:text-[#F28B82] dark:hover:bg-rose-500/10 font-medium text-xs cursor-pointer"
+                      >
+                        ล้างล็อตที่หมด
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormLots((prev) => [
+                          ...prev,
+                          { lotNumber: '', expiryDate: formExpDate || '', quantity: 0, receivedDate: getBangkokTodayIso() },
+                        ])
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-[#A8C7FA]/15 text-blue-700 dark:text-[#A8C7FA] border border-blue-200 dark:border-[#A8C7FA]/30 font-bold text-xs cursor-pointer"
+                    >
+                      + เพิ่ม Lot
+                    </button>
+                  </div>
                 </div>
                 {formLots.length === 0 ? (
                   <p className="text-xs text-slate-500 dark:text-[#A3A8AE]">ยังไม่มี Lot ย่อย (ระบบจะใช้ยอดคงเหลือและ EXP หลักด้านบน)</p>
                 ) : (
                   <div className="space-y-1.5">
                     {formLots.map((lot, lIdx) => (
-                      <div key={lIdx} className="grid grid-cols-12 gap-1.5 items-center">
+                      <div
+                        key={lIdx}
+                        className={`grid grid-cols-12 gap-1.5 items-center transition-opacity ${
+                          (Number(lot.quantity) || 0) <= 0 ? 'opacity-50' : ''
+                        }`}
+                      >
                         <input
                           type="text"
                           value={lot.lotNumber}
@@ -2346,110 +2535,79 @@ export const DrugInventoryView: React.FC<DrugInventoryViewProps> = React.memo(({
       {pendingBulkAction && typeof document !== 'undefined' && createPortal(
         <div
           className="fixed inset-0 z-[1050] flex items-center justify-center p-4 bg-black/60 animate-in fade-in"
-          onClick={() => setPendingBulkAction(null)}
+          onClick={() => {
+            setPendingBulkAction(null);
+            setClearAllConfirmText('');
+          }}
         >
           <div
             className="bg-white dark:bg-[#1E1F20] rounded-3xl p-5 sm:p-6 max-w-sm w-full shadow-2xl border border-slate-200 dark:border-white/10 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-3">
-              <div
-                className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
-                  pendingBulkAction === 'pass_5_weeks' || pendingBulkAction === 'pass_all_week'
-                    ? 'bg-neutral-100 dark:bg-[#282A2C] text-neutral-700 dark:text-[#E3E3E3]'
-                    : 'bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-[#F28B82]'
-                }`}
-              >
-                {pendingBulkAction === 'pass_5_weeks' || pendingBulkAction === 'pass_all_week' ? <CheckCheck size={22} /> : <AlertTriangle size={22} />}
+              <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-[#F28B82]">
+                <AlertTriangle size={22} />
               </div>
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-[#E3E3E3]">
                   {pendingBulkAction === 'clear_all'
                     ? 'ลบรายการยาทั้งหมด?'
-                    : pendingBulkAction === 'clear_checks' || pendingBulkAction === 'uncheck_all_week'
-                    ? `ล้างผลตรวจสัปดาห์ที่ ${selectedWeek}?`
-                    : pendingBulkAction === 'pass_all_week'
-                    ? `ติ๊กผ่านทั้ง ${displayedDrugs.length} รายการ?`
-                    : 'ตรวจผ่านปกติครบ 5 สัปดาห์?'}
+                    : 'ล้างสถานะชำรุดทั้งหมด?'}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-[#A3A8AE] mt-0.5">
                   {pendingBulkAction === 'clear_all'
-                    ? `รายการยาทั้งหมด (${drugs.length} รายการ) จะถูกลบออกจากคลัง`
-                    : pendingBulkAction === 'clear_checks'
-                    ? `ค่าผลการตรวจทั้งหมดในสัปดาห์ที่ ${selectedWeek} จะถูกรีเซ็ตเป็นยังไม่ตรวจ`
-                    : pendingBulkAction === 'uncheck_all_week'
-                    ? `ผลการตรวจทั้ง ${displayedDrugs.length} รายการที่แสดงอยู่ในสัปดาห์ที่ ${selectedWeek} จะถูกล้าง`
-                    : pendingBulkAction === 'pass_all_week'
-                    ? `รายการยาที่แสดงอยู่ทั้ง ${displayedDrugs.length} รายการในสัปดาห์ที่ ${selectedWeek} จะถูกทำเครื่องหมายว่า "ปกติ"`
-                    : 'ทุกรายการในสัปดาห์ที่ 1-5 จะถูกทำเครื่องหมายว่า "ปกติ"'}
+                    ? `รายการยาทั้งหมด (${drugs.length} รายการ) จะถูกลบออกจากคลังอย่างถาวร`
+                    : `สถานะชำรุดทั้ง ${defectiveCount} รายการจะถูกคืนเป็นพร้อมใช้`}
                 </p>
               </div>
             </div>
 
+            {pendingBulkAction === 'clear_all' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-[#C4C7C5] mb-1">
+                  พิมพ์คำว่า <span className="text-rose-600 dark:text-[#F28B82] font-bold">ลบทั้งหมด</span> เพื่อยืนยัน
+                </label>
+                <input
+                  type="text"
+                  value={clearAllConfirmText}
+                  onChange={(e) => setClearAllConfirmText(e.target.value)}
+                  placeholder="ลบทั้งหมด"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#282A2C] text-slate-900 dark:text-white text-xs outline-none focus:border-rose-500"
+                />
+              </div>
+            )}
+
             <div className="flex gap-2.5 pt-1">
               <button
                 type="button"
-                onClick={() => setPendingBulkAction(null)}
+                onClick={() => {
+                  setPendingBulkAction(null);
+                  setClearAllConfirmText('');
+                }}
                 className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#282A2C] dark:hover:bg-[#333537] text-slate-700 dark:text-[#E3E3E3] font-bold text-xs cursor-pointer transition"
               >
                 ยกเลิก
               </button>
               <button
                 type="button"
+                disabled={pendingBulkAction === 'clear_all' && clearAllConfirmText.trim() !== 'ลบทั้งหมด'}
                 onClick={() => {
                   if (pendingBulkAction === 'clear_all') {
                     const count = drugs.length;
                     updateDrugsList([]);
                     showToast(`ลบรายการยาทั้งหมด ${count} รายการเรียบร้อยแล้ว`);
-                  } else if (pendingBulkAction === 'clear_checks') {
-                    if (onClearWeekChecks) {
-                      onClearWeekChecks(selectedWeek);
-                    } else {
-                      drugs.forEach((d) => {
-                        toggleCheck(d.id, '', sanitizeItemName(d.name), selectedWeek, true, '');
-                      });
-                    }
-                    showToast(`ล้างผลตรวจสัปดาห์ที่ ${selectedWeek} เรียบร้อยแล้ว`);
-                  } else if (pendingBulkAction === 'uncheck_all_week') {
-                    const isUnfiltered = drugFilter === 'all' && !searchTerm.trim();
-                    if (isUnfiltered && onClearWeekChecks) {
-                      onClearWeekChecks(selectedWeek);
-                    } else {
-                      displayedDrugs.forEach((d) => {
-                        toggleCheck(d.id, '', sanitizeItemName(d.name), selectedWeek, true, '');
-                      });
-                    }
-                    showToast(`ล้างผลตรวจสัปดาห์ที่ ${selectedWeek} เรียบร้อยแล้ว`);
-                  } else if (pendingBulkAction === 'pass_all_week') {
-                    if (onPassAllWeekChecks) {
-                      const targets = displayedDrugs.map((d) => ({
-                        itemKey: d.id,
-                        passVal: '1',
-                      }));
-                      onPassAllWeekChecks(selectedWeek, targets);
-                    } else {
-                      displayedDrugs.forEach((d) => {
-                        toggleCheck(d.id, 'ปกติ', sanitizeItemName(d.name), selectedWeek, true, '1');
-                      });
-                    }
-                    onCelebrate?.();
-                    showToast(`ติ๊กผ่านปกติ ${displayedDrugs.length} รายการเรียบร้อยแล้ว`);
-                  } else if (pendingBulkAction === 'pass_5_weeks') {
-                    [1, 2, 3, 4, 5].forEach((wk) => {
-                      drugs.forEach((d) => {
-                        toggleCheck(d.id, 'ปกติ', sanitizeItemName(d.name), wk, true, '1');
-                      });
+                  } else if (pendingBulkAction === 'clear_defects') {
+                    drugs.forEach((d) => {
+                      if (getDrugConditionStatus(d) === 'defective') {
+                        toggleCheck(d.id, '', sanitizeItemName(d.name), undefined, true);
+                      }
                     });
-                    onCelebrate?.();
-                    showToast('ตรวจผ่านปกติครบ 5 สัปดาห์เรียบร้อยแล้ว');
+                    showToast('ล้างสถานะชำรุดทั้งหมดเรียบร้อยแล้ว');
                   }
                   setPendingBulkAction(null);
+                  setClearAllConfirmText('');
                 }}
-                className={`flex-1 py-2.5 rounded-xl font-bold text-xs cursor-pointer transition active:scale-95 ${
-                  pendingBulkAction === 'pass_5_weeks' || pendingBulkAction === 'pass_all_week'
-                    ? 'bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3]'
-                    : 'bg-rose-600 hover:bg-rose-700 text-white'
-                }`}
+                className="flex-1 py-2.5 rounded-xl font-bold text-xs cursor-pointer transition active:scale-95 bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 ยืนยันดำเนินการ
               </button>

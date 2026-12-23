@@ -67,6 +67,10 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/wards/$(wardId));
     }
 
+    function wardExistsAfter(wardId) {
+      return existsAfter(/databases/$(database)/documents/wards/$(wardId));
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -570,12 +574,12 @@ service cloud.firestore {
         allow get: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(itemId) && wardExists(wardId);
         allow list: if isValidWardId(wardId) && canAccessWardScope(wardId) && existing().wardId == wardId;
         allow create: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(itemId) &&
-          isValidEquipment(incoming()) && incoming().id == itemId && incoming().wardId == wardId && wardExists(wardId);
+          isValidEquipment(incoming()) && incoming().id == itemId && incoming().wardId == wardId && wardExistsAfter(wardId);
         allow update: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(itemId) &&
           isValidEquipment(incoming()) &&
           incoming().id == itemId &&
           incoming().wardId == wardId &&
-          wardExists(wardId);
+          wardExistsAfter(wardId);
         allow delete: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(itemId) && wardExists(wardId);
       }
 
@@ -583,12 +587,12 @@ service cloud.firestore {
         allow get: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(drugId) && wardExists(wardId);
         allow list: if isValidWardId(wardId) && canAccessWardScope(wardId) && existing().wardId == wardId;
         allow create: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(drugId) &&
-          isValidDrug(incoming()) && incoming().id == drugId && incoming().wardId == wardId && wardExists(wardId);
+          isValidDrug(incoming()) && incoming().id == drugId && incoming().wardId == wardId && wardExistsAfter(wardId);
         allow update: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(drugId) &&
           isValidDrug(incoming()) &&
           incoming().id == drugId &&
           incoming().wardId == wardId &&
-          wardExists(wardId);
+          wardExistsAfter(wardId);
         allow delete: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(drugId) && wardExists(wardId);
       }
 
@@ -684,10 +688,18 @@ service cloud.firestore {
         allow create: if isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(trashId) &&
           isValidTrashItem(incoming()) && incoming().id == trashId && incoming().wardId == wardId && wardExists(wardId);
         allow update: if isWardAdmin(wardId) && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(trashId) &&
-          isValidTrashItem(incoming()) &&
-          incoming().id == trashId &&
           incoming().wardId == wardId &&
-          wardExists(wardId);
+          wardExists(wardId) && (
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['restoredAt', 'restoredBy']) &&
+              isOptionalString(incoming(), 'restoredAt', 100) &&
+              isOptionalString(incoming(), 'restoredBy', 150)
+            ) ||
+            (
+              isValidTrashItem(incoming()) &&
+              incoming().id == trashId
+            )
+          );
         allow delete: if isWardAdmin(wardId) && isValidWardId(wardId) && canAccessWardScope(wardId) && isValidId(trashId) && wardExists(wardId);
       }
 

@@ -276,9 +276,10 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                           stopScanner();
                           setActiveTab('manual');
                         }}
-                        className="w-full py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-bold text-xs transition cursor-pointer active:scale-95"
+                        className="w-full py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 dark:bg-[#282A2C] dark:hover:bg-[#333538] dark:border dark:border-white/15 text-white dark:text-[#E3E3E3] font-bold text-xs transition cursor-pointer active:scale-95 inline-flex items-center justify-center gap-1.5"
                       >
-                        ⌨️ สลับไปใช้พิมพ์รหัสเอง
+                        <Keyboard className="w-3.5 h-3.5 shrink-0" />
+                        <span>สลับไปใช้พิมพ์รหัสเอง</span>
                       </button>
                     </div>
                   ) : (
@@ -301,7 +302,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
             <form onSubmit={handleManualSubmit} className="w-full space-y-4 py-2">
               <div className="space-y-2">
                 <label className="text-xs font-bold text-neutral-700 dark:text-[#C4C7C5]">
-                  ป้อนหมายเลขบาร์โค้ด / Code
+                  ป้อนหมายเลขบาร์โค้ด / รหัสรายการ
                 </label>
                 <div className="relative">
                   <input

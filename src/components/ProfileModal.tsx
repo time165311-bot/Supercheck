@@ -25,7 +25,7 @@ import {
   getKnownWardsForUid,
   saveCachedUserProfileForUid,
 } from '../utils/wardUtils';
-import { compressImageForFirestore } from '../utils/helpers';
+import { compressImageForFirestore, trimSignatureCanvas } from '../utils/helpers';
 import { PRESET_AVATARS } from '../utils/presetAvatars';
 
 const POSITION_OPTIONS = [
@@ -367,7 +367,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             signCanvasRef.current.height
           );
           const hasPixels = imgData.data.some((v) => v !== 0);
-          nextSignature = hasPixels ? signCanvasRef.current.toDataURL('image/png') : '';
+          nextSignature = hasPixels ? trimSignatureCanvas(signCanvasRef.current, 3) : '';
         }
       } catch {
         // Keep current signature if canvas export fails
